@@ -9,14 +9,14 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Current work
 - Goal: Phase 1: core + CLI (detection, images, audio, remux-only video, archives + safety).
-- Plan: `PLAN.md`, step 7 of 9.
-- Done: workspace + `crates/core` (36 tests); CLI `crates/khepri` (9 tests); image engine (12 tests); archive engine own libarchive FFI (14 tests); audio engine `crates/engines/src/audio.rs` via rsmpeg (8 tests); video stub (2026-11-21).
-- In progress: nothing; audio engine not yet committed (user commits).
+- Plan: `PLAN.md`, step 8 of 9.
+- Done: workspace + `crates/core` (36 tests); CLI `crates/khepri` (9 tests); image engine (12 tests); archive engine own libarchive FFI (14 tests); audio engine via rsmpeg (8 tests); video remux engine `crates/engines/src/video.rs` (7 tests); 90 tests total (2026-11-21).
+- In progress: nothing; video remux not yet committed (user commits).
 - Next:
-  1. Remux-only video in `crates/engines/src/video.rs`: reuse audio.rs IO/demuxer helpers; copy all streams the target container accepts, else unsupported (encoding = phase 3).
-  2. Step 8: `scripts/make-fixtures` + `tests/conversions/` + `tests/safety/` via CLI.
+  1. Step 8: `scripts/make-fixtures` (Rust, no CLI tools at runtime) + `tests/conversions/` (every matrix pair via CLI) + `tests/safety/` (malicious fixtures).
+  2. Step 9: free-space pre-flight estimates in `core`; GitHub Actions CI (fmt, clippy, test, audit, deny).
   3. Test HEIC decode with a real iPhone file (ask user).
-- Blockers / open questions: most-used conversions; repo name + domain (see `design.md`).
+- Blockers / open questions: fsync before rename? (~0.5 s/GB, see PLAN.md); most-used conversions; repo name + domain (see `design.md`).
 - Updated: 2026-11-21 by Claude.
 
 ## Rules & gotchas

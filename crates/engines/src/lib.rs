@@ -15,7 +15,9 @@ use thiserror::Error;
 
 pub mod archive;
 pub mod audio;
+mod ff;
 pub mod image;
+pub mod video;
 
 pub use archive::{ExtractOptions, Extracted};
 
@@ -154,6 +156,9 @@ pub fn convert(
     }
     if target.category() == Audio && matches!(detected.format.category(), Audio | Video) {
         return audio::convert(input, detected, target, options, output, progress);
+    }
+    if target.category() == Video || (target == Format::Gif && detected.format.category() == Video) {
+        return video::convert(input, detected, target, options, output, progress);
     }
     let _ = (input, target, options, output, progress);
     Err(match detected.format.category() {

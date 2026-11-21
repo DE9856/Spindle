@@ -11,127 +11,20 @@
 //!
 //! Also used for "video -> audio" targets: the best audio stream of a video is converted.
 
-use crate::{EngineError, Input, Options, Outcome, Output, Progress, TrackedOutput, WriteErrors};
+pub use crate::ff::ffmpeg_license;
+use crate::ff::{demuxer, err, init, input_io, open_output};
+use crate::{EngineError, Input, Options, Outcome, Output, Progress, WriteErrors};
 use khepri_core::{Detected, ErrorCode, Format};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVPacket};
 use rsmpeg::avfilter::{AVFilter, AVFilterGraph, AVFilterInOut};
-use rsmpeg::avformat::{
-    AVFormatContextInput, AVFormatContextOutput, AVIOContextContainer, AVIOContextCustom, AVInputFormat,
-};
-use rsmpeg::avutil::{AVChannelLayout, AVFrame, AVMem, get_sample_fmt_name, ra};
+use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVIOContextContainer, AVInputFormat};
+use rsmpeg::avutil::{AVChannelLayout, AVFrame, get_sample_fmt_name, ra};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 use std::ffi::{CStr, CString};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::sync::{Arc, Mutex};
+use std::io::SeekFrom;
 
-const IO_BUF: usize = 64 * 1024;
-/// Shortfall vs. the declared duration that counts as truncated.
 const TRUNCATION_TOLERANCE_S: f64 = 1.0;
-
-fn err(code: ErrorCode, what: &str) -> impl Fn(RsmpegError) -> EngineError + '_ {
-    move |e| EngineError::new(code, format!("{what}: {e}"))
-}
-
-/// How FFmpeg is built here: shown in About, and lets CI refuse a GPL build for release.
-pub fn ffmpeg_license() -> String {
-    // SAFETY: returns a static string.
-    unsafe { CStr::from_ptr(ffi::avcodec_license()) }.to_string_lossy().into_owned()
-}
-
-// ------------------------------------------------------------------------------------------
-// I/O
-// ------------------------------------------------------------------------------------------
-
-fn seek_to(s: &mut dyn Seek, offset: i64, whence: i32) -> i64 {
-    let whence = whence & !(ffi::AVSEEK_FORCE as i32);
-    let r = if whence == ffi::AVSEEK_SIZE as i32 {
-        (|| {
-            let here = s.stream_position()?;
-            let end = s.seek(SeekFrom::End(0))?;
-            s.seek(SeekFrom::Start(here))?;
-            Ok::<_, std::io::Error>(end)
-        })()
-    } else {
-        let pos = match whence {
-            0 => SeekFrom::Start(offset.max(0) as u64),
-            1 => SeekFrom::Current(offset),
-            _ => SeekFrom::End(offset),
-        };
-        s.seek(pos)
-    };
-    r.map(|p| p as i64).unwrap_or(ffi::AVERROR(ffi::EIO) as i64)
-}
-
-fn input_io(input: Box<dyn Input>) -> AVIOContextCustom {
-    let input = Arc::new(Mutex::new(input));
-    let reader = input.clone();
-    AVIOContextCustom::alloc_context(
-        AVMem::new(IO_BUF),
-        false,
-        Vec::new(),
-        Some(Box::new(move |_, buf| {
-            let mut r = reader.lock().unwrap_or_else(|p| p.into_inner());
-            loop {
-                match r.read(buf) {
-                    Ok(0) => return ffi::AVERROR_EOF,
-                    Ok(n) => return n as i32,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => return ffi::AVERROR(ffi::EIO),
-                }
-            }
-        })),
-        None,
-        Some(Box::new(move |_, offset, whence| {
-            let mut s = input.lock().unwrap_or_else(|p| p.into_inner());
-            seek_to(&mut **s, offset, whence)
-        })),
-    )
-}
-
-fn output_io(output: Box<dyn Output>) -> (AVIOContextCustom, WriteErrors) {
-    let (tracked, errors) = TrackedOutput::new(output);
-    let out = Arc::new(Mutex::new(tracked));
-    let writer = out.clone();
-    let io = AVIOContextCustom::alloc_context(
-        AVMem::new(IO_BUF),
-        true,
-        Vec::new(),
-        None,
-        Some(Box::new(move |_, buf| {
-            let mut w = writer.lock().unwrap_or_else(|p| p.into_inner());
-            match w.write_all(buf) {
-                Ok(()) => buf.len() as i32,
-                Err(_) => ffi::AVERROR(ffi::EIO),
-            }
-        })),
-        Some(Box::new(move |_, offset, whence| {
-            let mut s = out.lock().unwrap_or_else(|p| p.into_inner());
-            seek_to(&mut *s, offset, whence)
-        })),
-    );
-    (io, errors)
-}
-
-/// FFmpeg demuxer for a detected format (no probing of other demuxers).
-fn demuxer(f: Format) -> Option<&'static CStr> {
-    use Format::*;
-    Some(match f {
-        Mp3 => c"mp3",
-        Wav => c"wav",
-        Flac => c"flac",
-        Ogg | Opus => c"ogg",
-        M4a | Mp4 | Mov | M4v | ThreeGp => c"mov",
-        Aac => c"aac",
-        Wma | Wmv => c"asf",
-        Aiff => c"aiff",
-        Mkv | WebM => c"matroska",
-        Avi => c"avi",
-        Flv => c"flv",
-        Ts => c"mpegts",
-        _ => return None,
-    })
-}
 
 // ------------------------------------------------------------------------------------------
 // Targets
@@ -365,19 +258,6 @@ impl Progressor<'_> {
             }
         }
     }
-}
-
-fn open_output(
-    muxer: &CStr,
-    output: Box<dyn Output>,
-) -> Result<(AVFormatContextOutput, WriteErrors), EngineError> {
-    let (io, errors) = output_io(output);
-    let ctx = AVFormatContextOutput::builder()
-        .format_name(muxer)
-        .io_context(AVIOContextContainer::Custom(io))
-        .build()
-        .map_err(err(ErrorCode::EngineMissing, "muxer"))?;
-    Ok((ctx, errors))
 }
 
 fn remux(
@@ -678,14 +558,6 @@ fn encode(
         EngineError::new(write_errors.code_or(ErrorCode::IoError), format!("write trailer: {e}"))
     })?;
     Ok(format!("encode:{}", t.encoder.to_string_lossy()))
-}
-
-/// Once per process: FFmpeg logs only errors (warnings about damaged packets would flood
-/// stderr). Routing into Khepri's own log comes with the helper.
-fn init() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    // SAFETY: sets a global integer.
-    ONCE.call_once(|| unsafe { ffi::av_log_set_level(ffi::AV_LOG_ERROR as i32) });
 }
 
 pub fn convert(
