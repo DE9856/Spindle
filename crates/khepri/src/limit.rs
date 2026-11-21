@@ -4,17 +4,22 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
+/// Queue background writeback after this many new bytes.
+const WRITEBACK_EVERY: u64 = 16 * 1024 * 1024;
+
 pub struct LimitedOutput {
     file: File,
     pos: u64,
     len: u64,
     limit: u64,
+    /// File size up to which writeback was already started.
+    flushed: u64,
 }
 
 impl LimitedOutput {
     pub fn new(file: File, limit: u64) -> io::Result<Self> {
         let len = file.metadata()?.len();
-        Ok(LimitedOutput { file, pos: 0, len, limit })
+        Ok(LimitedOutput { file, pos: 0, len, limit, flushed: len })
     }
 }
 
@@ -29,6 +34,10 @@ impl Write for LimitedOutput {
         let n = self.file.write(buf)?;
         self.pos += n as u64;
         self.len = self.len.max(self.pos);
+        if self.len - self.flushed >= WRITEBACK_EVERY {
+            khepri_platform::start_writeback(&self.file, self.flushed, self.len - self.flushed);
+            self.flushed = self.len;
+        }
         Ok(n)
     }
 

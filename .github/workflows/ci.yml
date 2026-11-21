@@ -23,15 +23,23 @@ jobs:
     container: fedora:44
     timeout-minutes: 45
     steps:
-      - name: System packages (libvips, libarchive, FFmpeg from RPM Fusion)
+      - name: System packages (libvips, libarchive, FFmpeg build deps)
         run: |
-          dnf install -y --setopt=install_weak_deps=False git gcc clang pkgconf curl tar xz
-          dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
-          # RPM Fusion FFmpeg (GPL build: CI/test fixtures only, never shipped; see CLAUDE.md).
-          dnf install -y --allowerasing ffmpeg ffmpeg-devel
-          dnf install -y vips-devel libarchive-devel
+          dnf install -y --setopt=install_weak_deps=False git gcc clang make nasm pkgconf curl tar xz
+          dnf install -y lame-devel opus-devel libvorbis-devel vips-devel libarchive-devel
 
       - uses: actions/checkout@v4
+
+      - name: Cache minimal FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/ffmpeg/install
+          key: ffmpeg-${{ runner.os }}-fedora44-${{ hashFiles('scripts/build-ffmpeg') }}
+
+      - name: Build minimal LGPL FFmpeg (scripts/build-ffmpeg)
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: scripts/build-ffmpeg
 
       - name: Rust toolchain
         run: |
@@ -44,10 +52,14 @@ jobs:
         run: cargo fmt --all --check
 
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --exclude khepri-fixtures -- -D warnings
 
       - name: test
-        run: cargo test --workspace
+        env:
+          KHEPRI_REQUIRE_LGPL_FFMPEG: "1"
+        # The fixture generator needs the system FFmpeg's encoders; it is a dev tool and is not
+        # built or tested here (fixtures are committed).
+        run: cargo test --workspace --exclude khepri-fixtures
 
       - uses: taiki-e/install-action@v2
         with:

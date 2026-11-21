@@ -17,6 +17,7 @@ pub mod archive;
 pub mod audio;
 mod ff;
 pub mod image;
+mod readahead;
 pub mod video;
 
 pub use archive::{ExtractOptions, Extracted};

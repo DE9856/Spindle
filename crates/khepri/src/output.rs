@@ -173,6 +173,8 @@ impl PendingDir {
     }
 
     pub fn commit(mut self) -> Result<PathBuf, OutputError> {
+        // Extracted files: one filesystem flush instead of an fsync per file.
+        khepri_platform::sync_filesystem(&self.part);
         let dest = self.slot.commit(&self.part, &self.final_path, false)?;
         self.part.clear();
         sync_dir(&self.slot.dir);

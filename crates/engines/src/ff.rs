@@ -1,6 +1,7 @@
 //! Shared FFmpeg plumbing: Rust-owned I/O (custom AVIOContext), the demuxer for each
 //! detected format, output setup, logging.
 
+use crate::readahead::ReadAhead;
 use crate::{EngineError, Input, Output, TrackedOutput, WriteErrors};
 use khepri_core::{ErrorCode, Format};
 use rsmpeg::avformat::{AVFormatContextOutput, AVIOContextContainer, AVIOContextCustom};
@@ -62,10 +63,14 @@ pub(crate) fn seek_to(s: &mut dyn Seek, offset: i64, whence: i32) -> i64 {
     r.map(|p| p as i64).unwrap_or(ffi::AVERROR(ffi::EIO) as i64)
 }
 
-pub(crate) fn input_io(input: Box<dyn Input>) -> AVIOContextCustom {
-    let input = Arc::new(Mutex::new(input));
+pub(crate) fn input_io(input: Box<dyn Input>) -> Result<AVIOContextCustom, EngineError> {
+    // Read-ahead thread: disk reads overlap demuxing (1 GB remux measured in perf.md).
+    let ra = ReadAhead::new(input)
+        .map_err(|e| EngineError::new(crate::io_code(&e), format!("read-ahead: {e}")))?;
+    let len = ra.len() as i64;
+    let input = Arc::new(Mutex::new(ra));
     let reader = input.clone();
-    AVIOContextCustom::alloc_context(
+    Ok(AVIOContextCustom::alloc_context(
         AVMem::new(IO_BUF),
         false,
         Vec::new(),
@@ -82,10 +87,14 @@ pub(crate) fn input_io(input: Box<dyn Input>) -> AVIOContextCustom {
         })),
         None,
         Some(Box::new(move |_, offset, whence| {
+            // Size queries: answered from the length known at open, no seeking.
+            if whence & ffi::AVSEEK_SIZE as i32 != 0 {
+                return len;
+            }
             let mut s = input.lock().unwrap_or_else(|p| p.into_inner());
-            seek_to(&mut **s, offset, whence)
+            seek_to(&mut *s, offset, whence)
         })),
-    )
+    ))
 }
 
 pub(crate) fn output_io(output: Box<dyn Output>) -> (AVIOContextCustom, WriteErrors) {

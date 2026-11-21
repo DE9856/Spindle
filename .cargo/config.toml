@@ -1,3 +1,7 @@
 [env]
 # See third_party/ffmpeg/README.md
 FFMPEG_BINDING_PATH = { value = "third_party/ffmpeg/binding-ffmpeg-8.1.rs", relative = true }
+# Minimal LGPL FFmpeg from scripts/build-ffmpeg, searched first. pkg-config ignores the folder
+# while it doesn't exist, so a fresh checkout falls back to the system FFmpeg (CI checks the
+# licence of what was linked; see tests in crates/engines/tests/audio.rs).
+PKG_CONFIG_PATH = { value = "third_party/ffmpeg/install/lib/pkgconfig", relative = true }

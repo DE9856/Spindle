@@ -310,3 +310,38 @@ fn output_that_outgrows_its_estimate_stops_at_the_margin() {
     let (out, _) = with_free(10_000_000, "images/photo.jpg", &["convert", "--to", "bmp"]);
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
 }
+
+#[test]
+fn parallel_batch_finishes_every_job_with_distinct_outputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut names = Vec::new();
+    for i in 0..6 {
+        let n = format!("p{i}.png");
+        fs::copy(fixtures().join("images/photo.png"), tmp.path().join(&n)).unwrap();
+        names.push(n);
+    }
+    // Same stem, different source formats: both want "a.webp".
+    fs::copy(fixtures().join("images/photo.png"), tmp.path().join("a.png")).unwrap();
+    fs::copy(fixtures().join("images/photo.jpg"), tmp.path().join("a.jpg")).unwrap();
+    names.extend(["a.png".to_owned(), "a.jpg".to_owned()]);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_khepri"))
+        .current_dir(tmp.path())
+        .args(["--json", "-j", "4", "convert", "--to", "webp"])
+        .args(&names)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let done: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["type"] == "done")
+        .map(|v| v["output"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(done.len(), 8, "{done:?}");
+    let mut unique = done.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 8, "outputs collided: {done:?}");
+    assert!(done.contains(&"a.webp".to_owned()) && done.contains(&"a (1).webp".to_owned()), "{done:?}");
+    assert!(!tree(tmp.path()).iter().any(|p| p.ends_with(".part")));
+}

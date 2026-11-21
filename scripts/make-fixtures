@@ -3,4 +3,8 @@
 # (libopenh264, libvpx-vp9, libmp3lame, libopus, libvorbis) and libvips.
 set -eu
 cd "$(dirname "$0")/.."
-cargo run -q --release -p khepri-fixtures -- tests/fixtures "$@"
+# The generator needs the system FFmpeg's encoders (OpenH264, VP9, ...), not the minimal
+# LGPL build: pin system pkg-config paths and build in a separate target folder.
+PKG_CONFIG_PATH=/usr/lib64/pkgconfig:/usr/share/pkgconfig \
+CARGO_TARGET_DIR=target/fixtures \
+    cargo run -q --release -p khepri-fixtures -- tests/fixtures "$@"

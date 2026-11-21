@@ -16,6 +16,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// A failed job: one error code (-> fixed sentence) plus detail for logs.
@@ -107,13 +108,29 @@ fn free_space(dir: &Path) -> Option<u64> {
     khepri_platform::free_space(dir)
 }
 
-/// Pre-flight check (estimate + 1 GB margin). Returns the hard write limit for the engine,
-/// or `None` when the OS can't report free space (then only the engines' own caps apply).
-fn preflight(dir: &Path, job: space::Job) -> Result<Option<u64>, Failure> {
-    let Some(free) = free_space(dir) else { return Ok(None) };
-    space::check(space::estimate(job), free)
-        .map_err(|e| Failure::new(ErrorCode::OutOfSpace, e.to_string()))?;
-    Ok(Some(space::write_limit(free)))
+/// Space promised to jobs running now (parallel batches). One ledger for the process:
+/// outputs usually share a volume, and over-counting across volumes is only conservative.
+static LEDGER: Mutex<space::Reservations> = Mutex::new(space::Reservations::new());
+
+/// A reservation in [`LEDGER`], released when the job ends (any outcome).
+pub struct Reserved(u64);
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        LEDGER.lock().unwrap_or_else(|p| p.into_inner()).release(self.0);
+    }
+}
+
+/// Pre-flight check (estimate + 1 GB margin, minus what running jobs reserved). Returns the
+/// hard write limit for the engine (`None` when the OS can't report free space) and the
+/// reservation to hold for the job's duration.
+fn preflight(dir: &Path, job: space::Job) -> Result<(Option<u64>, Reserved), Failure> {
+    let Some(free) = free_space(dir) else { return Ok((None, Reserved(0))) };
+    let need = space::estimate(job);
+    let mut ledger = LEDGER.lock().unwrap_or_else(|p| p.into_inner());
+    let others = ledger.reserved();
+    ledger.reserve(need, free).map_err(|e| Failure::new(ErrorCode::OutOfSpace, e.to_string()))?;
+    Ok((Some(space::write_limit(free.saturating_sub(others))), Reserved(need)))
 }
 
 /// Total size of files under `p` (not following links).
@@ -146,7 +163,7 @@ pub fn convert(path: &Path, target: Format, progress: &mut dyn Progress) -> Resu
     }
     let stem = output_stem(path).ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
     let job = space::Job::Convert { from, to: target, in_bytes: input.meta.len() };
-    let limit = preflight(parent_dir(path), job)?;
+    let (limit, _reserved) = preflight(parent_dir(path), job)?;
     let mut out = PendingFile::create(parent_dir(path), stem, target.ext(), PATH_RULES)?;
     let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit.unwrap_or(u64::MAX))?);
     let outcome =
@@ -205,7 +222,8 @@ pub fn extract(
     let stem = output_stem(path).ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
     let dir = into.unwrap_or(parent_dir(path));
     // Declared size is checked by the engine (ZIP/ISO headers); here: 3x the archive.
-    let disk_limit = preflight(dir, space::Job::Extract { in_bytes: input.meta.len(), declared: None })?;
+    let (disk_limit, _reserved) =
+        preflight(dir, space::Job::Extract { in_bytes: input.meta.len(), declared: None })?;
     let staging = PendingDir::create(dir, stem, PATH_RULES)?;
     let opts =
         ExtractOptions { caps: Caps::default(), rules: PATH_RULES, raw_name: stem, password, disk_limit };
@@ -254,7 +272,7 @@ pub fn compress(paths: &[PathBuf], kind: ArchiveKind, progress: &mut dyn Progres
     }
     let in_bytes: u64 = paths.iter().map(|p| tree_size(p)).sum();
     let first = paths.first().ok_or_else(|| Failure::new(ErrorCode::PathError, "nothing to compress"))?;
-    let limit = preflight(parent_dir(first), space::Job::Compress { total: in_bytes })?;
+    let (limit, _reserved) = preflight(parent_dir(first), space::Job::Compress { total: in_bytes })?;
     let mut out = PendingFile::create(parent_dir(first), &archive_stem(paths), kind.ext(), PATH_RULES)?;
     let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit.unwrap_or(u64::MAX))?);
     let outcome = engines::compress(paths, kind, writer, progress)?;

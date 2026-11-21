@@ -11,6 +11,61 @@ pub fn capabilities() -> Capabilities {
     Capabilities { office: false }
 }
 
+/// Give freed heap memory back to the OS between jobs. libvips and FFmpeg allocate from many
+/// threads, and glibc keeps those arenas: a long batch otherwise grows ~10 MB per photo.
+pub fn release_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only returns free pages; safe to call any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+/// Start writing `len` bytes at `offset` of `file` to disk in the background, without
+/// waiting. Done every few MB while an output grows, so the final fsync only waits for the
+/// tail (1 GB: 550 -> 410 ms measured). No-op where unsupported.
+pub fn start_writeback(file: &std::fs::File, offset: u64, len: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: valid fd; SYNC_FILE_RANGE_WRITE only queues writeback.
+        unsafe {
+            libc::sync_file_range(file.as_raw_fd(), offset as i64, len as i64, libc::SYNC_FILE_RANGE_WRITE);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (file, offset, len);
+}
+
+/// Flush everything written to the filesystem holding `path` (one call instead of an fsync
+/// per extracted file). Linux `syncfs`; elsewhere a no-op for now.
+pub fn sync_filesystem(path: &std::path::Path) {
+    #[cfg(target_os = "linux")]
+    if let Ok(f) = std::fs::File::open(path) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: valid fd.
+        unsafe {
+            libc::syncfs(f.as_raw_fd());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = path;
+}
+
+/// Memory the OS says can be used without swapping (Linux `MemAvailable`). `None` where
+/// unknown (Windows: phase 2).
+pub fn available_memory() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = info.lines().find(|l| l.starts_with("MemAvailable:"))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb * 1024)
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// Bytes available to this user on the volume holding `dir` (respects quotas / reserved
 /// blocks). `None` if the OS can't tell (some network filesystems): callers skip the check.
 pub fn free_space(dir: &std::path::Path) -> Option<u64> {
@@ -58,6 +113,12 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn available_memory_is_reported() {
+        assert!(super::available_memory().unwrap() > 64 * 1024 * 1024);
+    }
+
     #[test]
     fn free_space_of_temp_dir() {
         let free = super::free_space(&std::env::temp_dir()).expect("statvfs works on the temp dir");

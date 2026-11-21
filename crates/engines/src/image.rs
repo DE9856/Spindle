@@ -218,7 +218,8 @@ fn vips_save(img: &VipsImage, target: Format, output: Box<dyn Output>) -> Result
     let saved = match target {
         Format::Png => img.pngsave_target_with_opts(&t, VOption::new().set("compression", 2)),
         Format::Jpeg => img.jpegsave_target_with_opts(&t, VOption::new().set("Q", 90)),
-        Format::WebP => img.webpsave_target_with_opts(&t, VOption::new().set("Q", 85).set("effort", 3)),
+        // effort 2: half the time of 3 for +2% size (measured, `.project-memory/perf.md`).
+        Format::WebP => img.webpsave_target_with_opts(&t, VOption::new().set("Q", 85).set("effort", 2)),
         Format::Avif => {
             img.heifsave_target_with_opts(&t, VOption::new().set("compression", "av1").set("effort", 3))
         }

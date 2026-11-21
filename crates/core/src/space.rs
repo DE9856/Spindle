@@ -75,6 +75,10 @@ pub struct Reservations {
 }
 
 impl Reservations {
+    pub const fn new() -> Self {
+        Reservations { reserved: 0 }
+    }
+
     /// Reserve `need` given the volume's current `free` space. On success the caller must
     /// `release` the same amount when the job ends (success or not).
     pub fn reserve(&mut self, need: u64, free: u64) -> Result<(), NotEnoughSpace> {

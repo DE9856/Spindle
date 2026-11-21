@@ -123,37 +123,50 @@ impl<'de> Deserialize<'de> for Format {
     }
 }
 
+/// MIME aliases that file managers report besides each format's primary type.
+pub const MIME_ALIASES: &[(&str, Format)] = &[
+    ("image/jpg", Format::Jpeg),
+    ("image/pjpeg", Format::Jpeg),
+    ("image/x-ms-bmp", Format::Bmp),
+    ("image/x-bmp", Format::Bmp),
+    ("image/x-icon", Format::Ico),
+    ("image/heif", Format::Heic),
+    ("audio/x-wav", Format::Wav),
+    ("audio/vnd.wave", Format::Wav),
+    ("audio/x-flac", Format::Flac),
+    ("audio/x-vorbis+ogg", Format::Ogg),
+    ("audio/vorbis", Format::Ogg),
+    ("audio/x-opus+ogg", Format::Opus),
+    ("audio/x-m4a", Format::M4a),
+    ("audio/m4a", Format::M4a),
+    ("audio/x-aac", Format::Aac),
+    ("audio/x-aiff", Format::Aiff),
+    ("audio/mp3", Format::Mp3),
+    ("audio/x-mp3", Format::Mp3),
+    ("video/x-ms-asf", Format::Wmv),
+    ("video/x-matroska-3d", Format::Mkv),
+    ("video/3gpp2", Format::ThreeGp),
+    ("application/x-zip-compressed", Format::Zip),
+    ("application/x-rar-compressed", Format::Rar),
+    ("application/x-rar", Format::Rar),
+    ("application/x-gzip", Format::Gzip),
+    ("application/x-compressed-tar", Format::Gzip),
+    ("application/x-bzip-compressed-tar", Format::Bzip2),
+    ("application/x-xz-compressed-tar", Format::Xz),
+    ("application/x-zstd-compressed-tar", Format::Zstd),
+    ("application/x-cd-image", Format::Iso),
+    ("text/x-markdown", Format::Md),
+];
+
 impl Format {
     /// Look up a MIME type (as GNOME Files reports it), including common aliases.
     pub fn from_mime(mime: &str) -> Option<Format> {
         let m = mime.trim().to_ascii_lowercase();
-        let alias = match m.as_str() {
-            "image/jpg" | "image/pjpeg" => Some(Format::Jpeg),
-            "image/x-ms-bmp" | "image/x-bmp" => Some(Format::Bmp),
-            "image/x-icon" => Some(Format::Ico),
-            "image/heif" => Some(Format::Heic),
-            "audio/x-wav" | "audio/vnd.wave" => Some(Format::Wav),
-            "audio/x-flac" => Some(Format::Flac),
-            "audio/x-vorbis+ogg" | "audio/vorbis" => Some(Format::Ogg),
-            "audio/x-opus+ogg" => Some(Format::Opus),
-            "audio/x-m4a" | "audio/m4a" => Some(Format::M4a),
-            "audio/x-aac" => Some(Format::Aac),
-            "audio/x-aiff" => Some(Format::Aiff),
-            "audio/mp3" | "audio/x-mp3" => Some(Format::Mp3),
-            "video/x-ms-asf" => Some(Format::Wmv),
-            "video/x-matroska-3d" => Some(Format::Mkv),
-            "video/3gpp2" => Some(Format::ThreeGp),
-            "application/x-zip-compressed" => Some(Format::Zip),
-            "application/x-rar-compressed" | "application/x-rar" => Some(Format::Rar),
-            "application/x-gzip" | "application/x-compressed-tar" => Some(Format::Gzip),
-            "application/x-bzip-compressed-tar" => Some(Format::Bzip2),
-            "application/x-xz-compressed-tar" => Some(Format::Xz),
-            "application/x-zstd-compressed-tar" => Some(Format::Zstd),
-            "application/x-cd-image" => Some(Format::Iso),
-            "text/x-markdown" => Some(Format::Md),
-            _ => None,
-        };
-        alias.or_else(|| Format::ALL.iter().copied().find(|f| f.mime() == m))
+        MIME_ALIASES
+            .iter()
+            .find(|(a, _)| *a == m)
+            .map(|(_, f)| *f)
+            .or_else(|| Format::ALL.iter().copied().find(|f| f.mime() == m))
     }
 }
 

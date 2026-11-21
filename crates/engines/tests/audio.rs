@@ -293,4 +293,8 @@ fn truncated_and_corrupt_inputs_are_corrupt_file() {
 fn reports_ffmpeg_licence() {
     let l = khepri_engines::audio::ffmpeg_license();
     assert!(l.contains("GPL"), "{l}"); // "LGPL version 2.1 or later" or "GPL version 3 or later"
+    // CI and release builds set this: the linked FFmpeg must be the LGPL one.
+    if std::env::var_os("KHEPRI_REQUIRE_LGPL_FFMPEG").is_some() {
+        assert!(l.starts_with("LGPL"), "linked a non-LGPL FFmpeg: {l}");
+    }
 }

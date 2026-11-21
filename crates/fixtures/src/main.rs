@@ -149,6 +149,8 @@ struct Av<'a> {
     frames: Option<i32>,
     tags: &'a [(&'a CStr, &'a str)],
     mux_options: &'a [(&'a CStr, &'a CStr)],
+    /// Add a SubRip subtitle stream with two cues.
+    subtitle: bool,
 }
 
 const W: i32 = 160;
@@ -243,6 +245,18 @@ fn av(spec: Av) -> Vec<u8> {
         next += 1;
         (a, next - 1)
     });
+    let sub_index = spec.subtitle.then(|| {
+        let index = out.streams().len();
+        let mut st = out.new_stream();
+        // SAFETY: plain fields on a fresh stream.
+        unsafe {
+            let p = st.codecpar_mut().as_mut_ptr();
+            (*p).codec_type = ffi::AVMEDIA_TYPE_SUBTITLE;
+            (*p).codec_id = ffi::AV_CODEC_ID_SUBRIP;
+        }
+        st.set_time_base(ra(1, 1000));
+        index
+    });
     for (k, v) in spec.tags {
         let v = CString::new(*v).unwrap();
         // SAFETY: av_dict_set copies key and value.
@@ -319,6 +333,23 @@ fn av(spec: Av) -> Vec<u8> {
         }
         a.send_frame(None).unwrap();
         drain(a, &mut out, *idx);
+    }
+    if let Some(si) = sub_index {
+        for (i, text) in ["Hello", "नमस्ते"].iter().enumerate() {
+            let mut p = rsmpeg::avcodec::AVPacket::new();
+            // SAFETY: av_new_packet allocates `len` bytes that are then filled.
+            unsafe {
+                ffi::av_new_packet(p.as_mut_ptr(), text.len() as i32);
+                std::ptr::copy_nonoverlapping(text.as_ptr(), (*p.as_mut_ptr()).data, text.len());
+            }
+            p.set_pts(i as i64 * 1000);
+            p.set_dts(i as i64 * 1000);
+            p.set_duration(900);
+            p.set_stream_index(si as i32);
+            let tb = out.streams()[si].time_base;
+            p.rescale_ts(ra(1, 1000), tb);
+            out.interleaved_write_frame(&mut p).unwrap();
+        }
     }
     out.write_trailer().unwrap();
     drop(out);
@@ -399,6 +430,19 @@ fn video(dir: &Path) {
         }),
     );
     write(dir, "हिंदी clip 😀.mkv", &clip(c"matroska", c"libvpx-vp9", c"libopus"));
+    write(dir, "h264-mp3.mkv", &clip(c"matroska", c"libopenh264", c"libmp3lame"));
+    write(
+        dir,
+        "subtitles.mkv",
+        &av(Av {
+            muxer: c"matroska",
+            video: Some(c"libopenh264"),
+            audio: Some(c"aac"),
+            seconds: 2.0,
+            subtitle: true,
+            ..Av::default()
+        }),
+    );
 }
 
 // ------------------------------------------------------------------------------------------

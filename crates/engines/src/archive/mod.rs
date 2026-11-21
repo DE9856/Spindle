@@ -332,6 +332,77 @@ fn already_compressed(f: Format) -> bool {
     }
 }
 
+/// Bits per byte above which a sample is treated as incompressible (already compressed or
+/// encrypted data scores ~7.99; text ~4-5; executables ~6).
+const INCOMPRESSIBLE_BITS: f64 = 7.8;
+
+/// Order-0 Shannon entropy of `sample`, in bits per byte. Microseconds for 64 KB.
+fn entropy(sample: &[u8]) -> f64 {
+    if sample.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u32; 256];
+    for &b in sample {
+        counts[b as usize] += 1;
+    }
+    let n = sample.len() as f64;
+    counts
+        .iter()
+        .filter(|c| **c > 0)
+        .map(|&c| {
+            let p = c as f64 / n;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+/// Won't shrink: a known compressed format, or a random-looking sample. Small samples
+/// (< 4 KB) can't show high entropy reliably, so only the format decides for them.
+fn incompressible(head: &[u8], name: Option<&OsStr>) -> bool {
+    detect(head, name).is_some_and(|d| already_compressed(d.format))
+        || (head.len() >= 4096 && entropy(head) >= INCOMPRESSIBLE_BITS)
+}
+
+/// 7z compresses everything as one stream, so choose for the whole archive from the share
+/// of incompressible bytes: LZMA2 crawls on random data (153 MB took 47 s at level 3).
+fn seven_zip_options(items: &[Item]) -> Result<&'static str, EngineError> {
+    let (mut total, mut stuck) = (0u64, 0u64);
+    let mut head = vec![0u8; 64 * 1024];
+    for item in items {
+        let meta = fs::symlink_metadata(&item.disk).map_err(io_err(&item.disk))?;
+        if !meta.is_file() {
+            continue;
+        }
+        let mut f = File::open(&item.disk).map_err(io_err(&item.disk))?;
+        let got = read_up_to(&mut f, &mut head).map_err(io_err(&item.disk))?;
+        total += meta.len();
+        if incompressible(&head[..got], item.disk.file_name()) {
+            stuck += meta.len();
+        }
+    }
+    let share = if total == 0 { 0.0 } else { stuck as f64 / total as f64 };
+    // LZMA2 is slow on random data at any level (mixed 191 MB: level 3 24 s, level 1 11 s,
+    // level 0 10 s) and libarchive can't store single files inside a 7z: pick per archive.
+    Ok(if share >= 0.9 {
+        "7zip:compression=copy"
+    } else if share >= 0.1 {
+        "7zip:compression=lzma2,7zip:compression-level=1"
+    } else {
+        "7zip:compression=lzma2,7zip:compression-level=3"
+    })
+}
+
+fn read_up_to(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut got = 0;
+    while got < buf.len() {
+        match f.read(&mut buf[got..])? {
+            0 => break,
+            n => got += n,
+        }
+    }
+    Ok(got)
+}
+
 /// An item to pack: where it is on disk and its name inside the archive.
 struct Item {
     disk: PathBuf,
@@ -421,7 +492,7 @@ pub fn compress(
 ) -> Result<crate::Outcome, EngineError> {
     let (format, filter, options) = match kind {
         ArchiveKind::Zip => ("zip", None, "zip:compression-level=5,zip:hdrcharset=UTF-8"),
-        ArchiveKind::SevenZ => ("7zip", None, "7zip:compression=lzma2,7zip:compression-level=3"),
+        ArchiveKind::SevenZ => ("7zip", None, ""),
         ArchiveKind::TarGz => ("pax", Some("gzip"), "gzip:compression-level=5"),
         ArchiveKind::TarZst => ("pax", Some("zstd"), "zstd:compression-level=3"),
     };
@@ -452,6 +523,7 @@ fn pack(
     method: String,
 ) -> Result<crate::Outcome, EngineError> {
     let items = collect(inputs)?;
+    let options = if format == "7zip" { seven_zip_options(&items)? } else { options };
     let (output, write_errors) = TrackedOutput::new(output);
     let mut w = Writer::new(format, filter, options, Box::new(output))?;
     let total: u64 = items.len() as u64;
@@ -485,9 +557,7 @@ fn pack(
                 }
             }
             if zip_store_check {
-                let store =
-                    detect(&head[..got], item.disk.file_name()).is_some_and(|d| already_compressed(d.format));
-                w.zip_store(store);
+                w.zip_store(incompressible(&head[..got], item.disk.file_name()));
             }
             w.header(&base(Kind::File, size, None))?;
             // Exactly `size` bytes, even if the file changes while we read it.
@@ -516,4 +586,30 @@ fn pack(
     w.close().map_err(|e| EngineError::new(write_errors.code_or(e.code), e.detail))?;
     progress.percent(100.0);
     Ok(crate::Outcome { method })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entropy_tells_random_from_text() {
+        let text = "the quick brown fox jumps over the lazy dog ".repeat(2000);
+        assert!(entropy(text.as_bytes()) < 5.0);
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let random: Vec<u8> = (0..65536)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        assert!(entropy(&random) > 7.99);
+        assert!(incompressible(&random, None));
+        assert!(!incompressible(text.as_bytes(), None));
+        assert!(!incompressible(&random[..1000], None), "tiny samples: format decides");
+        assert!(incompressible(b"\x89PNG\r\n\x1a\nrest", None), "known compressed format");
+        assert_eq!(entropy(&[]), 0.0);
+    }
 }

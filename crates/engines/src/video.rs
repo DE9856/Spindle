@@ -140,11 +140,29 @@ pub fn convert(
         .ok_or_else(|| EngineError::new(ErrorCode::EngineMissing, "demuxer missing"))?;
     let mut input = AVFormatContextInput::builder()
         .format(&fmt)
-        .io_context(AVIOContextContainer::Custom(input_io(input)))
+        .io_context(AVIOContextContainer::Custom(input_io(input)?))
         .open()
         .map_err(err(ErrorCode::CorruptFile, "open"))?;
 
     require_streams(&input)?;
+    // Never write a file we can't describe: if FFmpeg couldn't learn a video stream's size or
+    // pixel format (no decoder for it), MP4/MOV headers would come out broken.
+    for st in input.streams() {
+        let par = st.codecpar();
+        let attached = st.disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as i32 != 0;
+        if par.codec_type == ffi::AVMEDIA_TYPE_VIDEO
+            && !attached
+            && (par.width <= 0 || par.height <= 0 || par.format < 0)
+        {
+            return Err(EngineError::new(
+                ErrorCode::EngineMissing,
+                format!(
+                    "can't read the parameters of the {} video stream (decoder missing)",
+                    codec_name(par.codec_id)
+                ),
+            ));
+        }
+    }
     let (mut out, write_errors) = open_output(mux, output)?;
     let plan = plan(&input, out.oformat().as_ptr(), target == Format::Avi)?;
     let hevc_tag = matches!(target, Format::Mp4 | Format::Mov);

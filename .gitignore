@@ -1,2 +1,7 @@
 /target
 **/*.rs.bk
+
+# Local FFmpeg build (scripts/build-ffmpeg)
+/third_party/ffmpeg/download/
+/third_party/ffmpeg/src/
+/third_party/ffmpeg/install/

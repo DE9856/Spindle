@@ -60,8 +60,8 @@ Folder menu: Compress to (one archive) + Convert contents > All images/videos/au
 
 ## Conversion matrix
 - Images (libvips; ICO/BMP via `image`): in PNG JPG WebP BMP GIF TIFF ICO HEIC AVIF SVG -> out PNG JPG WebP AVIF TIFF GIF BMP ICO PDF. HEIC input-only. Apply EXIF orientation. Refuse >100 MP unless allowed.
-  Fast defaults: PNG compression 2, JPG q90, WebP q85 effort 3, AVIF effort 2-4.
-- Audio (FFmpeg libs): in MP3 WAV FLAC OGG M4A AAC OPUS WMA AIFF -> out MP3(LAME VBR q2) M4A(AAC 192k) OPUS(128k) OGG(vorbis q5) FLAC WAV. Copy metadata. Remux when codec already fits.
+  Fast defaults: PNG compression 2, JPG q90, WebP q85 effort 2, AVIF effort 3.
+- Audio (FFmpeg libs): in MP3 WAV FLAC OGG M4A AAC OPUS WMA AIFF -> out MP3(LAME VBR q2) M4A(AAC 192k, fast coder) OPUS(128k) OGG(vorbis q5) FLAC WAV. Copy metadata. Remux when codec already fits.
 - Video (FFmpeg libs): in MP4 MKV MOV AVI WebM WMV FLV M4V TS 3GP + animated GIF/WebP -> out MP4 MKV MOV WebM AVI GIF + audio formats.
   ALWAYS probe first; remux (stream copy) if target container accepts codecs. Else encode H.264 on GPU, fallback OpenH264. WebM -> AV1 (GPU else SVT-AV1 preset 8). HEVC only if GPU encoder exists.
   GIF: scale 480w, 12 fps, palettegen+paletteuse single pass; warn >30 s. GIF->MP4: H.264 yuv420p even dims.
@@ -69,7 +69,7 @@ Folder menu: Compress to (one archive) + Convert contents > All images/videos/au
   Office tier (only if detected): DOCX/ODT/RTF, XLSX/ODS, PPTX/ODP -> PDF + between formats. Windows: Office COM, else LibreOffice. Fedora: LibreOffice. Keep warm while helper alive. Macros off.
 - Archives (libarchive): extract ZIP(incl. AES) 7Z RAR4/5 TAR(.gz .bz2 .xz .zst) ISO CAB; create ZIP 7Z TAR.GZ TAR.ZST. No RAR create; no encrypted 7Z/RAR.
   Menu: Extract here (smart: single top folder kept, else new folder) · Extract to "name/" · Compress to.
-  Defaults: deflate 5, LZMA2 3, zstd 3; store already-compressed files.
+  Defaults: deflate 5, LZMA2 3, zstd 3; store already-compressed files (by magic or entropy >= 7.8 bits/byte of the first 64 KB). 7z (one stream): >=90% incompressible -> store, >=10% -> LZMA2 1.
 
 ## Tools (one-shot jobs, `op:"tool"`; CLI `khepri tool <name> <files> [--opt v]`)
 No presets/recipes, no multi-step chains, no editor. Each tool writes a new file; only batch rename touches originals (names only, undo log).
@@ -110,7 +110,7 @@ Stream entries to disk in chunks; never read a whole file into RAM.
 Screens: Convert (drop zone, per-file target dropdown), Queue (progress/cancel/retry/show in folder), History, Tools (panels: trim timeline, PDF page grid, archive peek, rename preview, file info), Settings (+ watch folders) (quality preset Fast/Balanced/Smallest, output rule, idle timeout, caps, menu toggle), About (engines, GPU encoders, Office engine, Slint attribution - required by licence). Follows system theme. Single instance. Closing app never cancels jobs.
 
 ## Dev
-- Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python` + `ffmpeg-devel` from RPM Fusion.
+- Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python nasm lame-devel opus-devel libvorbis-devel`, then `scripts/build-ffmpeg` (minimal LGPL FFmpeg, linked via `.cargo/config.toml` + rpath). RPM Fusion `ffmpeg-devel` only for `scripts/make-fixtures`.
 - CI (GitHub Actions): `windows-latest` + Fedora container; `cargo test`, `cargo clippy -D warnings`, `cargo audit`. No cross-compiling.
 - Release: MSI + portable zip (Windows); RPM + AppImage (build AppImage on older glibc base).
 
