@@ -49,5 +49,13 @@ path = "../../tests/ipc/main.rs"
 name = "cli"
 path = "../../tests/cli/main.rs"
 
+[[test]]
+name = "menu"
+path = "../../tests/menu/main.rs"
+
+[[test]]
+name = "perf"
+path = "../../tests/perf/main.rs"
+
 [lints]
 workspace = true

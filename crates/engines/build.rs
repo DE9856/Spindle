@@ -3,16 +3,19 @@ fn main() {
     // Tests of this crate: same rpath as the binary (see crates/khepri/build.rs).
     let ff = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/ffmpeg/install/lib");
     println!("cargo:rerun-if-changed={}", ff.display());
-    if let Ok(ff) = ff.canonicalize() {
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    if !windows && let Ok(ff) = ff.canonicalize() {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{}", ff.display());
     }
 
-    // Fedora: libarchive-devel. Windows (later): vcpkg / prebuilt, set via env in CI.
-    if let Err(e) = pkg_config::Config::new().atleast_version("3.6").probe("libarchive") {
-        if cfg!(windows) {
-            println!("cargo:rustc-link-lib=dylib=archive");
-        } else {
-            panic!("libarchive >= 3.6 not found via pkg-config: {e}");
+    // Fedora: libarchive-devel. Windows: vcpkg's `archive.lib`, folder in LIBARCHIVE_LIB_DIR.
+    println!("cargo:rerun-if-env-changed=LIBARCHIVE_LIB_DIR");
+    if windows {
+        if let Ok(dir) = std::env::var("LIBARCHIVE_LIB_DIR") {
+            println!("cargo:rustc-link-search=native={dir}");
         }
+        println!("cargo:rustc-link-lib=dylib=archive");
+    } else if let Err(e) = pkg_config::Config::new().atleast_version("3.6").probe("libarchive") {
+        panic!("libarchive >= 3.6 not found via pkg-config: {e}");
     }
 }

@@ -10,7 +10,6 @@ use crate::Helper;
 use crate::shared::Shared;
 use interprocess::local_socket::tokio::{Stream, prelude::*};
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
-use khepri_core::matrix::convert_targets;
 use khepri_core::protocol::{ClientMsg, HelperMsg, PROTO_VERSION, from_line, to_line};
 use khepri_core::{Detected, Format};
 use std::io;
@@ -18,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
@@ -78,7 +77,7 @@ pub async fn serve(helper: Helper, cfg: ServerConfig) -> io::Result<bool> {
     Ok(true)
 }
 
-fn targets_for(mime: Option<&str>, path: Option<&Path>) -> Result<Vec<Format>, String> {
+fn targets_for(helper: &Helper, mime: Option<&str>, path: Option<&Path>) -> Result<Vec<Format>, String> {
     // By MIME type or file name only: the helper never opens user files.
     let format = match (mime, path) {
         (Some(m), _) => Format::from_mime(m).ok_or_else(|| format!("unknown MIME type `{m}`"))?,
@@ -87,7 +86,32 @@ fn targets_for(mime: Option<&str>, path: Option<&Path>) -> Result<Vec<Format>, S
         }
         (None, None) => return Err("targets needs `mime` or `path`".into()),
     };
-    Ok(convert_targets(Detected { format, animated: false }, khepri_platform::capabilities()))
+    Ok(helper.targets(Detected { format, animated: false }))
+}
+
+/// Longest request line accepted (a 500-file enqueue with long paths is ~1 MB). A client
+/// sending more without a newline is cut off instead of growing the helper's memory.
+pub const MAX_LINE: usize = 16 * 1024 * 1024;
+
+enum Line {
+    Text(String),
+    /// Not UTF-8: answered with an error, the connection stays.
+    Garbage,
+    /// Too long, closed or broken: the connection ends.
+    TooLong,
+    End,
+}
+
+async fn read_line<R: AsyncBufRead + Unpin>(r: &mut R, buf: &mut Vec<u8>) -> Line {
+    buf.clear();
+    match r.take(MAX_LINE as u64 + 1).read_until(b'\n', buf).await {
+        Ok(0) | Err(_) => Line::End,
+        Ok(_) if buf.len() > MAX_LINE => Line::TooLong,
+        Ok(_) => match std::str::from_utf8(buf) {
+            Ok(t) => Line::Text(t.trim_end_matches(['\n', '\r']).to_owned()),
+            Err(_) => Line::Garbage,
+        },
+    }
 }
 
 async fn writer(mut half: Shared, mut rx: mpsc::UnboundedReceiver<String>) {
@@ -106,12 +130,13 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
     let reply = |m: &HelperMsg| {
         let _ = tx.send(to_line(m));
     };
-    let mut lines = BufReader::new(recv).lines();
+    let mut reader = BufReader::new(recv);
+    let mut buf = Vec::new();
 
     // Handshake.
-    match lines.next_line().await {
-        Ok(Some(l)) => match from_line::<ClientMsg>(&l) {
-            Ok(ClientMsg::Hello { proto, .. }) if proto == PROTO_VERSION => {}
+    let client = match read_line(&mut reader, &mut buf).await {
+        Line::Text(l) => match from_line::<ClientMsg>(&l) {
+            Ok(ClientMsg::Hello { proto, client }) if proto == PROTO_VERSION => client,
             Ok(ClientMsg::Hello { proto, .. }) => {
                 reply(&HelperMsg::Error {
                     message: format!("protocol {proto} not supported (helper speaks {PROTO_VERSION})"),
@@ -128,10 +153,25 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
             }
         },
         _ => return,
-    }
+    };
 
     let mut forwarder: Option<tokio::task::JoinHandle<()>> = None;
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = match read_line(&mut reader, &mut buf).await {
+            Line::Text(l) => l,
+            Line::Garbage => {
+                reply(&HelperMsg::Error { message: "bad request: not UTF-8".into() });
+                continue;
+            }
+            Line::TooLong => {
+                reply(&HelperMsg::Error { message: format!("request longer than {MAX_LINE} bytes") });
+                break;
+            }
+            Line::End => break,
+        };
+        if line.is_empty() {
+            continue;
+        }
         let msg = match from_line::<ClientMsg>(&line) {
             Ok(m) => m,
             Err(e) => {
@@ -141,17 +181,17 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
         };
         match msg {
             ClientMsg::Hello { .. } => reply(&HelperMsg::Error { message: "already said hello".into() }),
-            ClientMsg::Enqueue { jobs, tag } => {
-                let job_ids = helper.enqueue(jobs);
-                reply(&HelperMsg::Accepted { job_ids, tag });
-            }
+            ClientMsg::Enqueue { jobs, tag } => match helper.submit(jobs, client) {
+                Ok(s) => reply(&HelperMsg::Accepted { job_ids: s.ids, tag, inputs: s.inputs }),
+                Err(message) => reply(&HelperMsg::Error { message }),
+            },
             ClientMsg::Cancel { job_id, all } => {
                 let count = helper.cancel(job_id, all);
                 reply(&HelperMsg::Cancelled { count });
             }
             ClientMsg::Status => reply(&HelperMsg::Status { jobs: helper.status() }),
             ClientMsg::Targets { mime, path } => {
-                match targets_for(mime.as_deref(), path.as_ref().map(|p| p.0.as_path())) {
+                match targets_for(&helper, mime.as_deref(), path.as_ref().map(|p| p.0.as_path())) {
                     Ok(targets) => reply(&HelperMsg::Targets { targets }),
                     Err(message) => reply(&HelperMsg::Error { message }),
                 }

@@ -139,6 +139,22 @@ pub struct Outcome {
     pub method: String,
 }
 
+/// True if this build has an engine that can produce `target` from `input` (a pair from the
+/// target matrix). The matrix is the full plan; menus and `targets` offer only built pairs,
+/// so nothing offered fails with `engine_missing` by design. Video remux pairs count as built
+/// (they still fail when the container can't take the codecs, until encoders land in phase 3).
+/// Keep in step with `convert` below; `tests/conversions` checks the two agree.
+pub fn built(input: Detected, target: Format) -> bool {
+    use khepri_core::Category::*;
+    match (input.format.category(), target.category()) {
+        (Image, Image) => true,
+        (Audio | Video, Audio) => true,
+        (Video, Video) => true,
+        // video -> GIF and animated image -> video (phase 3), image -> PDF (phase 9), docs (6)
+        _ => false,
+    }
+}
+
 /// Convert one input to `target`, writing the whole result to `output`.
 /// The caller has already checked the pair against the target matrix.
 pub fn convert(

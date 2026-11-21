@@ -90,6 +90,11 @@ impl Client {
         self.send.write_all(format!("{line}\n").as_bytes()).await
     }
 
+    /// Send raw bytes, no newline added (protocol tests).
+    pub async fn send_raw_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.send.write_all(bytes).await
+    }
+
     pub async fn send(&mut self, msg: &ClientMsg) -> io::Result<()> {
         self.send.write_all(to_line(msg).as_bytes()).await
     }

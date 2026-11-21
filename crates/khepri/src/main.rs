@@ -29,6 +29,64 @@ struct Cli {
     cmd: Cmd,
 }
 
+/// What a folder job converts ("Convert contents > All images to").
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Contents {
+    Image,
+    Video,
+    Audio,
+}
+
+impl Contents {
+    fn category(self) -> Category {
+        match self {
+            Contents::Image => Category::Image,
+            Contents::Video => Category::Video,
+            Contents::Audio => Category::Audio,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Contents::Image => "image",
+            Contents::Video => "video",
+            Contents::Audio => "audio",
+        }
+    }
+}
+
+/// Folder-job flags shared by `convert` and `enqueue`.
+#[derive(clap::Args)]
+struct FolderArgs {
+    /// The paths are folders: convert every file of this kind in them, into a new sibling
+    /// folder `Name (FMT)/` (skips hidden files and files already in the target format).
+    #[arg(long, value_enum)]
+    contents: Option<Contents>,
+    /// With --contents: include subfolders (mirrored in the output folder).
+    #[arg(long, requires = "contents")]
+    recursive: bool,
+}
+
+impl FolderArgs {
+    fn options(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut o = serde_json::Map::new();
+        if let Some(c) = self.contents {
+            o.insert("contents".into(), c.name().into());
+            if self.recursive {
+                o.insert("recursive".into(), true.into());
+            }
+        }
+        o
+    }
+}
+
+#[derive(Subcommand)]
+enum MenuAction {
+    /// Install the menu for this khepri binary (rerun after moving it).
+    Install,
+    /// Remove the menu.
+    Uninstall,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Convert files to another format (output next to each source).
@@ -38,17 +96,32 @@ enum Cmd {
         to: Format,
         #[arg(required = true)]
         files: Vec<PathBuf>,
+        #[command(flatten)]
+        folder: FolderArgs,
         /// Return once the jobs are queued (don't wait for them).
         #[arg(long)]
         no_wait: bool,
     },
-    /// Queue conversions and return at once (for file-manager menus); same as
-    /// `convert --no-wait`.
+    /// Queue a job and return at once (for file-manager menus; the helper notifies when the
+    /// batch is done). Exactly one of --to (convert), --extract, --compress.
     Enqueue {
-        #[arg(long = "to", value_name = "FORMAT", value_parser = parse_format)]
-        to: Format,
+        /// Convert each file to this format.
+        #[arg(long = "to", value_name = "FORMAT", value_parser = parse_format,
+              required_unless_present_any = ["extract", "compress"], conflicts_with_all = ["extract", "compress"])]
+        to: Option<Format>,
+        /// Extract each archive next to it (smart: a single top folder is kept as is).
+        #[arg(long, conflicts_with = "compress")]
+        extract: bool,
+        /// With --extract: always into a new folder named after the archive.
+        #[arg(long, requires = "extract")]
+        folder: bool,
+        /// Pack all paths into one archive of this format.
+        #[arg(long, value_name = "FORMAT", value_parser = parse_archive)]
+        compress: Option<ArchiveKind>,
+        #[command(flatten)]
+        contents: FolderArgs,
         #[arg(required = true)]
-        files: Vec<PathBuf>,
+        paths: Vec<PathBuf>,
     },
     /// Jobs queued or running in the helper.
     Status,
@@ -103,6 +176,13 @@ enum Cmd {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Add or remove the right-click menu (GNOME Files; Explorer in a later step).
+    Menu {
+        #[command(subcommand)]
+        action: MenuAction,
+    },
+    /// Show the settings file and the values in effect (defaults for anything not set).
+    Settings,
     /// Show what Khepri detects in files.
     Info {
         #[arg(required = true)]
@@ -160,7 +240,7 @@ fn info(rep: Reporter, files: &[PathBuf]) -> bool {
                     mime: d.format.mime(),
                     category: d.format.category(),
                     animated: d.animated,
-                    targets: convert_targets(d, capabilities()),
+                    targets: offered(d),
                     extractable: can_extract(d.format),
                 };
                 if rep.json {
@@ -192,22 +272,23 @@ fn info(rep: Reporter, files: &[PathBuf]) -> bool {
     ok
 }
 
-/// `{"version", "convert": {mime: [ext..]}, "animated": {mime: [ext..]}, "extract": [mime..],
-/// "aliases": {alias mime: primary mime}}`.
+/// `{"version", "convert": {mime: [ext..]}, "animated": {mime: [ext..]}, "extract":
+/// [mime..], "compress": [ext..], "contents": {image|video|audio: [ext..]}, "aliases":
+/// {alias mime: primary mime}}`.
 /// Keyed by the MIME types GNOME Files reports; `animated` holds the extra video targets for
-/// animated GIF/WebP (the menu can't see animation from a MIME type).
+/// GIF/WebP (the menu can't see animation from a MIME type). Only built pairs (`offered`).
 fn dump_targets() -> String {
     use khepri_core::matrix::can_extract;
-    let caps = capabilities();
     let mut convert = serde_json::Map::new();
     let mut animated = serde_json::Map::new();
     let mut extract = Vec::new();
     for f in Format::ALL {
-        let still = convert_targets(Detected { format: *f, animated: false }, caps);
+        let still = offered(Detected { format: *f, animated: false });
         if !still.is_empty() {
             convert.insert(f.mime().to_owned(), still.iter().map(|t| t.ext()).collect::<Vec<_>>().into());
         }
-        let anim = convert_targets(Detected { format: *f, animated: true }, caps);
+        let can_animate = matches!(f, Format::Gif | Format::WebP);
+        let anim = if can_animate { offered(Detected { format: *f, animated: true }) } else { Vec::new() };
         let extra: Vec<&str> = anim.iter().filter(|t| !still.contains(t)).map(|t| t.ext()).collect();
         if !extra.is_empty() {
             animated.insert(f.mime().to_owned(), extra.into());
@@ -216,6 +297,20 @@ fn dump_targets() -> String {
             extract.push(f.mime());
         }
     }
+    // Folder jobs: per category, every target some file of it can go to (matrix order).
+    let mut contents = serde_json::Map::new();
+    for c in [Contents::Image, Contents::Video, Contents::Audio] {
+        let mut all: Vec<Format> = Vec::new();
+        for f in Format::ALL.iter().filter(|f| f.category() == c.category()) {
+            for t in offered(Detected { format: *f, animated: false }) {
+                if !all.contains(&t) {
+                    all.push(t);
+                }
+            }
+        }
+        all.sort_by_key(|t| Format::ALL.iter().position(|x| x == t));
+        contents.insert(c.name().into(), all.iter().map(|t| t.ext()).collect::<Vec<_>>().into());
+    }
     let aliases: serde_json::Map<_, _> =
         khepri_core::format::MIME_ALIASES.iter().map(|(a, f)| ((*a).to_owned(), f.mime().into())).collect();
     serde_json::json!({
@@ -223,9 +318,62 @@ fn dump_targets() -> String {
         "convert": convert,
         "animated": animated,
         "extract": extract,
+        "compress": ArchiveKind::ALL.iter().map(|k| k.ext()).collect::<Vec<_>>(),
+        "contents": contents,
         "aliases": aliases,
     })
     .to_string()
+}
+
+fn menu(action: &MenuAction) -> ExitCode {
+    let result = match action {
+        MenuAction::Install => std::env::current_exe()
+            .and_then(|exe| exe.canonicalize())
+            .and_then(|exe| khepri_platform::menu::install(&exe, &dump_targets()))
+            .map(|done| {
+                for f in &done.files {
+                    println!("wrote {}", f.display());
+                }
+                for n in &done.notes {
+                    println!("{n}");
+                }
+            }),
+        MenuAction::Uninstall => khepri_platform::menu::uninstall().map(|removed| {
+            if removed.is_empty() {
+                println!("The menu was not installed.");
+            }
+            for f in &removed {
+                println!("removed {}", f.display());
+            }
+        }),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("khepri: menu: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn settings(rep: Reporter) -> bool {
+    let path = khepri_platform::config_dir().map(|d| d.join("settings.json"));
+    let (s, problem) = khepri_platform::load_settings();
+    let values = serde_json::to_string_pretty(&s).expect("serializable");
+    if rep.json {
+        println!("{}", serde_json::json!({"path": path, "settings": s, "error": problem}));
+    } else {
+        match &path {
+            Some(p) if p.exists() => println!("{}", p.display()),
+            Some(p) => println!("{} (not created; all defaults)", p.display()),
+            None => println!("no config folder (HOME not set); all defaults"),
+        }
+        println!("{values}");
+    }
+    if let Some(p) = &problem {
+        eprintln!("khepri: settings file ignored: {p}");
+    }
+    problem.is_none()
 }
 
 fn ago(ms: i64) -> String {
@@ -290,6 +438,11 @@ fn history(rep: Reporter, limit: usize) -> bool {
     true
 }
 
+/// Targets the menus and `targets` offer: matrix pairs this build has an engine for.
+fn offered(d: Detected) -> Vec<Format> {
+    convert_targets(d, capabilities()).into_iter().filter(|t| khepri_engines::built(d, *t)).collect()
+}
+
 fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Result<()> {
     let detected = match (mime, file) {
         (Some(m), _) => {
@@ -301,7 +454,7 @@ fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Re
         }
         (None, None) => bail!("give a file or --mime"),
     };
-    let list = convert_targets(detected, capabilities());
+    let list = offered(detected);
     if rep.json {
         print!("{}", to_line(&HelperMsg::Targets { targets: list }));
     } else {
@@ -323,27 +476,37 @@ fn main() -> ExitCode {
     let rep = Reporter { json: cli.json };
     let no_options = serde_json::Map::new;
     let ok = match &cli.cmd {
-        Cmd::Convert { to, files, no_wait } => {
+        Cmd::Convert { to, files, folder, no_wait } => {
             return remote::run(
                 rep,
-                vec![spec(Op::Convert, files, Some(to.ext()), no_options())],
+                vec![spec(Op::Convert, files, Some(to.ext()), folder.options())],
                 files.clone(),
-                !no_wait,
+                remote::Mode::cli(*no_wait),
             );
         }
-        Cmd::Enqueue { to, files } => {
-            return remote::run(
-                rep,
-                vec![spec(Op::Convert, files, Some(to.ext()), no_options())],
-                files.clone(),
-                false,
-            );
+        Cmd::Enqueue { to, extract, folder, compress, contents, paths } => {
+            if contents.contents.is_some() && to.is_none() {
+                eprintln!("khepri: --contents needs --to");
+                return ExitCode::from(2);
+            }
+            let job = match (to, compress) {
+                (Some(to), _) => spec(Op::Convert, paths, Some(to.ext()), contents.options()),
+                (None, Some(kind)) => spec(Op::Compress, paths, Some(kind.ext()), no_options()),
+                (None, None) => {
+                    debug_assert!(*extract);
+                    let mut options = no_options();
+                    options.insert("mode".into(), (if *folder { "folder" } else { "smart" }).into());
+                    spec(Op::Extract, paths, None, options)
+                }
+            };
+            return remote::run(rep, vec![job], paths.clone(), remote::Mode::Menu);
         }
         Cmd::Extract { archives, to, folder, password, no_wait } => {
             let mut options = no_options();
             options.insert("mode".into(), (if *folder { "folder" } else { "smart" }).into());
             if let Some(dir) = to {
-                options.insert("into".into(), remote::absolute(dir).to_string_lossy().into_owned().into());
+                let into = khepri_core::protocol::WirePath(remote::absolute(dir));
+                options.insert("into".into(), serde_json::to_value(into).unwrap_or_default());
             }
             if let Some(pw) = password {
                 options.insert("password".into(), pw.clone().into());
@@ -352,7 +515,7 @@ fn main() -> ExitCode {
                 rep,
                 vec![spec(Op::Extract, archives, None, options)],
                 archives.clone(),
-                !no_wait,
+                remote::Mode::cli(*no_wait),
             );
         }
         Cmd::Compress { to, paths, no_wait } => {
@@ -360,10 +523,11 @@ fn main() -> ExitCode {
                 rep,
                 vec![spec(Op::Compress, paths, Some(to.ext()), no_options())],
                 paths.clone(),
-                !no_wait,
+                remote::Mode::cli(*no_wait),
             );
         }
         Cmd::Status => return remote::status(rep),
+        Cmd::Menu { action } => return menu(action),
         Cmd::Cancel { id, all } => {
             let id = match id.as_deref().map(|s| s.parse::<ulid::Ulid>().map(JobId).map_err(|_| s)) {
                 Some(Ok(id)) => Some(id),
@@ -388,6 +552,7 @@ fn main() -> ExitCode {
             }
         },
         Cmd::Info { files } => info(rep, files),
+        Cmd::Settings => settings(rep),
         Cmd::History { limit } => history(rep, *limit),
     };
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }

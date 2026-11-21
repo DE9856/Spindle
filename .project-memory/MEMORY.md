@@ -8,24 +8,24 @@ Spec: `CLAUDE.md` (authoritative day-to-day) + `docs/Khepri — Design Doc.pdf` 
 Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (local, private); `.project-memory/` is committed now and goes into `.gitignore` before the repo is made public.
 
 ## Current work
-- Goal: Phase 2: helper + IPC + GNOME menu, then Windows menu + CI Windows build.
-- Plan: `PLAN.md` phase 2 (confirmed), step 6 of 13. Finished: `history/plan-2026-11-21-phase1.md`, `history/plan-2026-11-21-perf.md`.
-- Done: Phase 1 + perf pass (2026-11-21; results in `perf.md`).
-- In progress: nothing; step 5 not yet committed (user commits); CI not yet run.
-- Next:
-  1. Step 6: notifications (`notify-rust`): one per finished batch + Open folder, one per failed file; silent for CLI.
-  2. Step 7: GNOME Files extension (cached `targets --dump`, `khepri enqueue`), `khepri menu install`.
-  3. Step 8: folder jobs.
-- Blockers / open questions: first CI run; real `.heic`; report rs-vips/rsmpeg NULL-slice bugs?; repo name (see `design.md`).
+- Goal: Phase 2b on the Windows laptop (2a Linux done).
+- Plan: `PLAN.md` phase 2, steps 1-10 done; 11-13 written, never compiled for Windows.
+- Done: Phase 1 + perf (`perf.md`); 2a incl. folder jobs, settings, Downloads fallback, `tests/perf`. All committed 2026-11-21.
+- In progress: none. CI never run.
+- Next (read `windows.md` first):
+  1. Windows: clippy + tests for core/platform/helper; fix compile errors.
+  2. Wire Windows toasts in `notify.rs`; full build with C libs; menu checklist.
+  3. Fill VIPS_VERSION/VIPS_SHA256 in `ci.yml`; first CI run.
+- Blockers / open questions: idle RSS 31 MB vs 30 (PSS 14); console flash on menu click; real `.heic`; repo name.
 - Updated: 2026-11-21 by Claude.
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
-- Dev box: Fedora 44, Rust via rustup (`source ~/.cargo/env`). `cargo-deny`/`cargo-audit` not installed yet.
+- Dev boxes: Fedora 44 (`source ~/.cargo/env`), Windows 11 laptop (phase 2b). `cargo-deny`/`cargo-audit` not installed.
 - Read `docs/*.pdf` with `pdftotext -layout`.
 - User does all git commits/GitHub work; Claude drafts one-line commit messages only.
 - Minimal LGPL FFmpeg: `scripts/build-ffmpeg` -> `third_party/ffmpeg/install` (picked up via `.cargo/config.toml` PKG_CONFIG_PATH + rpath; else system FFmpeg).
-- Tests: any `khepri` CLI run must set KHEPRI_SOCKET + KHEPRI_STATE_DIR (use `tests/common` `khepri()`), else it starts a helper on the user's real socket/history.
+- Any `khepri` run (tests AND manual checks) must set KHEPRI_SOCKET + KHEPRI_STATE_DIR, else it uses the user's real socket/history; debug + KHEPRI_STATE_DIR also isolates config, Downloads, notifications.
 - Regenerate fixtures: `scripts/make-fixtures` (needs dev FFmpeg encoders); suites read whatever is in `tests/fixtures/`.
 - FFmpeg: bindings vendored in `third_party/ffmpeg/` (see README there); dev FFmpeg is GPL+nonfree, so always pick encoders by name.
 - C libs + Rust's "C" locale: non-ASCII names break libarchive; archive threads use `uselocale(C.UTF-8)` (`archive/handle.rs`).
@@ -36,6 +36,7 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Topics
 - `PLAN.md`: the current build plan; read before starting or finishing a step.
-- `perf.md`: Phase 1 speed measurements + bottlenecks (startup, encoders, 7z, fsync). Read before perf work.
+- `windows.md`: Windows setup, what's unverified, laptop checklist. Read first on Windows.
+- `perf.md`: Phase 1 speed measurements + bottlenecks. Read before perf work.
 - `design.md`: design-doc rationale, rejected alternatives, licensing notes, open questions. Read before tech-stack/licensing decisions.
 - `history/`: what happened and why, one file per day; `history/SUMMARY.md` is one line per month. Search it, don't read it all (see RULES.md).

@@ -4,9 +4,11 @@
 pub mod error;
 pub mod format;
 pub mod matrix;
+pub mod notice;
 pub mod paths;
 pub mod protocol;
 pub mod safety;
+pub mod settings;
 pub mod space;
 
 pub use error::ErrorCode;

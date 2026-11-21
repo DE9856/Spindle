@@ -7,7 +7,7 @@
 
 use crate::jobs::{self, ExtractMode, Failure};
 use crate::report::{Reporter, emit};
-use khepri_core::protocol::{HelperMsg, JobId, JobSpec, JobState, Op, WorkerJob, from_line};
+use khepri_core::protocol::{HelperMsg, JobId, JobSpec, JobState, Op, WirePath, WorkerJob, from_line};
 use khepri_core::{ArchiveKind, ErrorCode, Format};
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -59,6 +59,23 @@ fn option_str<'a>(job: &'a JobSpec, key: &str) -> Option<&'a str> {
     job.options.get(key).and_then(|v| v.as_str())
 }
 
+/// A path option (`into`): a string, or the lossless `WirePath` form.
+fn option_path(job: &JobSpec, key: &str) -> Option<PathBuf> {
+    job.options.get(key).and_then(|v| serde_json::from_value::<WirePath>(v.clone()).ok()).map(|p| p.0)
+}
+
+/// Settings the helper put into the job (extraction caps, Downloads fallback).
+fn job_env(job: &JobSpec) -> jobs::JobEnv {
+    jobs::JobEnv {
+        caps: job
+            .options
+            .get("caps")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+        fallback: option_path(job, "fallback"),
+    }
+}
+
 fn single_input(job: &JobSpec) -> Result<PathBuf, Failure> {
     match job.inputs.as_slice() {
         [one] => Ok(one.0.clone()),
@@ -68,12 +85,13 @@ fn single_input(job: &JobSpec) -> Result<PathBuf, Failure> {
 
 fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result<jobs::Done, Failure> {
     let target = job.target.as_deref().unwrap_or("");
+    let env = job_env(job);
     match job.op {
         Op::Convert => {
             let to = Format::from_name(target).ok_or_else(|| {
                 Failure::new(ErrorCode::UnsupportedFormat, format!("unknown target `{target}`"))
             })?;
-            jobs::convert(&single_input(job)?, to, progress)
+            jobs::convert(&single_input(job)?, to, option_path(job, "into").as_deref(), &env, progress)
         }
         Op::Extract => {
             let mode = if option_str(job, "mode") == Some("folder") {
@@ -81,7 +99,7 @@ fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result
             } else {
                 ExtractMode::Smart
             };
-            let into = option_str(job, "into").map(PathBuf::from);
+            let into = option_path(job, "into");
             // SIGTERM (helper cancel) stops between entries and keeps finished files.
             khepri_platform::catch_terminate();
             let cancel = Some(&khepri_platform::TERMINATE);
@@ -91,6 +109,7 @@ fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result
                 mode,
                 option_str(job, "password"),
                 cancel,
+                &env,
                 progress,
             )
         }
@@ -102,7 +121,7 @@ fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result
             if inputs.is_empty() {
                 return Err(Failure::new(ErrorCode::PathError, "nothing to compress"));
             }
-            jobs::compress(&inputs, kind, progress)
+            jobs::compress(&inputs, kind, &env, progress)
         }
         Op::Tool => Err(Failure::new(ErrorCode::UnsupportedFormat, "tools arrive in phase 8")),
     }
@@ -122,6 +141,10 @@ pub fn run() -> ExitCode {
         }
     };
     let id: JobId = wj.job_id;
+    // From the helper: stdin stays open while we run, and its EOF means "stop".
+    if std::env::var_os("KHEPRI_STOP_ON_EOF").is_some() {
+        khepri_platform::stop_on_eof();
+    }
     test_hook();
 
     crate::output::on_partial(move |p| emit(&HelperMsg::Partial { job_id: id, path: p.into() }));

@@ -187,10 +187,14 @@ pub struct JobStatus {
 pub enum HelperMsg {
     /// Job ids in request order: one per input for convert/extract, one per compress job.
     /// `tag` echoes the request's tag in the direct reply; broadcasts have none.
+    /// `inputs[i]`: the (first) input of job i, so a client can name the jobs of an expanded
+    /// folder job.
     Accepted {
         job_ids: Vec<JobId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inputs: Vec<WirePath>,
     },
     Progress {
         job_id: JobId,
@@ -326,8 +330,12 @@ mod tests {
                 params: Some(json!({"start": 1.5, "end": 9})),
             }],
         });
-        round_trip(&HelperMsg::Accepted { job_ids: vec![id, JobId::new()], tag: None });
-        round_trip(&HelperMsg::Accepted { job_ids: vec![id], tag: Some("t1".into()) });
+        round_trip(&HelperMsg::Accepted { job_ids: vec![id, JobId::new()], tag: None, inputs: vec![] });
+        round_trip(&HelperMsg::Accepted {
+            job_ids: vec![id],
+            tag: Some("t1".into()),
+            inputs: vec![PathBuf::from("/x/a.png").into()],
+        });
         round_trip(&HelperMsg::Progress {
             job_id: id,
             state: JobState::Running,

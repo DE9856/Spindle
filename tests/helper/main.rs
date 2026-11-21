@@ -5,7 +5,8 @@
 mod common;
 
 use common::{fixtures, tree};
-use khepri_core::protocol::{HelperMsg, JobId, JobSpec, JobState, Op};
+use khepri_core::ErrorCode;
+use khepri_core::protocol::{ClientKind, HelperMsg, JobId, JobSpec, JobState, Op};
 use khepri_helper::{Config, Helper, Pool};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -358,4 +359,155 @@ async fn history_records_jobs_and_recovers_after_a_crash() {
     let rows = History::open(&db).unwrap().recent(10);
     let g = rows.iter().find(|r| r.id == ghost.to_string()).unwrap();
     assert_eq!((g.state.as_str(), g.code.as_deref()), ("failed", Some("worker_crash")));
+}
+
+fn notices(log: &Path) -> Vec<khepri_core::notice::Notice> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn notifying(dir: &Path, env: &[(&str, &str)]) -> (Helper, PathBuf) {
+    let log = dir.join("notifications.jsonl");
+    let mut cfg = config(env);
+    cfg.notify = khepri_helper::Notify::Log(log.clone());
+    (Helper::new(cfg), log)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn menu_batch_notifies_once_plus_once_per_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut files = copies(tmp.path(), "images/photo.png", 2);
+    let bad = tmp.path().join("bad.png");
+    std::fs::write(&bad, b"not a png at all").unwrap();
+    files.insert(1, bad);
+    let (h, log) = notifying(tmp.path(), &[]);
+    let mut rx = h.subscribe();
+    let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let ids = h.enqueue_for(vec![convert(&refs, "webp")], ClientKind::Menu);
+    let done = finish(&mut rx, &ids, Duration::from_secs(30)).await;
+    assert_eq!(code(&done[&ids[1]]), "unsupported_format", "{done:?}");
+    let n = notices(&log);
+    assert_eq!(n.len(), 2, "{n:?}");
+    let fail = n.iter().find(|n| n.error).unwrap();
+    assert_eq!(fail.summary, "Couldn't convert bad.png");
+    assert_eq!(fail.body, ErrorCode::UnsupportedFormat.sentence());
+    let ok = n.iter().find(|n| !n.error).unwrap();
+    assert_eq!(ok.summary, "2 of 3 files converted");
+    assert_eq!(ok.reveal.len(), 2);
+    assert!(ok.reveal.iter().all(|p| p.0.extension() == Some(OsStr::new("webp"))));
+
+    // The same batch from the CLI: silent.
+    let ids = h.enqueue(vec![convert(&refs, "jpg")]);
+    finish(&mut rx, &ids, Duration::from_secs(30)).await;
+    assert_eq!(notices(&log).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_failures_are_capped_and_cancelled_jobs_are_silent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bad: Vec<PathBuf> = (0..7)
+        .map(|i| {
+            let p = tmp.path().join(format!("bad{i}.png"));
+            std::fs::write(&p, b"garbage").unwrap();
+            p
+        })
+        .collect();
+    let (h, log) = notifying(tmp.path(), &[]);
+    let mut rx = h.subscribe();
+    let refs: Vec<&Path> = bad.iter().map(PathBuf::as_path).collect();
+    let ids = h.enqueue_for(vec![convert(&refs, "jpg")], ClientKind::App);
+    finish(&mut rx, &ids, Duration::from_secs(30)).await;
+    let n = notices(&log);
+    assert_eq!(n.len(), 6, "5 per-file + 1 summary: {n:?}");
+    assert!(n.iter().all(|n| n.error));
+    assert_eq!(n[5].summary, "2 more files couldn't be converted");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let files = copies(tmp.path(), "images/photo.png", 3);
+    let (h, log) = notifying(tmp.path(), &[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let mut rx = h.subscribe();
+    let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let ids = h.enqueue_for(vec![convert(&refs, "jpg")], ClientKind::Menu);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.cancel(None, true);
+    finish(&mut rx, &ids, Duration::from_secs(30)).await;
+    assert!(notices(&log).is_empty(), "{:?}", notices(&log));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_folder_job_leaves_no_empty_output_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Shots");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    copies(&dir, "images/photo.png", 2);
+    copies(&dir.join("sub"), "images/photo.png", 1);
+    let mut cfg = config(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    cfg.recursive_folders = true; // the setting applies when the job doesn't say
+    let log = tmp.path().join("n.jsonl");
+    cfg.notify = khepri_helper::Notify::Log(log.clone());
+    let h = Helper::new(cfg);
+    let mut rx = h.subscribe();
+    let mut job = convert(&[&dir], "jpg");
+    job.options.insert("contents".into(), "image".into());
+    let s = h.submit(vec![job], ClientKind::Menu).unwrap();
+    assert_eq!(s.ids.len(), 3, "recursive by setting");
+    assert!(s.inputs.iter().any(|p| p.0 == dir.join("sub/f0.png")));
+    let out = tmp.path().join("Shots (JPG)");
+    assert!(out.is_dir());
+    assert_eq!(h.cancel(None, true), 3);
+    let done = finish(&mut rx, &s.ids, Duration::from_secs(10)).await;
+    assert!(done.values().all(|m| code(m) == "cancelled"));
+    assert!(!out.exists(), "empty output folders are removed: {:?}", tree(tmp.path()));
+    assert!(!log.exists(), "cancelled jobs don't notify");
+}
+
+/// Explorer runs one `khepri enqueue` per selected file: the helper merges them back.
+#[tokio::test(flavor = "multi_thread")]
+async fn menu_requests_per_file_become_one_batch_and_one_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let files = copies(tmp.path(), "images/photo.png", 3);
+    let log = tmp.path().join("n.jsonl");
+    let mut cfg = config(&[]);
+    cfg.notify = khepri_helper::Notify::Log(log.clone());
+    let h = Helper::new(cfg);
+    let mut rx = h.subscribe();
+    let mut ids = Vec::new();
+    for f in &files {
+        ids.extend(h.enqueue_for(vec![convert(&[f], "webp")], ClientKind::Menu));
+    }
+    finish(&mut rx, &ids, Duration::from_secs(20)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let n = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(n.lines().count(), 1, "one notification for the three clicks: {n}");
+    assert!(n.contains("3 files converted"), "{n}");
+
+    // Compress: three requests, one archive with all three files.
+    let compress =
+        |f: &Path| JobSpec { op: Op::Compress, target: Some("zip".into()), ..convert(&[f], "zip") };
+    let mut zip_ids = Vec::new();
+    for f in &files {
+        zip_ids.extend(h.enqueue_for(vec![compress(f)], ClientKind::Menu));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(zip_ids.iter().all(|id| *id == zip_ids[0]), "same job: {zip_ids:?}");
+    let done = finish(&mut rx, &zip_ids[..1], Duration::from_secs(20)).await;
+    let HelperMsg::Done { output, .. } = &done[&zip_ids[0]] else { panic!("{:?}", done) };
+    assert_eq!(
+        output.0.file_name(),
+        Some(OsStr::new(&format!("{}.zip", tmp.path().file_name().unwrap().to_string_lossy())))
+    );
+    // Extract it to check its contents.
+    let x = tmp.path().join("x");
+    std::fs::create_dir(&x).unwrap();
+    let ex = h.enqueue(vec![JobSpec {
+        op: Op::Extract,
+        options: serde_json::json!({"into": x, "mode": "folder"}).as_object().unwrap().clone(),
+        ..convert(&[&output.0], "zip")
+    }]);
+    finish(&mut rx, &ex, Duration::from_secs(20)).await;
+    let inside = tree(&x);
+    assert_eq!(inside.iter().filter(|p| p.ends_with(".png")).count(), 3, "{inside:?}");
 }

@@ -1,5 +1,7 @@
 # CI gates from CLAUDE.md: fmt --check, clippy -D warnings, tests, cargo audit, cargo deny.
-# Fedora job now; the Windows job (windows-latest) arrives with phase 2.
+# fedora: everything. windows-core: the crates without C libraries (core, platform, helper)
+# on real Windows. windows-full: the whole build with vcpkg libarchive, prebuilt libvips and
+# the minimal FFmpeg built with MSVC; experimental (continue-on-error) until it passes once.
 name: CI
 
 on:
@@ -27,6 +29,8 @@ jobs:
         run: |
           dnf install -y --setopt=install_weak_deps=False git gcc clang make nasm pkgconf curl tar xz
           dnf install -y lame-devel opus-devel libvorbis-devel vips-devel libarchive-devel
+          # Menu tests drive the GNOME Files extension through the real Nautilus bindings.
+          dnf install -y --setopt=install_weak_deps=False nautilus-python python3-gobject
 
       - uses: actions/checkout@v4
 
@@ -70,3 +74,105 @@ jobs:
 
       - name: cargo audit
         run: cargo audit
+
+  windows-core:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup component add clippy rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: clippy (core, platform, helper)
+        run: cargo clippy -p khepri-core -p khepri-platform -p khepri-helper --all-targets -- -D warnings
+
+      - name: test (core, platform, helper)
+        run: cargo test -p khepri-core -p khepri-platform -p khepri-helper
+
+  windows-full:
+    runs-on: windows-latest
+    continue-on-error: true # experimental until it is green once (PLAN step 12)
+    timeout-minutes: 150
+    env:
+      # Pin the libvips "web" build (LGPL; formats for the web only). Fill in both before
+      # this job can pass: download vips-dev-w64-web-<v>.zip from
+      # https://github.com/libvips/build-win64-mxe/releases and take its SHA-256.
+      VIPS_VERSION: ""
+      VIPS_SHA256: ""
+      VCPKG_TRIPLET: x64-windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: vcpkg cache
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed
+          key: vcpkg-${{ runner.os }}-libarchive-lame-opus-vorbis-v1
+
+      - name: vcpkg (libarchive, lame, opus, vorbis)
+        run: >
+          C:\vcpkg\vcpkg.exe install --triplet $env:VCPKG_TRIPLET
+          "libarchive[bzip2,lz4,lzma,zstd,crypto]" mp3lame opus libvorbis
+
+      - name: libvips (prebuilt web build, pinned by SHA-256)
+        shell: pwsh
+        run: |
+          if (-not $env:VIPS_VERSION -or -not $env:VIPS_SHA256) { throw "Set VIPS_VERSION and VIPS_SHA256 in ci.yml" }
+          $mm = ($env:VIPS_VERSION -split '\.')[0..1] -join '.'
+          $zip = "vips-dev-w64-web-$env:VIPS_VERSION.zip"
+          Invoke-WebRequest "https://github.com/libvips/build-win64-mxe/releases/download/v$env:VIPS_VERSION/$zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:VIPS_SHA256.ToUpper()) { throw "libvips download: SHA-256 mismatch" }
+          Expand-Archive $zip -DestinationPath C:\vips-tmp
+          Move-Item "C:\vips-tmp\vips-dev-$mm" C:\vips
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          path-type: inherit # keep MSVC's cl/link from the step above
+          install: make nasm pkgconf diffutils tar xz curl
+
+      - name: Cache minimal FFmpeg (MSVC)
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/ffmpeg/install
+          key: ffmpeg-${{ runner.os }}-msvc-${{ hashFiles('scripts/build-ffmpeg') }}
+
+      - name: Build minimal LGPL FFmpeg with MSVC (scripts/build-ffmpeg)
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          V=$(cygpath -m "C:/vcpkg/installed/$VCPKG_TRIPLET")
+          export KHEPRI_MSVC=1 PKG_CONFIG_PATH="$(cygpath -u "$V")/lib/pkgconfig"
+          export CONFIGURE_EXTRA="--extra-cflags=-I$V/include --extra-ldflags=-LIBPATH:$V/lib"
+          scripts/build-ffmpeg
+
+      - name: Rust toolchain
+        run: |
+          rustup update stable
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build + test
+        env:
+          KHEPRI_REQUIRE_LGPL_FFMPEG: "1"
+          FFMPEG_LINK_MODE: dynamic
+          LIBARCHIVE_LIB_DIR: C:\vcpkg\installed\x64-windows\lib
+        shell: pwsh
+        run: |
+          $ff = "$PWD\third_party\ffmpeg\install"
+          $env:FFMPEG_LIBS_DIR = if (Test-Path "$ff\bin\avcodec.lib") { "$ff\bin" } else { "$ff\lib" }
+          $env:RUSTFLAGS = "-L native=C:\vips\lib"
+          # No rpath on Windows: DLLs are found through PATH here, next to khepri.exe in the MSI.
+          $env:PATH = "$ff\bin;C:\vips\bin;C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          cargo build --workspace --exclude khepri-fixtures
+          cargo test --workspace --exclude khepri-fixtures

@@ -108,6 +108,10 @@ fn check(c: &Case) -> Result<String, String> {
     } else {
         expect(c.detected, c.target)
     };
+    // Menus offer exactly the built pairs: `engines::built` must match this table.
+    if khepri_engines::built(c.detected, c.target) != (expect(c.detected, c.target) != Expect::Missing) {
+        return Err(format!("engines::built disagrees for {:?} -> {:?}", c.detected, c.target));
+    }
     let (output, method) = match (result, want) {
         (Outcome::Done { output, method }, Expect::Ok | Expect::OkOrMissing) => (output, method),
         (Outcome::Failed { code, .. }, Expect::Missing | Expect::OkOrMissing) if code == "engine_missing" => {

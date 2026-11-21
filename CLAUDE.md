@@ -27,7 +27,8 @@ packaging/{windows,fedora}             WiX MSI; RPM + AppImage
 ## Runtime model
 - Frontend -> helper over IPC (`interprocess`): Windows `\\.\pipe\khepri-<user>`, Linux `$XDG_RUNTIME_DIR/khepri.sock`. JSON (serde) messages.
 - Helper: one per session, started on demand by any frontend, exits after 5 min idle (configurable), stays alive while app open. Emits progress events.
-- Worker: one job per process (`khepri --worker`, unsandboxed until phase 4). Crash = one failed job; helper retries once. CLI convert/extract/compress also go through the helper.
+- Worker: one job per process (`khepri --worker`, unsandboxed until phase 4). Crash = one failed job; helper retries once. CLI convert/extract/compress also go through the helper. Stop request = helper closes the worker's stdin (all OSes; `KHEPRI_STOP_ON_EOF`) + SIGTERM on Unix; kill after grace.
+- Menu requests (`hello` menu) for the same action within 1 s share one batch/notification; menu compress requests for the same target+folder are gathered 400 ms into one archive (Explorer runs one process per selected file).
 - Pools: images/audio = 1 per core; video GPU = 2-3; video CPU = 1; remux = 2; archives = 2; docs = 1 per warm Office instance. FIFO; shortest video first when batched.
 
 ## Protocol (types in `core`, serde)
@@ -52,11 +53,11 @@ NDJSON over IPC; first msg `hello{proto:1, client:menu|app|cli}`.
 - Pre-flight free-space check (target + scratch) with estimate: archive = declared size; remux = input; encode = bitrate*duration+10%; GIF = w*h*frames*0.5; small files = 3x input; compress = sum of inputs. Keep 1 GB margin. Reserve per job in batches.
 
 ## Folders
-Folder menu: Compress to (one archive) + Convert contents > All images/videos/audio to. Top level only unless recursive setting on. Output to sibling `Name (FMT)/` mirroring structure. Skip already-target, hidden, unsupported. >500 files -> open app to confirm. Helper only lists names to build menu. Windows: `HKCU\Software\Classes\Directory\shell\Khepri` (static, shows all three).
+Folder menu: Compress to (one archive) + Convert contents > All images/videos/audio to. Top level only unless recursive setting on. Output to sibling `Name (FMT)/` mirroring structure (new folder each time; empty ones removed at the end). Skip already-target, hidden, unsupported (by name; the worker still checks content). >500 files -> refused with a notification (app confirm in phase 5). Helper expands folders (`convert` + `options.contents`), listing names only. Windows: `HKCU\Software\Classes\Directory\shell\Khepri` (static, shows all three).
 
 ## CLI
-`khepri convert <files> --to <fmt>` · `khepri extract <archive> [--to dir] [--folder] [--password]` · `khepri compress <paths> --to zip|7z|tar.gz|tar.zst` (all through the helper; `--no-wait` returns once queued; Ctrl+C cancels own jobs, exit 130)
-`khepri enqueue --to <fmt> <paths>` (menus) · `khepri status` · `khepri cancel <id>|--all` · `khepri history` · `khepri targets --mime <type>|--dump` · `khepri info` · `khepri menu install|uninstall` (planned) · `--helper [--socket PATH]` · `--worker`
+`khepri convert <files> --to <fmt> [--contents image|video|audio [--recursive]]` · `khepri extract <archive> [--to dir] [--folder] [--password]` · `khepri compress <paths> --to zip|7z|tar.gz|tar.zst` (all through the helper; `--no-wait` returns once queued; Ctrl+C cancels own jobs, exit 130)
+`khepri enqueue --to <fmt> [--contents ..]|--extract [--folder]|--compress <kind> <paths>` (menus; hello as `menu`, so the helper notifies; errors become a notification) · `khepri status` · `khepri cancel <id>|--all` · `khepri history` · `khepri targets --mime <type>|--dump` · `khepri info` · `khepri settings` · `khepri menu install|uninstall` · `--helper [--socket PATH]` · `--worker`
 
 ## Conversion matrix
 - Images (libvips; ICO/BMP via `image`): in PNG JPG WebP BMP GIF TIFF ICO HEIC AVIF SVG -> out PNG JPG WebP AVIF TIFF GIF BMP ICO PDF. HEIC input-only. Apply EXIF orientation. Refuse >100 MP unless allowed.
@@ -99,24 +100,26 @@ Stream entries to disk in chunks; never read a whole file into RAM.
 
 ## Output + files
 - Output next to source, same stem, new ext; collision -> `name (1).ext`. Copy source mtime. Detect format by magic bytes, not extension.
-- Notifications: one per batch on success; per-file on failure with 1-line reason.
-- Settings: `%APPDATA%\Khepri\settings.json` | `~/.config/khepri/settings.json`. Logs/history: `%LOCALAPPDATA%\Khepri\` | `~/.local/state/khepri/` (rotate 1 MB).
+- Notifications: one per batch on success ("Open folder" selects outputs via FileManager1 D-Bus); per-file on failure with 1-line reason (max 5, then "N more"); none for cancelled. Only for menu/app jobs: CLI is silent. Debug builds with `KHEPRI_STATE_DIR` set log them to `<state>/notifications.jsonl` instead (tests).
+- Settings: `%APPDATA%\Khepri\settings.json` | `~/.config/khepri/settings.json` (`core::settings`: idle_timeout_s, max_parallel_jobs, recursive_folders, extraction caps; serde defaults, unknown keys ignored; read at helper start; debug + `KHEPRI_STATE_DIR` -> `<state>/config`). Downloads fallback: `<state>/Downloads` in that test mode. Logs/history: `%LOCALAPPDATA%\Khepri\` | `~/.local/state/khepri/` (rotate 1 MB).
 
 ## Menus
-- Windows: HKCU registry, `SystemFileAssociations\.<ext>\shell\Khepri`, `SubCommands=""`, `MultiSelectModel=Player`, numbered subkeys for order, command `khepri.exe enqueue --to <fmt> "%1"`. Appears under "Show more options". No admin.
-- GNOME: `~/.local/share/nautilus-python/extensions/khepri_menu.py`, `Nautilus.MenuProvider.get_file_items(files)`, submenu by MIME from a cached `khepri targets --dump` (refreshed per version), whole selection in one call, non-blocking. Needs `nautilus-python`; restart with `nautilus -q`.
+- Windows: HKCU registry (`platform::explorer` builds the keys, tested on Linux), `SystemFileAssociations\.<ext>\shell\Khepri.Convert` (+ `Khepri.Extract1Here/2Folder` for archives), `*\shell` + `Directory\shell\Khepri.Compress`, `Directory\shell\Khepri.Contents`; `SubCommands=""`, `MultiSelectModel=Player`, numbered subkeys for order, command `"khepri.exe" enqueue --to <fmt> "%1"`. Created keys recorded in `HKCU\Software\Khepri\MenuKeys` for uninstall. Appears under "Show more options". No admin.
+- GNOME: `~/.local/share/nautilus-python/extensions/khepri_menu.py` (khepri path written in at install), `Nautilus.MenuProvider.get_file_items(files)`, submenu by MIME from `~/.cache/khepri/menu-targets.json` (`targets --dump`, refreshed when the binary's size/mtime change), whole selection in one call, non-blocking. Offers only built pairs (`engines::built`), common targets for mixed selections. Needs `nautilus-python`; restart with `nautilus -q`. Tested via real GI bindings (`tests/menu`).
 
 ## Desktop app (Slint)
 Screens: Convert (drop zone, per-file target dropdown), Queue (progress/cancel/retry/show in folder), History, Tools (panels: trim timeline, PDF page grid, archive peek, rename preview, file info), Settings (+ watch folders) (quality preset Fast/Balanced/Smallest, output rule, idle timeout, caps, menu toggle), About (engines, GPU encoders, Office engine, Slint attribution - required by licence). Follows system theme. Single instance. Closing app never cancels jobs.
 
 ## Dev
+- Windows dev (phase 2b): see `.project-memory/windows.md` (MSVC Rust, vcpkg, libvips web build, `KHEPRI_MSVC=1 scripts/build-ffmpeg`).
 - Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python nasm lame-devel opus-devel libvorbis-devel`, then `scripts/build-ffmpeg` (minimal LGPL FFmpeg, linked via `.cargo/config.toml` + rpath). RPM Fusion `ffmpeg-devel` only for `scripts/make-fixtures`.
-- CI (GitHub Actions): `windows-latest` + Fedora container; `cargo test`, `cargo clippy -D warnings`, `cargo audit`. No cross-compiling.
+- CI (GitHub Actions): Fedora container (all); `windows-core` (core/platform/helper, no C libs); `windows-full` (vcpkg libarchive/lame/opus/vorbis, pinned libvips web build, FFmpeg via `KHEPRI_MSVC=1 scripts/build-ffmpeg`; experimental until green). No cross-compiling. Windows: no rpath, DLLs next to `khepri.exe`.
+- Platform: one `Platform` trait, `platform/src/{linux,windows}.rs`; free functions in `platform/src/lib.rs` add env overrides (`KHEPRI_SOCKET/STATE_DIR/CONFIG_DIR/DOWNLOADS_DIR`).
 - Release: MSI + portable zip (Windows); RPM + AppImage (build AppImage on older glibc base).
 
 ## Phases (update `Current` as work progresses)
 1. Core + CLI: detection, images, audio, remux-only video, archives + safety. (done 2026-11-21)
-2. Helper + IPC + GNOME menu, then Windows menu + CI Windows build. <- Current
+2. Helper + IPC + GNOME menu (2a done 2026-11-21), then Windows menu + CI Windows build (2b written, unverified). <- Current
 3. GPU probe/encoders, OpenH264/SVT-AV1 fallback, pools, GIF both ways.
 4. Sandboxed workers (Job Objects; Landlock/seccomp/cgroups), timeouts, crash recovery.
 5. Slint app. 6. Docs (built-in tier, then Office detection). 7. Packaging + releases.

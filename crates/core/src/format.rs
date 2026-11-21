@@ -40,6 +40,12 @@ macro_rules! formats {
             /// Primary MIME type.
             pub fn mime(self) -> &'static str { match self { $(Format::$v => $mime),* } }
 
+            /// Every file extension of the format: the canonical one first, then aliases
+            /// (some are double, like `tar.gz`).
+            pub fn extensions(self) -> &'static [&'static str] {
+                match self { $(Format::$v => &[$ext $(, $alias)*]),* }
+            }
+
             /// Parse a user-supplied target such as `jpg`, `JPEG`, `.webp`.
             pub fn from_name(s: &str) -> Option<Format> {
                 let s = s.trim().trim_start_matches('.').to_ascii_lowercase();

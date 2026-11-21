@@ -9,12 +9,14 @@
 //! staging folders it announced (`partial` events).
 
 pub mod client;
+pub mod folder;
 pub mod history;
 pub mod server;
 mod shared;
 
+use khepri_core::notice::{self, Notice};
 use khepri_core::protocol::{
-    HelperMsg, JobId, JobSpec, JobState, JobStatus, Op, WirePath, WorkerJob, from_line, to_line,
+    ClientKind, HelperMsg, JobId, JobSpec, JobState, JobStatus, Op, WirePath, WorkerJob, from_line, to_line,
 };
 use khepri_core::space::{self, Reservations};
 use khepri_core::{Category, ErrorCode, Format};
@@ -67,6 +69,53 @@ pub struct Config {
     pub fake_free_space: Option<u64>,
     /// History database (`<state dir>/history.db`); `None` keeps no history.
     pub history: Option<PathBuf>,
+    /// Where batch notifications go (only for jobs from the menu and the app).
+    pub notify: Notify,
+    /// Which matrix pairs `targets` offers (the binary passes `engines::built`; the helper
+    /// doesn't link the engines).
+    pub offer: fn(khepri_core::Detected, Format) -> bool,
+    /// Settings: "Convert contents" includes subfolders unless the job says otherwise.
+    pub recursive_folders: bool,
+    /// Settings: extraction limits, sent to every extract job.
+    pub caps: khepri_core::safety::Caps,
+    /// `Downloads/Khepri`: outputs go here when the source folder can't be written.
+    pub fallback_dir: Option<PathBuf>,
+    /// Menu requests for the same action this close together share one batch (Explorer
+    /// starts one `khepri enqueue` per selected file).
+    pub menu_join: Duration,
+    /// Menu "Compress to" requests are held this long after the last one for the same
+    /// target and folder, then packed into one archive.
+    pub menu_gather: Duration,
+}
+
+/// Notification output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notify {
+    Off,
+    /// The desktop's notification service.
+    Desktop,
+    /// Tests: append each notice as one JSON line to this file.
+    Log(PathBuf),
+}
+
+impl Notify {
+    /// Show `n`. `exiting`: the caller is about to exit, so send it now and don't wait for
+    /// clicks (otherwise a thread waits for "Open folder").
+    pub fn send(&self, n: Notice, exiting: bool) {
+        match self {
+            Notify::Off => {}
+            Notify::Desktop if exiting => khepri_platform::notify_now(&n),
+            Notify::Desktop => khepri_platform::notify(n),
+            Notify::Log(path) => {
+                use std::io::Write;
+                let line = serde_json::to_string(&n).unwrap_or_default() + "\n";
+                let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+                if let Err(e) = file.and_then(|mut f| f.write_all(line.as_bytes())) {
+                    eprintln!("khepri: notification log {}: {e}", path.display());
+                }
+            }
+        }
+    }
 }
 
 /// Memory to plan per parallel job (same rule as the CLI; see `.project-memory/perf.md`).
@@ -97,6 +146,13 @@ impl Config {
             archive_per_gb: Duration::from_secs(60),
             fake_free_space: None,
             history: None,
+            notify: Notify::Off,
+            offer: |_, _| true,
+            recursive_folders: false,
+            caps: khepri_core::safety::Caps::default(),
+            fallback_dir: None,
+            menu_join: Duration::from_secs(1),
+            menu_gather: Duration::from_millis(400),
         }
     }
 }
@@ -137,8 +193,10 @@ fn input_bytes(spec: &JobSpec) -> u64 {
 
 /// Where outputs go (for the free-space check).
 fn output_dir(spec: &JobSpec) -> PathBuf {
-    if let Some(into) = spec.options.get("into").and_then(|v| v.as_str()) {
-        return PathBuf::from(into);
+    if let Some(into) =
+        spec.options.get("into").and_then(|v| serde_json::from_value::<WirePath>(v.clone()).ok())
+    {
+        return into.0;
     }
     spec.inputs
         .first()
@@ -175,6 +233,25 @@ struct Entry {
     inputs: Vec<WirePath>,
     percent: Option<f32>,
     cancel: CancellationToken,
+    /// Set when the batch (one `enqueue`) wants notifications.
+    batch: Option<Arc<Mutex<Batch>>>,
+}
+
+/// One `enqueue` from the menu or the app: one notification when its last job ends, one per
+/// failed file (at most `MAX_FAILURE_NOTICES`, then one summing up the rest).
+struct Batch {
+    /// Notify (menu/app client); otherwise the batch only tracks folder-job output folders.
+    notify: bool,
+    /// Output folders created for folder jobs: empty ones are removed when the batch ends.
+    roots: Vec<PathBuf>,
+    /// `Downloads/Khepri`: outputs there are explained in the notification.
+    fallback: Option<PathBuf>,
+    op: Op,
+    target: Option<String>,
+    total: usize,
+    left: usize,
+    outputs: Vec<PathBuf>,
+    failed: usize,
 }
 
 /// A job waiting in a pool's queue.
@@ -200,6 +277,24 @@ struct Inner {
     /// Receivers until the dispatchers start (first `enqueue`, inside the runtime).
     pending: Mutex<Option<Vec<PoolQueue>>>,
     history: Option<history::History>,
+    /// The last menu batch, which the next menu request for the same action may join.
+    last_menu: Mutex<Option<MenuBatch>>,
+    /// Menu compress jobs still collecting inputs, by (target, folder).
+    gathering: Mutex<BTreeMap<(String, PathBuf), Gathering>>,
+}
+
+struct MenuBatch {
+    at: Instant,
+    op: Op,
+    target: Option<String>,
+    batch: std::sync::Weak<Mutex<Batch>>,
+}
+
+struct Gathering {
+    id: JobId,
+    spec: JobSpec,
+    /// Bumped on every addition; the timer dispatches once it stays the same.
+    generation: u64,
 }
 
 /// The helper core. Cheap to clone; all clones share state.
@@ -255,6 +350,8 @@ impl Helper {
                 queues,
                 pending: Mutex::new(Some(pending)),
                 history,
+                last_menu: Mutex::new(None),
+                gathering: Mutex::new(BTreeMap::new()),
             }),
         }
     }
@@ -307,9 +404,27 @@ impl Helper {
         let _ = self.inner.events.send(msg);
     }
 
-    /// Queue jobs; returns their ids (one per input for convert/extract). Must be called from
-    /// inside a tokio runtime.
+    /// Queue jobs without notifications (as for the CLI); see `enqueue_for`.
     pub fn enqueue(&self, specs: Vec<JobSpec>) -> Vec<JobId> {
+        self.enqueue_for(specs, ClientKind::Cli)
+    }
+
+    /// `submit`, ignoring a refused folder job (tests).
+    pub fn enqueue_for(&self, specs: Vec<JobSpec>, client: ClientKind) -> Vec<JobId> {
+        self.submit(specs, client).map(|s| s.ids).unwrap_or_default()
+    }
+
+    /// Queue jobs for a client; returns their ids (one per input for convert/extract, one per
+    /// file of a folder job) and inputs. Jobs from the menu or the app notify (`CLAUDE.md`);
+    /// the CLI prints instead. A folder job that can't run (no files, too many) refuses the
+    /// whole request with a one-line reason. Must be called from inside a tokio runtime.
+    pub fn submit(&self, specs: Vec<JobSpec>, client: ClientKind) -> Result<Submitted, String> {
+        let first = specs.first().map(|s| (s.op, s.target.clone()));
+        let notify = client != ClientKind::Cli && self.inner.cfg.notify != Notify::Off;
+        if client == ClientKind::Menu && !specs.is_empty() && specs.iter().all(|s| s.op == Op::Compress) {
+            return Ok(self.gather_compress(specs, notify));
+        }
+        let (specs, roots) = self.expand_folders(specs)?;
         let mut batch: Vec<(JobId, JobSpec, Pool, u64)> = specs
             .into_iter()
             .flat_map(split)
@@ -321,6 +436,7 @@ impl Helper {
             .collect();
         // Ids in request order (clients map them to their inputs) ...
         let ids: Vec<JobId> = batch.iter().map(|(id, ..)| *id).collect();
+        let inputs: Vec<WirePath> = batch.iter().filter_map(|(_, s, ..)| s.inputs.first().cloned()).collect();
         // ... but dispatch shortest video first; everything else keeps its order (stable
         // sort, and other pools don't compete with video pools anyway).
         batch.sort_by_key(|(_, _, pool, bytes)| match pool {
@@ -332,6 +448,21 @@ impl Helper {
                 h.queued(*id, spec);
             }
         }
+        let menu = client == ClientKind::Menu;
+        let joined = first
+            .as_ref()
+            .filter(|_| menu && !batch.is_empty())
+            .and_then(|(op, target)| self.join_menu_batch(*op, target, batch.len(), &roots));
+        let group = joined.or_else(|| {
+            first.filter(|_| (notify || !roots.is_empty()) && !batch.is_empty()).map(|(op, target)| {
+                let b = self.new_batch(notify, roots.clone(), op, target.clone(), batch.len());
+                if menu {
+                    *lock(&self.inner.last_menu) =
+                        Some(MenuBatch { at: Instant::now(), op, target, batch: Arc::downgrade(&b) });
+                }
+                b
+            })
+        });
         {
             let mut jobs = lock(&self.inner.jobs);
             for (id, spec, ..) in &batch {
@@ -342,17 +473,185 @@ impl Helper {
                         inputs: spec.inputs.clone(),
                         percent: None,
                         cancel: CancellationToken::new(),
+                        batch: group.clone(),
                     },
                 );
             }
         }
-        self.emit(HelperMsg::Accepted { job_ids: ids.clone(), tag: None });
+        self.emit(HelperMsg::Accepted { job_ids: ids.clone(), tag: None, inputs: inputs.clone() });
         self.start_dispatchers();
         for (id, spec, pool, bytes) in batch {
             let cancel = lock(&self.inner.jobs)[&id].cancel.clone();
             let _ = self.inner.queues[&pool].send(Queued { id, spec, pool, bytes, cancel });
         }
-        ids
+        if group.is_none() {
+            for r in &roots {
+                folder::prune_empty(r); // nothing was queued for it
+            }
+        }
+        Ok(Submitted { ids, inputs })
+    }
+
+    fn new_batch(
+        &self,
+        notify: bool,
+        roots: Vec<PathBuf>,
+        op: Op,
+        target: Option<String>,
+        total: usize,
+    ) -> Arc<Mutex<Batch>> {
+        Arc::new(Mutex::new(Batch {
+            notify,
+            roots,
+            fallback: self.inner.cfg.fallback_dir.clone(),
+            op,
+            target,
+            total,
+            left: total,
+            outputs: Vec::new(),
+            failed: 0,
+        }))
+    }
+
+    /// Join the last menu batch if it is for the same action, recent and still running.
+    fn join_menu_batch(
+        &self,
+        op: Op,
+        target: &Option<String>,
+        n: usize,
+        roots: &[PathBuf],
+    ) -> Option<Arc<Mutex<Batch>>> {
+        let mut last = lock(&self.inner.last_menu);
+        let m = last.as_mut()?;
+        if m.at.elapsed() > self.inner.cfg.menu_join || m.op != op || &m.target != target {
+            return None;
+        }
+        let batch = m.batch.upgrade()?;
+        {
+            let mut b = lock(&batch);
+            if b.left == 0 {
+                return None;
+            }
+            b.total += n;
+            b.left += n;
+            b.roots.extend_from_slice(roots);
+        }
+        m.at = Instant::now();
+        Some(batch)
+    }
+
+    /// Menu compress requests: requests for the same target and folder that arrive within
+    /// `menu_gather` of each other become one archive (one job id for all of them).
+    fn gather_compress(&self, specs: Vec<JobSpec>, notify: bool) -> Submitted {
+        let mut ids = Vec::new();
+        let mut inputs = Vec::new();
+        for spec in specs {
+            let parent =
+                spec.inputs.first().and_then(|p| p.0.parent()).map(Path::to_path_buf).unwrap_or_default();
+            let key = (spec.target.clone().unwrap_or_default(), parent);
+            inputs.extend(spec.inputs.first().cloned());
+            let mut gathering = lock(&self.inner.gathering);
+            if let Some(g) = gathering.get_mut(&key) {
+                let mut jobs = lock(&self.inner.jobs);
+                if let Some(entry) = jobs.get_mut(&g.id) {
+                    for i in spec.inputs {
+                        if !g.spec.inputs.contains(&i) {
+                            g.spec.inputs.push(i);
+                        }
+                    }
+                    g.generation += 1;
+                    entry.inputs = g.spec.inputs.clone();
+                    ids.push(g.id);
+                    continue;
+                }
+            }
+            let id = JobId::new();
+            let group =
+                notify.then(|| self.new_batch(true, Vec::new(), Op::Compress, spec.target.clone(), 1));
+            lock(&self.inner.jobs).insert(
+                id,
+                Entry {
+                    state: JobState::Queued,
+                    inputs: spec.inputs.clone(),
+                    percent: None,
+                    cancel: CancellationToken::new(),
+                    batch: group,
+                },
+            );
+            gathering.insert(key.clone(), Gathering { id, spec, generation: 0 });
+            drop(gathering);
+            self.emit(HelperMsg::Accepted { job_ids: vec![id], tag: None, inputs: Vec::new() });
+            ids.push(id);
+            let me = self.clone();
+            let quiet = self.inner.cfg.menu_gather;
+            tokio::spawn(async move {
+                let mut seen = 0;
+                loop {
+                    tokio::time::sleep(quiet).await;
+                    let mut gathering = lock(&me.inner.gathering);
+                    match gathering.get(&key) {
+                        Some(g) if g.id == id && g.generation == seen => {
+                            let g = gathering.remove(&key).expect("present");
+                            drop(gathering);
+                            me.dispatch(id, g.spec);
+                            return;
+                        }
+                        Some(g) if g.id == id => seen = g.generation,
+                        _ => return,
+                    }
+                }
+            });
+        }
+        Submitted { ids, inputs }
+    }
+
+    /// Queue one job whose entry already exists (gathered compress). Skipped if it was
+    /// cancelled meanwhile.
+    fn dispatch(&self, id: JobId, spec: JobSpec) {
+        let Some(cancel) = lock(&self.inner.jobs).get(&id).map(|e| e.cancel.clone()) else { return };
+        if let Some(h) = &self.inner.history {
+            h.queued(id, &spec);
+        }
+        let pool = pool_for(&spec);
+        let bytes = input_bytes(&spec);
+        self.start_dispatchers();
+        let _ = self.inner.queues[&pool].send(Queued { id, spec, pool, bytes, cancel });
+    }
+
+    /// Replace folder jobs (`convert` with `options.contents`) by one job per file.
+    fn expand_folders(&self, specs: Vec<JobSpec>) -> Result<(Vec<JobSpec>, Vec<PathBuf>), String> {
+        let mut out = Vec::with_capacity(specs.len());
+        let mut roots = Vec::new();
+        let offered = |d, t| self.targets(d).contains(&t);
+        for spec in specs {
+            let contents = spec.options.get("contents").and_then(|v| v.as_str());
+            let (Op::Convert, Some(c)) = (spec.op, contents) else {
+                out.push(spec);
+                continue;
+            };
+            let category = folder::parse_contents(c).ok_or_else(|| format!("unknown contents `{c}`"))?;
+            let recursive = spec
+                .options
+                .get("recursive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(self.inner.cfg.recursive_folders);
+            let fallback = self.inner.cfg.fallback_dir.as_deref();
+            match folder::expand(&spec, category, recursive, fallback, &offered) {
+                Ok(expanded) => {
+                    for e in expanded {
+                        out.extend(e.jobs);
+                        roots.push(e.root);
+                    }
+                }
+                Err(e) => {
+                    for r in &roots {
+                        folder::prune_empty(r); // an earlier folder of this request
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok((out, roots))
     }
 
     /// Cancel one job, or all. Returns how many were active.
@@ -389,6 +688,15 @@ impl Helper {
             .collect()
     }
 
+    /// Conversion targets offered for `d` (matrix pairs this build can produce).
+    pub fn targets(&self, d: khepri_core::Detected) -> Vec<Format> {
+        let offer = self.inner.cfg.offer;
+        khepri_core::convert_targets(d, khepri_platform::capabilities())
+            .into_iter()
+            .filter(|t| offer(d, *t))
+            .collect()
+    }
+
     /// Number of queued + running jobs (idle detection).
     pub fn active(&self) -> usize {
         lock(&self.inner.jobs).len()
@@ -409,12 +717,24 @@ impl Helper {
             _ => unreachable!("finish takes done/failed"),
         };
         // Exactly one final event per job, whoever gets here first.
-        if lock(&self.inner.jobs).remove(&id).is_some() {
-            if let Some(h) = &self.inner.history {
-                h.finished(&msg);
-            }
-            self.emit(msg);
+        let Some(entry) = lock(&self.inner.jobs).remove(&id) else { return };
+        if let Some(h) = &self.inner.history {
+            h.finished(&msg);
         }
+        if let Some(batch) = &entry.batch {
+            let (notices, finished_roots) = batch_notices(batch, &entry.inputs, &msg);
+            for r in finished_roots {
+                folder::prune_empty(&r);
+            }
+            for n in notices {
+                self.notify(n);
+            }
+        }
+        self.emit(msg);
+    }
+
+    fn notify(&self, n: Notice) {
+        self.inner.cfg.notify.send(n, false);
     }
 
     fn timeout_for(&self, pool: Pool, bytes: u64) -> Duration {
@@ -447,6 +767,15 @@ impl Helper {
 
         // 3. Run, retrying once on a crash.
         let deadline = Instant::now() + self.timeout_for(pool, bytes);
+        let mut spec = spec;
+        let cfg = &self.inner.cfg;
+        if spec.op == Op::Extract && !spec.options.contains_key("caps") {
+            spec.options.insert("caps".into(), serde_json::to_value(cfg.caps).unwrap_or_default());
+        }
+        if let Some(fb) = &cfg.fallback_dir {
+            spec.options
+                .insert("fallback".into(), serde_json::to_value(WirePath(fb.clone())).unwrap_or_default());
+        }
         let wj = WorkerJob { job_id: id, job: spec };
         let mut last_crash = String::new();
         if let Some(h) = &self.inner.history {
@@ -477,21 +806,27 @@ impl Helper {
     /// Spawn one worker and follow it to the end.
     async fn run_worker(&self, wj: &WorkerJob, cancel: &CancellationToken, deadline: Instant) -> Attempt {
         let cfg = &self.inner.cfg;
-        let mut cmd = Command::new(&cfg.worker_exe);
-        cmd.arg("--worker")
+        let mut std_cmd = std::process::Command::new(&cfg.worker_exe);
+        std_cmd
+            .arg("--worker")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
+            // Stdin stays open while the job runs; closing it is the stop request (all OSes).
+            .env("KHEPRI_STOP_ON_EOF", "1")
             .envs(cfg.worker_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        khepri_platform::hide_window(&mut std_cmd);
+        let mut cmd = Command::from(std_cmd);
+        cmd.kill_on_drop(true);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return Attempt::Crashed(format!("spawn {}: {e}", cfg.worker_exe.display())),
         };
-        if let Some(mut stdin) = child.stdin.take() {
+        let mut stdin = child.stdin.take();
+        if let Some(pipe) = stdin.as_mut() {
             let line = to_line(wj);
             // A worker that dies before reading shows up below as a crash.
-            let _ = stdin.write_all(line.as_bytes()).await;
+            let _ = pipe.write_all(line.as_bytes()).await;
         }
         let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
         if let Some(err) = child.stderr.take() {
@@ -539,7 +874,7 @@ impl Helper {
             }
         };
         if let Some(a) = ended {
-            self.stop(&mut child).await;
+            self.stop(&mut child, stdin.take()).await;
             // A worker that stops cleanly on cancel (extraction keeps finished files) says so
             // in a last `failed{cancelled}` with what it kept: prefer that over our own.
             let mut graceful = None;
@@ -558,7 +893,7 @@ impl Helper {
         let status = match tokio::time::timeout(cfg.silence, child.wait()).await {
             Ok(Ok(s)) => s,
             _ => {
-                self.stop(&mut child).await;
+                self.stop(&mut child, stdin.take()).await;
                 cleanup(&partials).await;
                 return Attempt::Crashed("closed its output but did not exit".into());
             }
@@ -575,8 +910,10 @@ impl Helper {
         }
     }
 
-    /// Ask the worker to stop; kill it if it is still there after the grace period.
-    async fn stop(&self, child: &mut Child) {
+    /// Ask the worker to stop (close its stdin, plus SIGTERM where there is one); kill it if
+    /// it is still there after the grace period.
+    async fn stop(&self, child: &mut Child, stdin: Option<tokio::process::ChildStdin>) {
+        drop(stdin);
         if let Some(pid) = child.id() {
             khepri_platform::request_stop(pid);
         }
@@ -584,6 +921,13 @@ impl Helper {
             let _ = child.kill().await;
         }
     }
+}
+
+/// What `submit` queued: ids and first inputs, in request order.
+#[derive(Debug, Clone)]
+pub struct Submitted {
+    pub ids: Vec<JobId>,
+    pub inputs: Vec<WirePath>,
 }
 
 /// Releases a job's disk reservation when the job ends, whatever the outcome.
@@ -596,6 +940,46 @@ impl Drop for Release {
     fn drop(&mut self) {
         lock(&self.helper.inner.ledger).release(self.bytes);
     }
+}
+
+/// Account one finished job of a batch; returns the notifications it causes and, when the
+/// batch is over, its folder-job output folders (to prune if empty).
+fn batch_notices(batch: &Mutex<Batch>, inputs: &[WirePath], msg: &HelperMsg) -> (Vec<Notice>, Vec<PathBuf>) {
+    let mut b = lock(batch);
+    let mut out = Vec::new();
+    b.left -= 1;
+    match msg {
+        HelperMsg::Done { output, .. } => b.outputs.push(output.0.clone()),
+        HelperMsg::Failed { code, .. } => {
+            let inputs: Vec<PathBuf> = inputs.iter().map(|p| p.0.clone()).collect();
+            if let Some(n) = notice::failed(b.op, &inputs, *code) {
+                b.failed += 1;
+                if b.failed <= notice::MAX_FAILURE_NOTICES {
+                    out.push(n);
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut roots = Vec::new();
+    if b.left == 0 {
+        out.extend(notice::batch_done(
+            b.op,
+            b.target.as_deref(),
+            &b.outputs,
+            b.total,
+            &b.roots,
+            b.fallback.as_deref(),
+        ));
+        if b.failed > notice::MAX_FAILURE_NOTICES {
+            out.push(notice::more_failed(b.op, b.failed - notice::MAX_FAILURE_NOTICES));
+        }
+        roots = std::mem::take(&mut b.roots);
+    }
+    if !b.notify {
+        out.clear();
+    }
+    (out, roots)
 }
 
 fn remove_paths(paths: &[PathBuf]) {

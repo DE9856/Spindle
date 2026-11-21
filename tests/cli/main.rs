@@ -83,7 +83,9 @@ fn enqueue_returns_at_once_then_status_and_cancel() {
     let o = s.run(&["cancel", "--all"]);
     assert_eq!(text(&o).0.trim(), "Cancelled 1 job(s).");
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(text(&s.run(&["status"])).0.trim(), "No jobs.");
+    // The helper may already have gone idle and exited (500 ms in tests).
+    let st = text(&s.run(&["status"])).0;
+    assert!(st.starts_with("No jobs"), "{st}");
     assert_eq!(tree(s.work.path()), ["photo.png"], "cancelled: no output, no .part");
     s.wait_idle();
 }
@@ -128,5 +130,112 @@ fn extract_and_compress_through_the_helper() {
     let o = s.run(&["compress", "--to", "tar.zst", "sample"]);
     assert!(o.status.success(), "{}", text(&o).1);
     assert!(s.work.path().join("sample.tar.zst").is_file());
+    s.wait_idle();
+}
+
+#[test]
+fn enqueue_notifies_when_done_convert_does_not() {
+    let s = Session::new(&[]);
+    let png = s.copy("images/photo.png");
+    let log = s.dir.path().join("state/notifications.jsonl");
+    assert!(s.run(&["convert", "--to", "jpg", &png]).status.success());
+    assert!(!log.exists(), "CLI convert is silent");
+    assert!(s.run(&["enqueue", "--to", "webp", &png]).status.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !log.exists() {
+        assert!(Instant::now() < deadline, "no notification");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(50)); // the line is written in one call
+    let n = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(n.lines().count(), 1, "{n}");
+    assert!(n.contains(r#""summary":"Converted photo.webp""#), "{n}");
+    s.wait_idle();
+}
+
+#[test]
+fn convert_contents_of_folders() {
+    let s = Session::new(&[]);
+    let w = s.work.path();
+    std::fs::create_dir_all(w.join("Pics/deep")).unwrap();
+    for (from, to) in [
+        ("images/photo.png", "Pics/a.png"),
+        ("images/photo.png", "Pics/deep/b.png"),
+        ("images/photo.png", "Pics/.hidden.png"),
+        ("audio/tone.mp3", "Pics/song.mp3"),
+    ] {
+        std::fs::copy(fixtures().join(from), w.join(to)).unwrap();
+    }
+    std::fs::write(w.join("Pics/fake.png"), b"not a png").unwrap();
+    let o = s.run(&["convert", "--to", "webp", "--contents", "image", "--recursive", "Pics"]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(1), "fake.png fails: {out} {err}");
+    assert!(out.contains("Pics/a.png -> Pics (WEBP)/a.webp"), "labels name each file: {out}");
+    assert!(out.contains("Pics/deep/b.png -> Pics (WEBP)/deep/b.webp"), "{out}");
+    assert!(err.contains("fake.png"), "{err}");
+    assert_eq!(tree(&w.join("Pics (WEBP)")), ["a.webp", "deep/", "deep/b.webp"]);
+
+    // Nothing to do: refused before anything is created.
+    let o = s.run(&["convert", "--to", "mp3", "--contents", "audio", "Pics (WEBP)"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).1.contains("no audio files to convert to MP3 in Pics (WEBP)"), "{}", text(&o).1);
+    assert!(!w.join("Pics (WEBP) (MP3)").exists());
+    // From the menu the refusal is a notification.
+    let o = s.run(&["enqueue", "--to", "mp3", "--contents", "audio", "Pics (WEBP)"]);
+    assert!(!o.status.success());
+    let log = std::fs::read_to_string(s.dir.path().join("state/notifications.jsonl")).unwrap();
+    assert!(log.contains("No audio files to convert"), "{log}");
+    s.wait_idle();
+}
+
+#[test]
+fn settings_file_and_downloads_fallback() {
+    let s = Session::new(&[]);
+    let w = s.work.path();
+    let state = s.dir.path().join("state");
+    // Malformed: reported, defaults used.
+    std::fs::create_dir_all(state.join("config")).unwrap();
+    std::fs::write(state.join("config/settings.json"), "{oops").unwrap();
+    let o = s.run(&["settings"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).1.contains("settings file ignored"), "{}", text(&o).1);
+    // Recursive by setting (the helper reads it when it starts).
+    std::fs::write(state.join("config/settings.json"), r#"{"recursive_folders": true}"#).unwrap();
+    let o = s.run(&["settings"]);
+    assert!(o.status.success() && text(&o).0.contains(r#""recursive_folders": true"#), "{}", text(&o).0);
+    std::fs::create_dir_all(w.join("P/sub")).unwrap();
+    std::fs::copy(fixtures().join("images/photo.png"), w.join("P/sub/a.png")).unwrap();
+    assert!(s.run(&["convert", "--to", "jpg", "--contents", "image", "P"]).status.success());
+    assert!(w.join("P (JPG)/sub/a.jpg").exists());
+
+    // A read-only source folder: outputs go to Downloads/Khepri, and the notice says so.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro = w.join("ro");
+        std::fs::create_dir(&ro).unwrap();
+        std::fs::copy(fixtures().join("images/photo.png"), ro.join("photo.png")).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::write(ro.join("probe"), b"").is_ok() {
+            eprintln!("skipped fallback part: running as root");
+        } else {
+            let o = s.run(&["convert", "--to", "webp", "ro/photo.png"]);
+            assert!(o.status.success(), "{}", text(&o).1);
+            assert!(state.join("Downloads/Khepri/photo.webp").exists(), "{}", text(&o).0);
+            assert!(s.run(&["enqueue", "--to", "bmp", "ro/photo.png"]).status.success());
+            let log = state.join("notifications.jsonl");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !std::fs::read_to_string(&log).is_ok_and(|n| n.ends_with('\n')) {
+                assert!(Instant::now() < deadline, "no notification");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let n = std::fs::read_to_string(&log).unwrap();
+            assert!(
+                n.contains("Saved photo.bmp in Downloads/Khepri (the original folder is read-only)"),
+                "{n}"
+            );
+        }
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     s.wait_idle();
 }

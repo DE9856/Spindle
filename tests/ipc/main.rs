@@ -268,3 +268,119 @@ async fn a_helper_that_cannot_start_is_reported_at_once() {
     assert!(r.is_err());
     assert!(start.elapsed() < Duration::from_secs(1), "no 5 s wait: {:?}", start.elapsed());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn menu_jobs_notify_cli_jobs_do_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("k.sock");
+    let _h = start_helper(&sock, &[]);
+    let log = sock.with_extension("state").join("notifications.jsonl");
+    let input = png_in(tmp.path());
+
+    let mut cli = connect(&sock).await;
+    cli.send(&ClientMsg::Subscribe).await.unwrap();
+    cli.send(&ClientMsg::Enqueue { jobs: vec![convert(&input, "jpg")], tag: None }).await.unwrap();
+    let HelperMsg::Accepted { job_ids, .. } = recv(&mut cli).await else { panic!() };
+    assert!(matches!(final_of(&mut cli, job_ids[0]).await, HelperMsg::Done { .. }));
+    assert!(!log.exists(), "CLI jobs are silent");
+
+    let mut menu = Client::connect(&sock, ClientKind::Menu).await.unwrap();
+    menu.send(&ClientMsg::Enqueue { jobs: vec![convert(&input, "webp")], tag: None }).await.unwrap();
+    let id = loop {
+        if let HelperMsg::Accepted { job_ids, .. } = recv(&mut cli).await {
+            break job_ids[0];
+        }
+    };
+    assert!(matches!(final_of(&mut cli, id).await, HelperMsg::Done { .. }));
+    let lines = std::fs::read_to_string(&log).unwrap();
+    let n: Vec<khepri_core::notice::Notice> =
+        lines.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].summary, "Converted photo.webp");
+    assert_eq!(
+        n[0].body,
+        format!("Saved photo.webp in {}", tmp.path().file_name().unwrap().to_string_lossy())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn abusive_clients_do_not_hurt_the_helper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("k.sock");
+    let _h = start_helper(&sock, &[]);
+    let mut c = connect(&sock).await;
+
+    // Not UTF-8, empty lines, wrong shapes: an error each, the connection stays.
+    c.send_raw("\u{0}").await.unwrap();
+    assert!(matches!(recv(&mut c).await, HelperMsg::Error { .. }));
+    let mut raw = Client::connect_raw(&sock).await.unwrap();
+    raw.send_raw_bytes(
+        b"{\"type\":\"hello\",\"proto\":1,\"client\":\"cli\"}\n\xff\xfe\n\n{\"type\":\"enqueue\"}\n",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(recv(&mut raw).await, HelperMsg::Error { .. }), "not UTF-8");
+    assert!(matches!(recv(&mut raw).await, HelperMsg::Error { .. }), "enqueue without jobs");
+    // Half a line, then gone.
+    raw.send_raw_bytes(b"{\"type\":\"sta").await.unwrap();
+    drop(raw);
+
+    // Nonsense jobs fail with a code; nothing crashes.
+    c.send(&ClientMsg::Subscribe).await.unwrap();
+    let nonsense = vec![
+        JobSpec { inputs: vec![], ..convert(Path::new("/x"), "jpg") },
+        convert(&tmp.path().join("missing.png"), "jpg"),
+        convert(&png_in(tmp.path()), "no-such-format"),
+        JobSpec { op: Op::Extract, ..convert(Path::new("/dev/null"), "zip") },
+    ];
+    c.send(&ClientMsg::Enqueue { jobs: nonsense, tag: Some("n".into()) }).await.unwrap();
+    let ids = loop {
+        if let HelperMsg::Accepted { job_ids, tag: Some(_), .. } = recv(&mut c).await {
+            break job_ids;
+        }
+    };
+    assert_eq!(ids.len(), 4);
+    let mut left: std::collections::BTreeSet<JobId> = ids.into_iter().collect();
+    while !left.is_empty() {
+        match recv(&mut c).await {
+            HelperMsg::Failed { job_id, .. } => {
+                left.remove(&job_id);
+            }
+            HelperMsg::Done { job_id, .. } => assert!(!left.contains(&job_id), "nonsense job succeeded"),
+            _ => {}
+        }
+    }
+
+    // Many clients at once.
+    let mut tasks = Vec::new();
+    for _ in 0..64 {
+        let sock = sock.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut c = connect(&sock).await;
+            c.send(&ClientMsg::Status).await.unwrap();
+            matches!(recv(&mut c).await, HelperMsg::Status { .. })
+        }));
+    }
+    for t in tasks {
+        assert!(t.await.unwrap());
+    }
+
+    // An endless line is cut off (and doesn't grow the helper without bound).
+    let mut big = connect(&sock).await;
+    let chunk = vec![b'a'; 1 << 20];
+    let mut cut = false;
+    for _ in 0..(khepri_helper::server::MAX_LINE >> 20) + 2 {
+        if big.send_raw_bytes(&chunk).await.is_err() {
+            cut = true;
+            break;
+        }
+    }
+    if !cut {
+        let m = tokio::time::timeout(Duration::from_secs(10), big.recv()).await.expect("reply");
+        assert!(matches!(m, Ok(Some(HelperMsg::Error { .. })) | Ok(None) | Err(_)), "{m:?}");
+    }
+
+    let mut c2 = connect(&sock).await;
+    c2.send(&ClientMsg::Status).await.unwrap();
+    assert!(matches!(recv(&mut c2).await, HelperMsg::Status { .. }), "helper still serves");
+}

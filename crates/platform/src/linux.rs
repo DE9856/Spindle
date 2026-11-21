@@ -1,0 +1,189 @@
+//! [`Platform`] for Linux (and other Unix systems where it compiles).
+
+use crate::Platform;
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub struct Os;
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+fn xdg(var: &str, fallback: &str) -> Option<PathBuf> {
+    match std::env::var_os(var).filter(|d| !d.is_empty()) {
+        Some(d) => Some(PathBuf::from(d)),
+        None => home().map(|h| h.join(fallback)),
+    }
+}
+
+/// `XDG_DOWNLOAD_DIR="$HOME/Téléchargements"` -> that folder (absolute paths too).
+fn parse_user_dirs(text: &str, home: &Path) -> Option<PathBuf> {
+    let line = text.lines().map(str::trim).find(|l| l.starts_with("XDG_DOWNLOAD_DIR="))?;
+    let value = line["XDG_DOWNLOAD_DIR=".len()..].trim_matches('"');
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None if value.starts_with('/') => PathBuf::from(value),
+        None => return None,
+    };
+    // `$HOME/` alone means "no Downloads folder": use the default.
+    (path != home).then_some(path)
+}
+
+impl Platform for Os {
+    /// `$XDG_RUNTIME_DIR/khepri.sock` (a per-user 0700 folder), else a 0700 `khepri-<uid>`
+    /// folder in the temp dir. Never an abstract socket: those have no permissions, so any
+    /// local user could connect.
+    fn ipc_endpoint() -> std::io::Result<PathBuf> {
+        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+            return Ok(PathBuf::from(dir).join("khepri.sock"));
+        }
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        // SAFETY: getuid never fails.
+        let uid = unsafe { libc::getuid() };
+        let dir = std::env::temp_dir().join(format!("khepri-{uid}"));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        // Someone else's folder (or a symlink planted in /tmp) must not be used.
+        let m = std::fs::symlink_metadata(&dir)?;
+        if !m.is_dir() || m.uid() != uid || m.permissions().mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is not a private folder owned by you", dir.display()),
+            ));
+        }
+        Ok(dir.join("khepri.sock"))
+    }
+
+    fn detach(cmd: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    fn hide_window(_cmd: &mut Command) {}
+
+    fn request_stop(pid: u32) {
+        // SAFETY: plain kill(2) on a pid we spawned.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+
+    fn catch_terminate() {
+        extern "C" fn on_term(_: libc::c_int) {
+            // An atomic store is async-signal-safe.
+            crate::TERMINATE.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        // SAFETY: installs a handler that only stores to an atomic.
+        unsafe {
+            libc::signal(libc::SIGTERM, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
+    }
+
+    fn free_space(dir: &Path) -> Option<u64> {
+        let c = CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let mut s = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+        // SAFETY: valid C string and out-pointer; statvfs fills the struct on success.
+        if unsafe { libc::statvfs(c.as_ptr(), s.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: initialised by the successful call.
+        let s = unsafe { s.assume_init() };
+        // Field widths differ between Unix systems (u32 on some): widen explicitly.
+        #[allow(clippy::useless_conversion)]
+        Some(u64::from(s.f_bavail).saturating_mul(u64::from(s.f_frsize)))
+    }
+
+    /// `MemAvailable` from `/proc/meminfo`.
+    fn available_memory() -> Option<u64> {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = info.lines().find(|l| l.starts_with("MemAvailable:"))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb * 1024)
+    }
+
+    fn start_writeback(file: &std::fs::File, offset: u64, len: u64) {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: valid fd; SYNC_FILE_RANGE_WRITE only queues writeback.
+            unsafe {
+                libc::sync_file_range(
+                    file.as_raw_fd(),
+                    offset as i64,
+                    len as i64,
+                    libc::SYNC_FILE_RANGE_WRITE,
+                );
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (file, offset, len);
+    }
+
+    fn sync_filesystem(path: &Path) {
+        #[cfg(target_os = "linux")]
+        if let Ok(f) = std::fs::File::open(path) {
+            use std::os::fd::AsRawFd;
+            // SAFETY: valid fd.
+            unsafe {
+                libc::syncfs(f.as_raw_fd());
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = path;
+    }
+
+    fn config_base() -> Option<PathBuf> {
+        xdg("XDG_CONFIG_HOME", ".config").map(|d| d.join("khepri"))
+    }
+
+    fn state_base() -> Option<PathBuf> {
+        xdg("XDG_STATE_HOME", ".local/state").map(|d| d.join("khepri"))
+    }
+
+    /// `XDG_DOWNLOAD_DIR` from `user-dirs.dirs` (localised names), else `~/Downloads`.
+    fn downloads_base() -> Option<PathBuf> {
+        let home = home()?;
+        let config = xdg("XDG_CONFIG_HOME", ".config")?;
+        if let Ok(text) = std::fs::read_to_string(config.join("user-dirs.dirs"))
+            && let Some(d) = parse_user_dirs(&text, &home)
+        {
+            return Some(d);
+        }
+        Some(home.join("Downloads"))
+    }
+
+    fn propagate_zone(_archive: &Path, _root: &Path) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_is_private() {
+        let p = Os::ipc_endpoint().unwrap();
+        assert!(p.ends_with("khepri.sock"));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(p.parent().unwrap()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "socket folder must be private");
+    }
+
+    #[test]
+    fn user_dirs() {
+        let home = Path::new("/home/u");
+        let p = |t: &str| parse_user_dirs(t, home);
+        assert_eq!(
+            p("# x\nXDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\n").unwrap(),
+            home.join("Téléchargements")
+        );
+        assert_eq!(p("XDG_DOWNLOAD_DIR=\"/data/dl\"").unwrap(), Path::new("/data/dl"));
+        assert_eq!(p("XDG_DOWNLOAD_DIR=\"$HOME/\""), None);
+        assert_eq!(p("XDG_MUSIC_DIR=\"$HOME/Music\""), None);
+    }
+}

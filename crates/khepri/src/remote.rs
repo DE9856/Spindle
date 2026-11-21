@@ -3,7 +3,8 @@
 //! convert/extract/compress: connect (starting the helper if needed), subscribe, enqueue with
 //! a tag, then follow our jobs' events until each is done or failed. Ctrl+C cancels our jobs
 //! and waits for them to stop; a second Ctrl+C exits at once. `--no-wait` / `enqueue` returns
-//! as soon as the helper accepted the jobs.
+//! as soon as the helper accepted the jobs. `enqueue` speaks as the menu, so the helper
+//! notifies when the batch ends; CLI jobs never notify.
 
 use crate::jobs::{Done, Failure};
 use crate::report::{Reporter, emit};
@@ -37,27 +38,54 @@ fn display(p: &Path) -> PathBuf {
         .unwrap_or_else(|| p.to_path_buf())
 }
 
-async fn connect(start: bool) -> std::io::Result<Client> {
+async fn connect(start: bool, kind: ClientKind) -> std::io::Result<Client> {
     let endpoint = khepri_platform::ipc_endpoint()?;
     if start {
         let exe = std::env::current_exe()?;
-        Client::connect_or_start(&endpoint, &exe, ClientKind::Cli).await
+        Client::connect_or_start(&endpoint, &exe, kind).await
     } else {
-        Client::connect(&endpoint, ClientKind::Cli).await
+        Client::connect(&endpoint, kind).await
+    }
+}
+
+/// How `run` follows its jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// CLI, printing each result until all are done.
+    Wait,
+    /// CLI, returning once queued (`--no-wait`). Silent: no notifications either.
+    NoWait,
+    /// `khepri enqueue` from a file-manager menu: returns once queued; the helper notifies.
+    Menu,
+}
+
+impl Mode {
+    pub fn cli(no_wait: bool) -> Mode {
+        if no_wait { Mode::NoWait } else { Mode::Wait }
     }
 }
 
 /// Run `specs` through the helper. `labels[i]` names job i in output (ids come back in
 /// request order: one per input for convert/extract, one per compress).
-pub fn run(rep: Reporter, specs: Vec<JobSpec>, labels: Vec<PathBuf>, wait: bool) -> ExitCode {
+pub fn run(rep: Reporter, specs: Vec<JobSpec>, labels: Vec<PathBuf>, mode: Mode) -> ExitCode {
+    let wait = mode == Mode::Wait;
+    let kind = if mode == Mode::Menu { ClientKind::Menu } else { ClientKind::Cli };
+    // From a menu nobody reads stderr: say it in a notification too.
+    let exit_err = |e: &dyn std::fmt::Display| {
+        if mode == Mode::Menu {
+            let n = khepri_core::notice::not_queued(&e.to_string());
+            crate::helper::notify_config().send(n, true);
+        }
+        exit_err(e)
+    };
     let rt = match runtime() {
         Ok(rt) => rt,
-        Err(e) => return exit_err(e),
+        Err(e) => return exit_err(&e),
     };
     rt.block_on(async move {
-        let mut c = match connect(true).await {
+        let mut c = match connect(true, kind).await {
             Ok(c) => c,
-            Err(e) => return exit_err(format!("can't reach the helper: {e}")),
+            Err(e) => return exit_err(&format!("can't reach the helper: {e}")),
         };
         let tag = JobId::new().to_string();
         let send = async {
@@ -68,27 +96,36 @@ pub fn run(rep: Reporter, specs: Vec<JobSpec>, labels: Vec<PathBuf>, wait: bool)
             c.send(&ClientMsg::Enqueue { jobs: specs, tag: Some(tag.clone()) }).await
         };
         if let Err(e) = send.await {
-            return exit_err(format!("helper: {e}"));
+            return exit_err(&format!("helper: {e}"));
         }
         // Events for our jobs may arrive before our `accepted` (we already subscribed).
         let mut early = Vec::new();
-        let ids = loop {
+        let (ids, inputs) = loop {
             match c.recv().await {
-                Ok(Some(HelperMsg::Accepted { job_ids, tag: Some(t) })) if t == tag => break job_ids,
-                Ok(Some(HelperMsg::Error { message })) => return exit_err(format!("helper: {message}")),
+                Ok(Some(HelperMsg::Accepted { job_ids, tag: Some(t), inputs })) if t == tag => {
+                    break (job_ids, inputs);
+                }
+                Ok(Some(HelperMsg::Error { message })) => return exit_err(&message),
                 Ok(Some(other)) => early.push(other),
-                Ok(None) => return exit_err("helper closed the connection"),
-                Err(e) => return exit_err(format!("helper: {e}")),
+                Ok(None) => return exit_err(&"helper closed the connection"),
+                Err(e) => return exit_err(&format!("helper: {e}")),
             }
         };
         if !wait {
             if rep.json {
-                emit(&HelperMsg::Accepted { job_ids: ids, tag: None });
+                emit(&HelperMsg::Accepted { job_ids: ids, tag: None, inputs });
             } else {
                 println!("Queued {} job(s).", ids.len());
             }
             return ExitCode::SUCCESS;
         }
+        // Folder jobs expand in the helper: name each job by the file it got.
+        let labels: Vec<PathBuf> = if inputs.len() == ids.len() {
+            let given = |i: usize| labels.get(i).filter(|l| absolute(l) == inputs[i].0).cloned();
+            (0..inputs.len()).map(|i| given(i).unwrap_or_else(|| display(&inputs[i].0))).collect()
+        } else {
+            labels
+        };
         let label = |i: usize| labels.get(i).or(labels.first()).cloned().unwrap_or_default();
         let mut left: BTreeMap<JobId, PathBuf> = ids.iter().enumerate().map(|(i, id)| (*id, label(i))).collect();
         let mut failed = false;
@@ -121,8 +158,8 @@ pub fn run(rep: Reporter, specs: Vec<JobSpec>, labels: Vec<PathBuf>, wait: bool)
             tokio::select! {
                 r = c.recv() => match r {
                     Ok(Some(m)) => handle(m, &mut left, &mut failed),
-                    Ok(None) => return exit_err("helper stopped while jobs were running"),
-                    Err(e) => return exit_err(format!("helper: {e}")),
+                    Ok(None) => return exit_err(&"helper stopped while jobs were running"),
+                    Err(e) => return exit_err(&format!("helper: {e}")),
                 },
                 _ = tokio::signal::ctrl_c() => {
                     if cancelling {
@@ -153,7 +190,7 @@ pub fn status(rep: Reporter) -> ExitCode {
         Err(e) => return exit_err(e),
     };
     rt.block_on(async {
-        let mut c = match connect(false).await {
+        let mut c = match connect(false, ClientKind::Cli).await {
             Ok(c) => c,
             Err(_) => {
                 if rep.json {
@@ -199,7 +236,7 @@ pub fn cancel(rep: Reporter, id: Option<JobId>, all: bool) -> ExitCode {
         Err(e) => return exit_err(e),
     };
     rt.block_on(async {
-        let mut c = match connect(false).await {
+        let mut c = match connect(false, ClientKind::Cli).await {
             Ok(c) => c,
             Err(_) => {
                 println!("No jobs (helper not running).");

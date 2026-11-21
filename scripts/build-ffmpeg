@@ -7,6 +7,8 @@
 # fat FFmpeg, which has the same library names).
 #
 # Needs: gcc, make, nasm, pkg-config, lame-devel, opus-devel, libvorbis-devel.
+# Windows (CI): run from an MSYS2 shell inside a Visual Studio developer environment with
+# KHEPRI_MSVC=1; lame/opus/vorbis come from vcpkg (PKG_CONFIG_PATH points at its .pc files).
 # Run again after changing the component lists below (it rebuilds from scratch).
 set -eu
 
@@ -54,7 +56,14 @@ PARSERS="aac aac_latm ac3 dca flac mpegaudio opus vorbis h264 hevc vp8 vp9 av1 m
   mpegvideo h263 vc1 mjpeg"
 BSFS="aac_adtstoasc h264_mp4toannexb hevc_mp4toannexb extract_extradata vp9_superframe"
 
+if [ -n "${KHEPRI_MSVC:-}" ]; then
+    PLATFORM_FLAGS="--toolchain=msvc --target-os=win64 --arch=x86_64"
+else
+    PLATFORM_FLAGS="--extra-ldflags=-Wl,-rpath,$PREFIX/lib"
+fi
+
 cd "$SRC"
+# shellcheck disable=SC2086 # PLATFORM_FLAGS is a list of flags
 ./configure \
     --prefix="$PREFIX" \
     --enable-shared --disable-static \
@@ -71,7 +80,7 @@ cd "$SRC"
     --enable-encoder="$(join $ENCODERS)" \
     --enable-parser="$(join $PARSERS)" \
     --enable-bsf="$(join $BSFS)" \
-    --extra-ldflags="-Wl,-rpath,$PREFIX/lib" \
+    $PLATFORM_FLAGS \
     ${CONFIGURE_EXTRA:-}
 
 # Refuse anything but LGPL.
@@ -86,4 +95,4 @@ make -j"$(nproc)"
 rm -rf "$PREFIX"
 make install
 echo "installed to $PREFIX"
-ls "$PREFIX/lib"/*.so.* | sed 's|.*/||'
+ls "$PREFIX/lib" "$PREFIX/bin" 2>/dev/null || true
