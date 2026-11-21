@@ -1,0 +1,13 @@
+[package]
+name = "khepri-platform"
+description = "OS integration behind one trait (menus, IPC, sandbox, notify). Phase 2."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

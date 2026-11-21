@@ -1,0 +1,14 @@
+//! Khepri core: job model, protocol, format detection, target matrix, path rules and
+//! archive safety checks. Pure Rust, no OS-specific code, no I/O.
+
+pub mod error;
+pub mod format;
+pub mod matrix;
+pub mod paths;
+pub mod protocol;
+pub mod safety;
+
+pub use error::ErrorCode;
+pub use format::{Category, Detected, Format, detect};
+pub use matrix::{ArchiveKind, Capabilities, convert_targets};
+pub use paths::PathRules;

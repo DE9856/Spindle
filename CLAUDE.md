@@ -86,9 +86,9 @@ Menu: `Convert to >` + `Khepri tools >` (filtered by type). Tools needing input 
 NVIDIA: NVENC (both OSes). Intel: QSV (Win), VAAPI/QSV (Linux). AMD: AMF (Win), VAAPI (Linux). Use hw decode when possible.
 
 ## Archive safety (every extraction)
-1. Pre-check headers: refuse if declared total > 20 GB, entries > 100k, ratio > 200x (configurable).
+1. Pre-check headers: refuse if declared total > 20 GB, entries > 100k, ratio > 200x once declared total > 1 GB (configurable).
 2. Streaming byte counter on every write; abort past cap (catches 7Z/RAR bombs + lying headers).
-3. Normalize paths; reject absolute, drive letters, `..` escapes, Windows reserved names. Re-check before each write.
+3. Normalize paths; reject absolute, drive letters, `..` escapes, Windows reserved names (when extracting on Windows). Re-check before each write.
 4. Skip links pointing outside target. 5. Propagate Mark of the Web on Windows. 6. Never execute anything.
 Stream entries to disk in chunks; never read a whole file into RAM.
 
