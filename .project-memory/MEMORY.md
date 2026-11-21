@@ -9,13 +9,13 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Current work
 - Goal: Phase 2: helper + IPC + GNOME menu, then Windows menu + CI Windows build.
-- Plan: `PLAN.md` phase 2 (confirmed), step 1 of 13. Finished: `history/plan-2026-11-21-phase1.md`, `history/plan-2026-11-21-perf.md`.
+- Plan: `PLAN.md` phase 2 (confirmed), step 2 of 13. Finished: `history/plan-2026-11-21-phase1.md`, `history/plan-2026-11-21-perf.md`.
 - Done: Phase 1 + perf pass (2026-11-21; results in `perf.md`).
-- In progress: nothing; perf pass not yet committed (user commits); CI not yet run.
+- In progress: nothing; step 1 not yet committed (user commits); CI not yet run.
 - Next:
-  1. `PLAN.md` step 1: `khepri --worker` (JobSpec on stdin, NDJSON events on stdout, heartbeat).
-  2. Step 2: helper core in `crates/helper` (tokio): queue, pools, spawn workers, timeouts, retry, cancel.
-  3. Step 3: IPC socket, on-demand start, idle exit.
+  1. Step 2: helper core in `crates/helper` (tokio): queue, pools, spawn `khepri --worker`, timeouts (60 s silence), retry once, cancel, delete announced `partial` paths.
+  2. Step 3: IPC socket, on-demand start, idle exit.
+  3. Step 4: history DB.
 - Blockers / open questions: first CI run; real `.heic`; report rs-vips/rsmpeg NULL-slice bugs?; repo name (see `design.md`).
 - Updated: 2026-11-21 by Claude.
 

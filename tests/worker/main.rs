@@ -1,0 +1,188 @@
+//! `khepri --worker` end to end, driven like the helper will: one job JSON on stdin,
+//! NDJSON events on stdout, exit code. No CLI involved.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+use common::{fixtures, tree};
+use serde_json::{Value, json};
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct Run {
+    events: Vec<Value>,
+    code: Option<i32>,
+    stderr: String,
+}
+
+impl Run {
+    fn of(&self, kind: &str) -> Vec<&Value> {
+        self.events.iter().filter(|e| e["type"] == kind).collect()
+    }
+    fn last(&self) -> &Value {
+        self.events.last().expect("some event")
+    }
+}
+
+// A valid ULID (Crockford base32 has no I, L, O, U).
+const ID: &str = "01KGT3ST7WRKR0000000000ABC";
+
+fn worker(job: Value, env: &[(&str, &str)]) -> Run {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))
+        .arg("--worker")
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(format!("{job}\n").as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let events = stdout
+        .lines()
+        .map(|l| {
+            serde_json::from_str(l).unwrap_or_else(|e| panic!("stdout must be protocol only: {l:?}: {e}"))
+        })
+        .collect();
+    Run { events, code: out.status.code(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
+}
+
+fn job(op: &str, inputs: &[&Path], target: Option<&str>, options: Value) -> Value {
+    let mut j = json!({ "job_id": ID, "op": op, "inputs": inputs, "options": options });
+    if let Some(t) = target {
+        j["target"] = json!(t);
+    }
+    j
+}
+
+fn copy(name: &str, into: &Path) -> std::path::PathBuf {
+    let dst = into.join(Path::new(name).file_name().unwrap());
+    std::fs::copy(fixtures().join(name), &dst).unwrap();
+    dst
+}
+
+#[test]
+fn convert_reports_progress_partial_and_done() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = copy("images/photo.png", tmp.path());
+    let r = worker(job("convert", &[&src], Some("jpg"), json!({})), &[]);
+    assert_eq!(r.code, Some(0), "{}", r.stderr);
+    assert_eq!(r.events[0]["type"], "progress", "first event is progress");
+    assert!(r.events.iter().all(|e| e["job_id"] == ID));
+    let partial = r.of("partial");
+    assert_eq!(partial.len(), 1);
+    assert!(partial[0]["path"].as_str().unwrap().ends_with("photo.jpg.part"));
+    let done = r.last();
+    assert_eq!(done["type"], "done");
+    assert!(Path::new(done["output"].as_str().unwrap()).is_file());
+    assert_eq!(tree(tmp.path()), ["photo.jpg", "photo.png"], "partial renamed into place");
+}
+
+#[test]
+fn extract_and_compress() {
+    let tmp = tempfile::tempdir().unwrap();
+    let zip = copy("archives/sample.zip", tmp.path());
+    let r = worker(job("extract", &[&zip], None, json!({ "mode": "folder" })), &[]);
+    assert_eq!(r.code, Some(0), "{}", r.stderr);
+    assert!(r.of("partial")[0]["path"].as_str().unwrap().ends_with("sample.part"));
+    let out = r.last()["output"].as_str().unwrap().to_owned();
+    assert!(out.ends_with("/sample") && Path::new(&out).join("sample/numbers.csv").is_file(), "{out}");
+
+    let r = worker(job("compress", &[Path::new(&out)], Some("tar.zst"), json!({})), &[]);
+    assert_eq!(r.code, Some(0), "{}", r.stderr);
+    assert!(r.last()["output"].as_str().unwrap().ends_with(".tar.zst"));
+}
+
+#[test]
+fn clean_failures_exit_1_with_a_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = copy("images/photo.png", tmp.path());
+    let r = worker(job("convert", &[&src], Some("mp4"), json!({})), &[]);
+    assert_eq!(r.code, Some(1));
+    assert_eq!(
+        (r.last()["type"].as_str(), r.last()["code"].as_str()),
+        (Some("failed"), Some("unsupported_format"))
+    );
+
+    let bad = copy("malicious/truncated.png", tmp.path());
+    let r = worker(job("convert", &[&bad], Some("jpg"), json!({})), &[]);
+    assert_eq!(r.code, Some(1));
+    assert_eq!(r.last()["code"], "corrupt_file");
+    assert_eq!(r.of("partial").len(), 1, "partial announced before the engine ran");
+    assert!(!tree(tmp.path()).iter().any(|p| p.ends_with(".part")), "failed job cleaned up itself");
+
+    let r = worker(job("convert", &[&src, &src], Some("jpg"), json!({})), &[]);
+    assert_eq!(r.last()["code"], "path_error", "convert takes exactly one input");
+    let r = worker(job("tool", &[&src], None, json!({})), &[]);
+    assert_eq!(r.last()["code"], "unsupported_format");
+}
+
+#[test]
+fn encrypted_zip_password_comes_through_stdin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let zip = copy("archives/sample.zip", tmp.path());
+    // Not encrypted: a password is simply unused. (Encrypted fixture: see PLAN gaps.)
+    let r = worker(job("extract", &[&zip], None, json!({ "password": "secret" })), &[]);
+    assert_eq!(r.code, Some(0), "{}", r.stderr);
+}
+
+#[test]
+fn bad_input_line_exits_2() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))
+        .arg("--worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"{not json\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["type"], "error");
+}
+
+#[test]
+fn heartbeat_while_busy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = copy("images/photo.png", tmp.path());
+    let r = worker(
+        job("convert", &[&src], Some("jpg"), json!({})),
+        &[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")],
+    );
+    assert_eq!(r.code, Some(0));
+    assert!(r.of("progress").len() >= 6, "heartbeats during the 2 s pause: {}", r.of("progress").len());
+}
+
+#[test]
+fn broken_workers_are_distinguishable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = copy("images/photo.png", tmp.path());
+    let j = job("convert", &[&src], Some("jpg"), json!({}));
+    let r = worker(j.clone(), &[("KHEPRI_WORKER_TEST", "panic")]);
+    assert_eq!(r.code, Some(101), "Rust panic exit code");
+    assert!(r.events.is_empty() && r.stderr.contains("KHEPRI_WORKER_TEST=panic"));
+    let r = worker(j.clone(), &[("KHEPRI_WORKER_TEST", "exit3")]);
+    assert_eq!(r.code, Some(3));
+    let r = worker(j.clone(), &[("KHEPRI_WORKER_TEST", "abort")]);
+    assert_eq!(r.code, None, "killed by a signal");
+
+    // Hang: silent forever; the helper will kill it after 60 s. Here: kill after 1 s.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))
+        .arg("--worker")
+        .env("KHEPRI_WORKER_TEST", "hang")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(format!("{j}\n").as_bytes()).unwrap();
+    let start = Instant::now();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(child.try_wait().unwrap().is_none(), "still running");
+    child.kill().unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.stdout.is_empty(), "no heartbeat from a hung worker");
+    assert!(start.elapsed() < Duration::from_secs(5));
+}

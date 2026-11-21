@@ -1,0 +1,166 @@
+//! `khepri --worker`: runs exactly one job and exits.
+//!
+//! stdin: one `WorkerJob` JSON line. stdout: protocol NDJSON only (`progress`, `partial`,
+//! `done` | `failed`); logs go to stderr. Exit 0 = done, 1 = failed cleanly, anything else
+//! (panic, abort, signal) = crash. A heartbeat `progress` every 5 s lets the helper tell a
+//! slow job from a hung one. Phase 4 sandboxes this process.
+
+use crate::jobs::{self, ExtractMode, Failure};
+use crate::report::{Reporter, emit};
+use khepri_core::protocol::{HelperMsg, JobId, JobSpec, JobState, Op, WorkerJob, from_line};
+use khepri_core::{ArchiveKind, ErrorCode, Format};
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
+
+/// Heartbeat interval; the helper declares a worker dead after 60 s of silence.
+pub const HEARTBEAT: Duration = Duration::from_secs(5);
+
+/// Debug builds: `KHEPRI_HEARTBEAT_MS` shortens the heartbeat for tests.
+fn heartbeat() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("KHEPRI_HEARTBEAT_MS").ok().and_then(|v| v.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    HEARTBEAT
+}
+
+/// Debug builds only: `KHEPRI_WORKER_TEST=panic|abort|hang|exit3|slow` simulates broken or
+/// slow workers for the helper's tests (`slow`: 2 s pause with heartbeats running). Release
+/// builds ignore it.
+fn test_hook() {
+    #[cfg(debug_assertions)]
+    match std::env::var("KHEPRI_WORKER_TEST").as_deref() {
+        Ok("panic") => panic!("KHEPRI_WORKER_TEST=panic"),
+        Ok("abort") => std::process::abort(),
+        Ok("hang") => loop {
+            std::thread::sleep(Duration::from_secs(3600)); // silent: no heartbeat either
+        },
+        Ok("exit3") => std::process::exit(3),
+        _ => {}
+    }
+}
+
+fn test_slow() {
+    #[cfg(debug_assertions)]
+    if std::env::var("KHEPRI_WORKER_TEST").as_deref() == Ok("slow") {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn option_str<'a>(job: &'a JobSpec, key: &str) -> Option<&'a str> {
+    job.options.get(key).and_then(|v| v.as_str())
+}
+
+fn single_input(job: &JobSpec) -> Result<PathBuf, Failure> {
+    match job.inputs.as_slice() {
+        [one] => Ok(one.0.clone()),
+        other => Err(Failure::new(ErrorCode::PathError, format!("expected 1 input, got {}", other.len()))),
+    }
+}
+
+fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result<jobs::Done, Failure> {
+    let target = job.target.as_deref().unwrap_or("");
+    match job.op {
+        Op::Convert => {
+            let to = Format::from_name(target).ok_or_else(|| {
+                Failure::new(ErrorCode::UnsupportedFormat, format!("unknown target `{target}`"))
+            })?;
+            jobs::convert(&single_input(job)?, to, progress)
+        }
+        Op::Extract => {
+            let mode = if option_str(job, "mode") == Some("folder") {
+                ExtractMode::Folder
+            } else {
+                ExtractMode::Smart
+            };
+            let into = option_str(job, "into").map(PathBuf::from);
+            jobs::extract(&single_input(job)?, into.as_deref(), mode, option_str(job, "password"), progress)
+        }
+        Op::Compress => {
+            let kind = ArchiveKind::from_name(target).ok_or_else(|| {
+                Failure::new(ErrorCode::UnsupportedFormat, format!("can't create `{target}`"))
+            })?;
+            let inputs: Vec<PathBuf> = job.inputs.iter().map(|p| p.0.clone()).collect();
+            if inputs.is_empty() {
+                return Err(Failure::new(ErrorCode::PathError, "nothing to compress"));
+            }
+            jobs::compress(&inputs, kind, progress)
+        }
+        Op::Tool => Err(Failure::new(ErrorCode::UnsupportedFormat, "tools arrive in phase 8")),
+    }
+}
+
+pub fn run() -> ExitCode {
+    let mut line = String::new();
+    if let Err(e) = std::io::stdin().lock().read_line(&mut line) {
+        emit(&HelperMsg::Error { message: format!("worker: reading stdin: {e}") });
+        return ExitCode::from(2);
+    }
+    let wj: WorkerJob = match from_line(&line) {
+        Ok(j) => j,
+        Err(e) => {
+            emit(&HelperMsg::Error { message: format!("worker: bad job: {e}") });
+            return ExitCode::from(2);
+        }
+    };
+    let id: JobId = wj.job_id;
+    test_hook();
+
+    crate::output::on_partial(move |p| emit(&HelperMsg::Partial { job_id: id, path: p.into() }));
+
+    // Last reported percent (f32 bits), shared with the heartbeat thread.
+    let last = Arc::new(AtomicU32::new(0f32.to_bits()));
+    let finished = Arc::new(AtomicBool::new(false));
+    {
+        let (last, finished) = (last.clone(), finished.clone());
+        std::thread::spawn(move || {
+            let every = heartbeat();
+            loop {
+                std::thread::sleep(every);
+                if finished.load(Ordering::Relaxed) {
+                    return;
+                }
+                let p = f32::from_bits(last.load(Ordering::Relaxed));
+                emit(&HelperMsg::Progress {
+                    job_id: id,
+                    state: JobState::Running,
+                    percent: Some(p),
+                    speed: None,
+                    eta_s: None,
+                });
+            }
+        });
+    }
+
+    let rep = Reporter { json: true };
+    emit(&HelperMsg::Progress {
+        job_id: id,
+        state: JobState::Running,
+        percent: Some(0.0),
+        speed: None,
+        eta_s: None,
+    });
+    test_slow();
+    let mut report = rep.progress(id);
+    let mut progress = |p: f32| {
+        last.store(p.to_bits(), Ordering::Relaxed);
+        report(p);
+    };
+    let label = wj.job.inputs.first().map(|p| p.0.clone()).unwrap_or_default();
+    let result = run_job(&wj.job, &mut progress);
+    finished.store(true, Ordering::Relaxed);
+    match result {
+        Ok(done) => {
+            rep.done(id, &label, &done);
+            ExitCode::SUCCESS
+        }
+        Err(f) => {
+            rep.failed(id, &label, &f);
+            ExitCode::FAILURE
+        }
+    }
+}

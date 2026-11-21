@@ -5,6 +5,7 @@ mod jobs;
 mod limit;
 mod output;
 mod report;
+mod worker;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
@@ -268,6 +269,10 @@ fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Re
 }
 
 fn main() -> ExitCode {
+    // Process roles that aren't CLI commands (CLAUDE.md: single binary, CLI | --helper | --worker).
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--worker")) {
+        return worker::run();
+    }
     let cli = Cli::parse();
     let rep = Reporter { json: cli.json };
     let ok = match &cli.cmd {

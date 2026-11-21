@@ -10,7 +10,7 @@ pub struct Reporter {
     pub json: bool,
 }
 
-fn emit(msg: &HelperMsg) {
+pub fn emit(msg: &HelperMsg) {
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(to_line(msg).as_bytes());
     let _ = out.flush();

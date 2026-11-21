@@ -7,7 +7,23 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::SystemTime;
+
+/// Called with every `.part` file / staging folder as soon as it exists (worker mode reports
+/// them to the helper, which deletes them if the worker is killed or crashes).
+type PartialHook = Box<dyn Fn(&Path) + Send + Sync>;
+static PARTIAL_HOOK: OnceLock<PartialHook> = OnceLock::new();
+
+pub fn on_partial(f: impl Fn(&Path) + Send + Sync + 'static) {
+    let _ = PARTIAL_HOOK.set(Box::new(f));
+}
+
+fn announce(p: &Path) {
+    if let Some(h) = PARTIAL_HOOK.get() {
+        h(p);
+    }
+}
 
 /// How often to retry when another process grabs our name between check and create.
 const RACE_RETRIES: usize = 16;
@@ -117,7 +133,9 @@ impl PendingFile {
         let slot = Slot { dir: dir.to_path_buf(), stem: stem.to_owned(), ext: ext.to_owned(), rules };
         let (final_path, file) =
             slot.reserve(|p| OpenOptions::new().read(true).write(true).create_new(true).open(p))?;
-        Ok(PendingFile { part: part_path(&final_path), slot, final_path, file: Some(file) })
+        let part = part_path(&final_path);
+        announce(&part);
+        Ok(PendingFile { part, slot, final_path, file: Some(file) })
     }
 
     pub fn file(&mut self) -> &mut File {
@@ -164,7 +182,9 @@ impl PendingDir {
         let slot = Slot { dir: dir.to_path_buf(), stem: stem.to_owned(), ext: String::new(), rules };
         // create_dir (not _all) fails if it exists, so we only ever delete a folder we made.
         let (final_path, ()) = slot.reserve(|p: &Path| fs::create_dir(p))?;
-        Ok(PendingDir { part: part_path(&final_path), slot, final_path })
+        let part = part_path(&final_path);
+        announce(&part);
+        Ok(PendingDir { part, slot, final_path })
     }
 
     /// The folder to write into.

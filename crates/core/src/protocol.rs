@@ -110,6 +110,16 @@ pub struct JobSpec {
     pub params: Option<serde_json::Value>,
 }
 
+/// Helper -> worker: the single job a `khepri --worker` process runs (one JSON line on stdin).
+/// For `convert`/`extract` exactly one input; for `compress` one or more.
+/// Extraction options: `mode` (`"smart"` | `"folder"`), `into` (folder), `password`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerJob {
+    pub job_id: JobId,
+    #[serde(flatten)]
+    pub job: JobSpec,
+}
+
 /// Frontend -> helper.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -206,6 +216,12 @@ pub enum HelperMsg {
     PasswordNeeded {
         job_id: JobId,
         input: WirePath,
+    },
+    /// Worker -> helper only: a `.part` file or staging folder now exists. The helper deletes
+    /// it if the worker is cancelled, crashes or hangs (the worker can't clean up then).
+    Partial {
+        job_id: JobId,
+        path: WirePath,
     },
     /// Reply to `targets`.
     Targets {
@@ -320,6 +336,23 @@ mod tests {
             jobs: vec![JobStatus { job_id: id, state: JobState::Queued, inputs: vec![], percent: None }],
         });
         round_trip(&HelperMsg::Error { message: "bad".into() });
+        round_trip(&HelperMsg::Partial { job_id: id, path: PathBuf::from("/x/a.jpg.part").into() });
+        let wj = WorkerJob {
+            job_id: id,
+            job: JobSpec {
+                op: Op::Extract,
+                inputs: vec![PathBuf::from("/x/a.zip").into()],
+                target: None,
+                options: serde_json::Map::new(),
+                tool: None,
+                params: None,
+            },
+        };
+        round_trip(&wj);
+        let flat: WorkerJob =
+            from_line(&format!(r#"{{"job_id":"{id}","op":"convert","inputs":["/a.png"],"target":"jpg"}}"#))
+                .unwrap();
+        assert_eq!(flat.job.target.as_deref(), Some("jpg"));
     }
 
     #[cfg(unix)]

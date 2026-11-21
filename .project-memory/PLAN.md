@@ -2,7 +2,7 @@
 Created 2026-11-21 · Updated 2026-11-21 · Status: confirmed by user 2026-11-21
 
 ## Steps (2a: Linux / GNOME)
-- [ ] 1. Worker mode `khepri --worker`: one `JobSpec` JSON on stdin -> NDJSON `progress`/`done`/`failed` on stdout, heartbeat <= 10 s, exit 0 = ok; reuses `jobs.rs`. Test env var to force a panic/hang. Done when CLI-free tests drive a worker end to end.
+- [x] 1. Worker mode `khepri --worker`: one `JobSpec` JSON on stdin -> NDJSON `progress`/`done`/`failed` on stdout, heartbeat <= 10 s, exit 0 = ok; reuses `jobs.rs`. Test env var to force a panic/hang. Done when CLI-free tests drive a worker end to end. (Done: `tests/worker`, 7 tests; new `partial{path}` event; hooks panic|abort|hang|exit3|slow + `KHEPRI_HEARTBEAT_MS`, debug only.)
 - [ ] 2. Helper core (`crates/helper`, tokio): queue + pools (images/audio = cores, remux 2, video CPU 1, archives 2; memory cap from perf pass), FIFO + shortest-video-first in a batch, space reservations (moved from CLI), spawn workers, timeouts (video 10 min + 2 min/GB, others 2 min, 60 s silence = worker_crash), retry once on crash, cancel (SIGTERM, kill after 3 s, delete `.part`/staging).
 - [ ] 3. IPC (`interprocess`, `$XDG_RUNTIME_DIR/khepri.sock`): `hello` + proto check, many clients, `enqueue/cancel/subscribe/status/targets`, event broadcast. Single helper per session (socket bind = lock). Clients start it on demand (detached `khepri --helper`, wait <= 300 ms). Idle exit after 5 min with no jobs and no subscribers.
 - [ ] 4. History DB (`rusqlite` bundled, `~/.local/state/khepri/history.db`): one row per job (inputs, target, state, output, `.part`/staging paths, timings, error). Helper startup: mark running jobs failed, delete their leftovers. `khepri history`.
