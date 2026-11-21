@@ -93,6 +93,15 @@ impl Slot {
     }
 }
 
+/// Flush a folder so a rename inside it is durable. Best effort: works on Linux; on
+/// Windows a folder can't be opened this way and NTFS journals renames itself.
+fn sync_dir(dir: &Path) {
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
 /// A single output file being written.
 #[derive(Debug)]
 pub struct PendingFile {
@@ -121,10 +130,13 @@ impl PendingFile {
         if let Some(t) = mtime {
             file.set_modified(t)?;
         }
+        // Flush data before the rename, so the final name never points at a partial file
+        // after a power cut (user decision 2026-11-21: durability over ~0.5 s/GB).
         file.sync_all()?;
         drop(file); // Windows can't rename an open file
         let dest = self.slot.commit(&self.part, &self.final_path, true)?;
         self.part.clear(); // committed: nothing to clean up
+        sync_dir(&self.slot.dir);
         Ok(dest)
     }
 }
@@ -163,6 +175,7 @@ impl PendingDir {
     pub fn commit(mut self) -> Result<PathBuf, OutputError> {
         let dest = self.slot.commit(&self.part, &self.final_path, false)?;
         self.part.clear();
+        sync_dir(&self.slot.dir);
         Ok(dest)
     }
 }

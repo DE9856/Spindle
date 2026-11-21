@@ -12,7 +12,7 @@
 //! Also used for "video -> audio" targets: the best audio stream of a video is converted.
 
 pub use crate::ff::ffmpeg_license;
-use crate::ff::{demuxer, err, init, input_io, open_output};
+use crate::ff::{demuxer, err, init, input_io, open_output, require_streams};
 use crate::{EngineError, Input, Options, Outcome, Output, Progress, WriteErrors};
 use khepri_core::{Detected, ErrorCode, Format};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVPacket};
@@ -197,6 +197,7 @@ fn open_source(mut input: Box<dyn Input>, format: Format) -> Result<Source, Engi
         .io_context(AVIOContextContainer::Custom(input_io(input)))
         .open()
         .map_err(err(ErrorCode::CorruptFile, "open"))?;
+    require_streams(&ctx)?;
     let index = match ctx.find_best_stream(ffi::AVMEDIA_TYPE_AUDIO) {
         Ok(Some((i, _))) => i,
         _ => return Err(EngineError::new(ErrorCode::NoStream, "no audio stream")),

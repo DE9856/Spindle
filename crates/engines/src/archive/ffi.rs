@@ -81,6 +81,9 @@ unsafe extern "C" {
     pub fn archive_write_set_format_pax_restricted(a: *mut archive) -> c_int;
     pub fn archive_write_add_filter_gzip(a: *mut archive) -> c_int;
     pub fn archive_write_add_filter_zstd(a: *mut archive) -> c_int;
+    pub fn archive_write_add_filter_bzip2(a: *mut archive) -> c_int;
+    pub fn archive_write_add_filter_xz(a: *mut archive) -> c_int;
+    pub fn archive_write_set_format_iso9660(a: *mut archive) -> c_int;
     pub fn archive_write_set_bytes_in_last_block(a: *mut archive, n: c_int) -> c_int;
     pub fn archive_write_set_options(a: *mut archive, opts: *const c_char) -> c_int;
     pub fn archive_write_zip_set_compression_deflate(a: *mut archive) -> c_int;

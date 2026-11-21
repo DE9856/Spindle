@@ -14,6 +14,16 @@ use std::sync::{Arc, Mutex};
 /// 1 MiB: measured ~8% faster than 64 KiB on a 1 GB remux (btrfs, 2026-11-21).
 const IO_BUF: usize = 1024 * 1024;
 
+/// `rsmpeg` 0.18's `streams()` builds a slice from a NULL pointer when a file has no
+/// streams (undefined behaviour; it aborts in debug builds). Call this first, always.
+pub(crate) fn require_streams(ctx: &rsmpeg::avformat::AVFormatContextInput) -> Result<(), EngineError> {
+    // SAFETY: plain field read on an open context.
+    if unsafe { (*ctx.as_ptr()).nb_streams } == 0 {
+        return Err(EngineError::new(ErrorCode::NoStream, "the file contains no streams"));
+    }
+    Ok(())
+}
+
 pub(crate) fn err(code: ErrorCode, what: &str) -> impl Fn(RsmpegError) -> EngineError + '_ {
     move |e| EngineError::new(code, format!("{what}: {e}"))
 }

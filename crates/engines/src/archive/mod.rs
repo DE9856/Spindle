@@ -406,14 +406,40 @@ pub fn compress(
     output: Box<dyn Output>,
     progress: &mut dyn Progress,
 ) -> Result<crate::Outcome, EngineError> {
-    let items = collect(inputs)?;
-    let (output, write_errors) = TrackedOutput::new(output);
     let (format, filter, options) = match kind {
         ArchiveKind::Zip => ("zip", None, "zip:compression-level=5,zip:hdrcharset=UTF-8"),
         ArchiveKind::SevenZ => ("7zip", None, "7zip:compression=lzma2,7zip:compression-level=3"),
         ArchiveKind::TarGz => ("pax", Some("gzip"), "gzip:compression-level=5"),
         ArchiveKind::TarZst => ("pax", Some("zstd"), "zstd:compression-level=3"),
     };
+    let method = format!("libarchive:{}", kind.ext());
+    pack(inputs, format, filter, options, kind == ArchiveKind::Zip, output, progress, method)
+}
+
+/// Fixture generator only: formats Khepri reads but never creates (tar, tar.bz2, tar.xz, iso).
+#[cfg(feature = "fixtures")]
+pub fn pack_for_fixtures(
+    inputs: &[PathBuf],
+    format: &str,
+    filter: Option<&str>,
+    output: Box<dyn Output>,
+) -> Result<crate::Outcome, EngineError> {
+    pack(inputs, format, filter, "", false, output, &mut |_| {}, format!("fixture:{format}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack(
+    inputs: &[PathBuf],
+    format: &str,
+    filter: Option<&str>,
+    options: &str,
+    zip_store_check: bool,
+    output: Box<dyn Output>,
+    progress: &mut dyn Progress,
+    method: String,
+) -> Result<crate::Outcome, EngineError> {
+    let items = collect(inputs)?;
+    let (output, write_errors) = TrackedOutput::new(output);
     let mut w = Writer::new(format, filter, options, Box::new(output))?;
     let total: u64 = items.len() as u64;
     let mut head = vec![0u8; 64 * 1024];
@@ -445,7 +471,7 @@ pub fn compress(
                     n => got += n,
                 }
             }
-            if kind == ArchiveKind::Zip {
+            if zip_store_check {
                 let store =
                     detect(&head[..got], item.disk.file_name()).is_some_and(|d| already_compressed(d.format));
                 w.zip_store(store);
@@ -476,5 +502,5 @@ pub fn compress(
     }
     w.close().map_err(|e| EngineError::new(write_errors.code_or(e.code), e.detail))?;
     progress.percent(100.0);
-    Ok(crate::Outcome { method: format!("libarchive:{}", kind.ext()) })
+    Ok(crate::Outcome { method })
 }

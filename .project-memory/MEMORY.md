@@ -9,14 +9,14 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Current work
 - Goal: Phase 1: core + CLI (detection, images, audio, remux-only video, archives + safety).
-- Plan: `PLAN.md`, step 8 of 9.
-- Done: workspace + `crates/core` (36 tests); CLI `crates/khepri` (9 tests); image engine (12 tests); archive engine own libarchive FFI (14 tests); audio engine via rsmpeg (8 tests); video remux engine `crates/engines/src/video.rs` (7 tests); 90 tests total (2026-11-21).
-- In progress: nothing; video remux not yet committed (user commits).
+- Plan: `PLAN.md`, step 9 of 9.
+- Done: workspace + `crates/core` (36 tests); CLI `crates/khepri` (9 tests); image engine (12 tests); archive engine own libarchive FFI (14 tests); audio engine via rsmpeg (8 tests); video remux (7 tests); fixtures + CLI suites `tests/{conversions,safety}` (341 pairs, 24 malicious) (2026-11-21).
+- In progress: nothing; fixtures + suites not yet committed (user commits).
 - Next:
-  1. Step 8: `scripts/make-fixtures` (Rust, no CLI tools at runtime) + `tests/conversions/` (every matrix pair via CLI) + `tests/safety/` (malicious fixtures).
-  2. Step 9: free-space pre-flight estimates in `core`; GitHub Actions CI (fmt, clippy, test, audit, deny).
-  3. Test HEIC decode with a real iPhone file (ask user).
-- Blockers / open questions: fsync before rename? (~0.5 s/GB, see PLAN.md); most-used conversions; repo name + domain (see `design.md`).
+  1. Step 9: free-space pre-flight estimates in `core` (CLAUDE.md "Paths + disk") + wire into jobs (out_of_space before starting).
+  2. Step 9: GitHub Actions CI workflow (Fedora container; fmt, clippy, test, audit, deny) — user pushes; Windows job after phase 2.
+  3. Then Phase 1 wrap-up: re-baseline perf, update CLAUDE.md `Current` phase; test HEIC with a real iPhone file (drop into `tests/fixtures/images/`).
+- Blockers / open questions: most-used conversions; repo name + domain (see `design.md`).
 - Updated: 2026-11-21 by Claude.
 
 ## Rules & gotchas
@@ -24,6 +24,7 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 - Dev box: Fedora 44, Rust via rustup (`source ~/.cargo/env`). `cargo-deny`/`cargo-audit` not installed yet.
 - To read `docs/*.pdf` use `pdftotext -layout`.
 - User does all git commits/GitHub work; Claude drafts one-line commit messages only.
+- Regenerate fixtures: `scripts/make-fixtures` (needs dev FFmpeg encoders); suites read whatever is in `tests/fixtures/`.
 - FFmpeg: bindings vendored in `third_party/ffmpeg/` (see README there); dev FFmpeg is GPL+nonfree, so always pick encoders by name.
 - C libs + Rust's "C" locale: non-ASCII names break libarchive; archive threads use `uselocale(C.UTF-8)` (`archive/handle.rs`).
 - libimagequant is GPLv3: use an MIT quantizer for lossy PNG. Fedora's libvips links it (GIF save): bundled vips (AppImage/Windows) must be built without it.

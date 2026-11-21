@@ -1,0 +1,150 @@
+//! Shared helpers for the CLI suites: run `khepri --json`, read its events, probe outputs.
+#![allow(dead_code)]
+
+use serde_json::Value;
+use std::ffi::{CStr, CString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+}
+
+/// Final event of a single-file job.
+#[derive(Debug)]
+pub enum Outcome {
+    Done { output: PathBuf, method: String },
+    Failed { code: String, detail: String },
+}
+
+/// Run `khepri --json <args>` in `cwd`; returns the last done/failed event.
+pub fn khepri(cwd: &Path, args: &[&std::ffi::OsStr]) -> Outcome {
+    let out = Command::new(env!("CARGO_BIN_EXE_khepri"))
+        .current_dir(cwd)
+        .arg("--json")
+        .args(args)
+        .output()
+        .expect("run khepri");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let last = stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .rfind(|v| matches!(v["type"].as_str(), Some("done" | "failed")))
+        .unwrap_or_else(|| {
+            panic!("no result event; stdout={stdout} stderr={}", String::from_utf8_lossy(&out.stderr))
+        });
+    match last["type"].as_str() {
+        Some("done") => {
+            assert!(out.status.success(), "done but exit {:?}", out.status);
+            Outcome::Done {
+                output: cwd.join(last["output"].as_str().expect("utf-8 output path")),
+                method: last["method"].as_str().unwrap_or("").to_owned(),
+            }
+        }
+        _ => {
+            assert!(!out.status.success(), "failed but exit 0");
+            Outcome::Failed {
+                code: last["code"].as_str().unwrap_or("").to_owned(),
+                detail: last["detail"].as_str().unwrap_or("").to_owned(),
+            }
+        }
+    }
+}
+
+/// Every entry under `dir` (relative, sorted), folders with a trailing '/'.
+pub fn tree(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd {
+            let p = e.unwrap().path();
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            if m.is_dir() {
+                out.push(format!("{rel}/"));
+                walk(base, &p, out);
+            } else {
+                out.push(rel);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// Media facts via FFmpeg: (has video, has audio, duration seconds).
+pub fn probe_av(path: &Path) -> Option<(bool, bool, f64)> {
+    use rsmpeg::avformat::AVFormatContextInput;
+    use rsmpeg::ffi;
+    let c = CString::new(path.to_str()?).ok()?;
+    let ctx = AVFormatContextInput::open(&c).ok()?;
+    // rsmpeg's streams() is UB on zero streams; see engines/src/ff.rs.
+    if unsafe { (*ctx.as_ptr()).nb_streams } == 0 {
+        return Some((false, false, 0.0));
+    }
+    let mut v = false;
+    let mut a = false;
+    for s in ctx.streams() {
+        let attached = s.disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as i32 != 0;
+        match s.codecpar().codec_type {
+            ffi::AVMEDIA_TYPE_VIDEO if !attached => v = true,
+            ffi::AVMEDIA_TYPE_AUDIO => a = true,
+            _ => {}
+        }
+    }
+    // SAFETY: plain field read.
+    let d = unsafe { (*ctx.as_ptr()).duration } as f64 / ffi::AV_TIME_BASE as f64;
+    Some((v, a, d))
+}
+
+pub fn codec_names(path: &Path) -> Vec<String> {
+    use rsmpeg::avformat::AVFormatContextInput;
+    use rsmpeg::ffi;
+    let c = CString::new(path.to_str().unwrap()).unwrap();
+    let ctx = AVFormatContextInput::open(&c).unwrap();
+    if unsafe { (*ctx.as_ptr()).nb_streams } == 0 {
+        return Vec::new();
+    }
+    ctx.streams()
+        .iter()
+        // SAFETY: static string per codec id.
+        .map(|s| {
+            unsafe { CStr::from_ptr(ffi::avcodec_get_name(s.codecpar().codec_id)) }
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+/// Image dimensions as displayed (EXIF orientation applied), first frame.
+pub fn image_dims(path: &Path) -> Option<(i32, i32)> {
+    let bytes = std::fs::read(path).ok()?;
+    let fmt = khepri_core::detect(&bytes, path.file_name())?.format;
+    match fmt {
+        // libvips here can't read BMP/ICO (ImageMagick loader blocked): read the headers.
+        khepri_core::Format::Bmp => {
+            let w = i32::from_le_bytes(bytes.get(18..22)?.try_into().ok()?);
+            let h = i32::from_le_bytes(bytes.get(22..26)?.try_into().ok()?);
+            Some((w, h.abs()))
+        }
+        khepri_core::Format::Ico => {
+            // Largest entry; a 0 byte means 256.
+            let n = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+            (0..n)
+                .map(|i| {
+                    let e = 6 + 16 * i;
+                    let d = |b: u8| if b == 0 { 256 } else { b as i32 };
+                    (d(bytes[e]), d(bytes[e + 1]))
+                })
+                .max_by_key(|(w, h)| w * h)
+        }
+        _ => {
+            khepri_engines::image::init().ok()?;
+            let img = rs_vips::VipsImage::new_from_buffer(&bytes, "").ok()?;
+            let orient = img.get_int("orientation").unwrap_or(1);
+            let (w, h) = (img.get_width(), img.get_page_height());
+            Some(if (5..=8).contains(&orient) { (h, w) } else { (w, h) })
+        }
+    }
+}

@@ -21,5 +21,9 @@ pkg-config.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[features]
+# Exposes writers the product never uses (tar.bz2, tar.xz, iso), for `crates/fixtures` only.
+fixtures = []
+
 [lints]
 workspace = true

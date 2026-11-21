@@ -1,0 +1,6 @@
+#!/bin/sh
+# Regenerate tests/fixtures/ (committed). Needs the dev FFmpeg with encoders
+# (libopenh264, libvpx-vp9, libmp3lame, libopus, libvorbis) and libvips.
+set -eu
+cd "$(dirname "$0")/.."
+cargo run -q --release -p khepri-fixtures -- tests/fixtures "$@"

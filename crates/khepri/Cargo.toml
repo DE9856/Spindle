@@ -18,6 +18,17 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rs-vips.workspace = true
+rsmpeg.workspace = true
+
+# CLI-level suites live at the repo root (paths from CLAUDE.md) and run the real binary.
+[[test]]
+name = "conversions"
+path = "../../tests/conversions/main.rs"
+
+[[test]]
+name = "safety"
+path = "../../tests/safety/main.rs"
 
 [lints]
 workspace = true

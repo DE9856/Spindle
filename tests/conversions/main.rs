@@ -1,0 +1,278 @@
+//! Every matrix pair via the CLI: each fixture × every target `khepri` offers for it.
+//!
+//! Checks per pair: the expected outcome (phase 1: some pairs are still `engine_missing`),
+//! output detected as the target by content, dims / duration / streams by re-probe, source
+//! untouched, mtime copied, no `.part` left. Extra files dropped into `tests/fixtures/` (e.g.
+//! a real iPhone .heic) are picked up automatically.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+use common::{Outcome, fixtures, image_dims, khepri, probe_av, tree};
+use khepri_core::matrix::Capabilities;
+use khepri_core::{Category, Detected, Format, convert_targets, detect};
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Expect {
+    Ok,
+    /// Phase 1: no encoder / engine yet; this exact code is the only acceptable failure.
+    Missing,
+    /// Container decides (video remux): success or `engine_missing`.
+    OkOrMissing,
+    /// Nothing to convert: must fail cleanly with `no_stream`.
+    NoStream,
+}
+
+fn expect(d: Detected, target: Format) -> Expect {
+    use Category::*;
+    match (d.format.category(), target.category()) {
+        (Image, _) if target == Format::Pdf => Expect::Missing,
+        (Image, Video) => Expect::Missing, // animated image -> video: encoder phase 3
+        (Image, Image) => Expect::Ok,
+        (Audio, Audio) | (Video, Audio) => Expect::Ok,
+        (Video, _) if target == Format::Gif => Expect::Missing,
+        (Video, Video) => Expect::OkOrMissing,
+        (Document, _) => Expect::Missing, // document engine: phase 6
+        _ => Expect::Ok,
+    }
+}
+
+/// Pairs that must remux in phase 1 (container takes the codecs as they are).
+const MUST_REMUX: &[(&str, Format)] = &[
+    ("clip.mp4", Format::Mkv),
+    ("clip.mp4", Format::Mov),
+    ("clip.mkv", Format::Mp4),
+    ("clip.mov", Format::Mp4),
+    ("clip.webm", Format::Mkv),
+    ("clip.avi", Format::Mkv),
+    ("clip.ts", Format::Mp4),
+    ("clip.3gp", Format::Mp4),
+    ("clip.m4v", Format::Mkv),
+    ("no-audio.mp4", Format::Mkv),
+];
+
+struct Case {
+    file: PathBuf,
+    detected: Detected,
+    target: Format,
+}
+
+fn cases() -> Vec<Case> {
+    let mut out = Vec::new();
+    for cat in ["images", "audio", "video", "docs"] {
+        let mut files: Vec<_> =
+            fs::read_dir(fixtures().join(cat)).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        for file in files {
+            let bytes = fs::read(&file).unwrap();
+            let detected = detect(&bytes, file.file_name())
+                .unwrap_or_else(|| panic!("{}: not detected", file.display()));
+            for target in convert_targets(detected, Capabilities::default()) {
+                out.push(Case { file: file.clone(), detected, target });
+            }
+        }
+    }
+    out
+}
+
+/// Run one pair in a fresh folder; Err = description of what went wrong.
+fn check(c: &Case) -> Result<String, String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let name = c.file.file_name().unwrap();
+    let src = tmp.path().join(name);
+    fs::copy(&c.file, &src).unwrap();
+    let before = fs::read(&src).unwrap();
+    let mtime = fs::metadata(&src).unwrap().modified().unwrap();
+    let result =
+        khepri(tmp.path(), &[OsStr::new("convert"), OsStr::new("--to"), OsStr::new(c.target.ext()), name]);
+
+    // Always: source untouched, no leftovers.
+    if fs::read(&src).unwrap() != before {
+        return Err("source changed".into());
+    }
+    if let Some(p) = tree(tmp.path()).iter().find(|p| p.ends_with(".part")) {
+        return Err(format!("left {p}"));
+    }
+    let file_name = name.to_string_lossy();
+    let must_remux = MUST_REMUX.iter().any(|(f, t)| *f == file_name && *t == c.target);
+    let want = if must_remux {
+        Expect::Ok
+    } else if (file_name.starts_with("zero-length.") && c.target != Format::Gif)
+        || (file_name == "no-audio.mp4" && c.target.category() == Category::Audio)
+    {
+        Expect::NoStream
+    } else {
+        expect(c.detected, c.target)
+    };
+    let (output, method) = match (result, want) {
+        (Outcome::Done { output, method }, Expect::Ok | Expect::OkOrMissing) => (output, method),
+        (Outcome::Failed { code, .. }, Expect::Missing | Expect::OkOrMissing) if code == "engine_missing" => {
+            if tree(tmp.path()).len() != 1 {
+                return Err(format!("failed but left files: {:?}", tree(tmp.path())));
+            }
+            return Ok("engine_missing (expected)".into());
+        }
+        (Outcome::Failed { code, .. }, Expect::NoStream) if code == "no_stream" => {
+            if tree(tmp.path()).len() != 1 {
+                return Err(format!("failed but left files: {:?}", tree(tmp.path())));
+            }
+            return Ok("no_stream (expected)".into());
+        }
+        (Outcome::Done { method, .. }, Expect::Missing | Expect::NoStream) => {
+            return Err(format!("expected a refusal, got done ({method})"));
+        }
+        (Outcome::Failed { code, detail }, _) => return Err(format!("failed {code}: {detail}")),
+    };
+
+    // Output checks.
+    let out_bytes = fs::read(&output).map_err(|e| format!("output unreadable: {e}"))?;
+    let got = detect(&out_bytes, output.file_name()).map(|d| d.format);
+    if got != Some(c.target) {
+        return Err(format!("output detected as {got:?}"));
+    }
+    if fs::metadata(&output).unwrap().modified().unwrap() != mtime {
+        return Err("mtime not copied".into());
+    }
+    match c.target.category() {
+        Category::Image => {
+            let (Some(src_dims), Some(out_dims)) = (image_dims(&src), image_dims(&output)) else {
+                return Err("dims unreadable".into());
+            };
+            let ok = if c.target == Format::Ico {
+                out_dims.0.max(out_dims.1) <= 256
+                    && (out_dims.0 >= src_dims.0.min(256) || out_dims.1 >= src_dims.1.min(256))
+            } else {
+                out_dims == src_dims
+            };
+            if !ok {
+                return Err(format!("dims {src_dims:?} -> {out_dims:?}"));
+            }
+        }
+        Category::Audio | Category::Video => {
+            let (Some((sv, sa, sd)), Some((ov, oa, od))) = (probe_av(&src), probe_av(&output)) else {
+                return Err("probe failed".into());
+            };
+            if c.target.category() == Category::Video && (sv != ov || sa != oa) {
+                return Err(format!("streams video/audio {sv}/{sa} -> {ov}/{oa}"));
+            }
+            if c.target.category() == Category::Audio && !oa {
+                return Err("no audio in output".into());
+            }
+            if (sd - od).abs() > 0.1 {
+                return Err(format!("duration {sd:.2} -> {od:.2}"));
+            }
+        }
+        _ => {}
+    }
+    Ok(method)
+}
+
+#[test]
+fn every_matrix_pair() {
+    let cases = cases();
+    assert!(
+        cases.len() > 150,
+        "only {} pairs found: fixtures missing? run scripts/make-fixtures",
+        cases.len()
+    );
+    let results = Mutex::new(Vec::new());
+    let next = Mutex::new(0usize);
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let i = {
+                        let mut n = next.lock().unwrap();
+                        *n += 1;
+                        *n - 1
+                    };
+                    let Some(c) = cases.get(i) else { break };
+                    let r = check(c);
+                    results.lock().unwrap().push((i, r));
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|(i, _)| *i);
+    let mut failures = Vec::new();
+    let (mut ok, mut missing) = (0, 0);
+    for (i, r) in &results {
+        let c = &cases[*i];
+        let label = format!("{} -> {}", rel(&c.file), c.target.ext());
+        match r {
+            Ok(m) if m.ends_with("(expected)") => missing += 1,
+            Ok(_) => ok += 1,
+            Err(e) => failures.push(format!("{label}: {e}")),
+        }
+    }
+    println!(
+        "{} pairs: {ok} converted, {missing} refused as expected (phase 1 or no stream), {} failed",
+        cases.len(),
+        failures.len()
+    );
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+fn rel(p: &Path) -> String {
+    p.strip_prefix(fixtures()).unwrap_or(p).to_string_lossy().into_owned()
+}
+
+#[test]
+fn every_fixture_is_detected_correctly() {
+    // Name -> expected format, by content; guards the fixtures themselves.
+    for (file, want, animated) in [
+        ("images/rotated.jpg", Format::Jpeg, false),
+        ("images/animated.gif", Format::Gif, true),
+        ("images/animated.webp", Format::WebP, true),
+        ("images/still.gif", Format::Gif, false),
+        ("audio/tone.opus", Format::Opus, false),
+        ("audio/tone.ogg", Format::Ogg, false),
+        ("audio/tone.aac", Format::Aac, false),
+        ("audio/tone.wma", Format::Wma, false),
+        ("video/clip.m4v", Format::M4v, false),
+        ("video/clip.3gp", Format::ThreeGp, false),
+        ("video/clip.wmv", Format::Wmv, false),
+        ("archives/sample.iso", Format::Iso, false),
+        ("docs/data.csv", Format::Csv, false),
+    ] {
+        let p = fixtures().join(file);
+        let d = detect(&fs::read(&p).unwrap(), p.file_name()).unwrap();
+        assert_eq!((d.format, d.animated), (want, animated), "{file}");
+    }
+}
+
+#[test]
+fn every_archive_fixture_extracts() {
+    let mut files: Vec<_> =
+        fs::read_dir(fixtures().join("archives")).unwrap().map(|e| e.unwrap().path()).collect();
+    files.sort();
+    for file in files {
+        let tmp = tempfile::tempdir().unwrap();
+        let name = file.file_name().unwrap();
+        fs::copy(&file, tmp.path().join(name)).unwrap();
+        let out = khepri(tmp.path(), &[OsStr::new("extract"), name]);
+        let Outcome::Done { output, .. } = out else { panic!("{}: {out:?}", rel(&file)) };
+        let got = tree(&output);
+        let n = name.to_string_lossy();
+        if n == "notes.txt.gz" {
+            assert!(output.ends_with("notes.txt") && output.is_file(), "{output:?}");
+        } else if n == "loose-files.zip" {
+            assert!(output.ends_with("loose-files"), "several top items -> new folder: {output:?}");
+            assert!(got.contains(&"numbers.csv".to_owned()) && got.contains(&"docs/".to_owned()), "{got:?}");
+        } else {
+            assert!(output.ends_with("sample"), "{n}: single top folder kept: {output:?}");
+            for want in ["docs/readme.txt", "docs/हिंदी नोट 😀.txt", "numbers.csv", "photo.png"]
+            {
+                // ISO 9660 (Rock Ridge/Joliet) keeps names; compare case-insensitively for safety.
+                assert!(got.iter().any(|g| g.eq_ignore_ascii_case(want)), "{n}: missing {want} in {got:?}");
+            }
+        }
+        assert!(!tree(tmp.path()).iter().any(|p| p.contains(".part")), "{n}: staging left");
+    }
+}

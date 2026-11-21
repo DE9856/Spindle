@@ -8,7 +8,7 @@ Full design doc: https://claude.ai/artifact/EJcFQbDtzJU76ntWJKVeKC — this file
 - Never shell out to CLI tools (ffmpeg, 7z, unrar, soffice...). Engines are linked libraries. Only exception: MS Office COM / LibreOffice, used only if already installed.
 - No GPL/nonfree deps in the shipped binary: no x264, x265, fdk-aac, `--enable-gpl`, `--enable-nonfree`. LGPL libs ship as shared libs.
 - All parsing of user files happens in a sandboxed worker process (`khepri --worker`), never in helper/app/menu.
-- Never overwrite or delete the source. Write `<out>.part`, rename on success.
+- Never overwrite or delete the source. Write `<out>.part`, fsync, rename on success (no-replace), fsync the folder.
 - Keep every extracted file (no content filtering). Enforce archive safety rules below.
 - `core` crate has zero OS-specific code. OS code only in `platform/{windows,linux}.rs` behind one trait.
 

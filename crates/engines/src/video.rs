@@ -5,7 +5,7 @@
 //! and is reported as `engine_missing`. Subtitles, attachments and cover images are copied
 //! when the container takes them and dropped otherwise (reported in `method`).
 
-use crate::ff::{demuxer, err, init, input_io, open_output};
+use crate::ff::{demuxer, err, init, input_io, open_output, require_streams};
 use crate::{EngineError, Input, Options, Outcome, Output, Progress};
 use khepri_core::{Detected, ErrorCode, Format};
 use rsmpeg::avcodec::{AVBSFContext, AVBSFContextUninit, AVBitStreamFilter, AVPacket};
@@ -144,6 +144,7 @@ pub fn convert(
         .open()
         .map_err(err(ErrorCode::CorruptFile, "open"))?;
 
+    require_streams(&input)?;
     let (mut out, write_errors) = open_output(mux, output)?;
     let plan = plan(&input, out.oformat().as_ptr(), target == Format::Avi)?;
     let hevc_tag = matches!(target, Format::Mp4 | Format::Mov);
@@ -196,7 +197,12 @@ pub fn convert(
         let w = w.clone();
         move |e: RsmpegError| EngineError::new(w.code_or(ErrorCode::IoError), format!("{what}: {e}"))
     };
-    out.write_header(&mut None).map_err(write("write header", &write_errors))?;
+    // FFmpeg's query can say yes and the muxer still refuse at the header (e.g. Opus in MOV
+    // is "experimental"). Without a write error that means: needs re-encoding.
+    out.write_header(&mut None).map_err(|e| {
+        let code = write_errors.code_or(ErrorCode::EngineMissing);
+        EngineError::new(code, format!("container refused these streams (needs re-encoding, phase 3): {e}"))
+    })?;
 
     let in_tbs: Vec<ffi::AVRational> = input.streams().iter().map(|s| s.time_base).collect();
     let out_tbs: Vec<ffi::AVRational> = out.streams().iter().map(|s| s.time_base).collect();

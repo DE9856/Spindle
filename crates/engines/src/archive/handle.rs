@@ -402,6 +402,7 @@ impl Writer {
             match format {
                 "zip" => ffi::archive_write_set_format_zip(a),
                 "7zip" => ffi::archive_write_set_format_7zip(a),
+                "iso9660" => ffi::archive_write_set_format_iso9660(a),
                 _ => ffi::archive_write_set_format_pax_restricted(a),
             }
         };
@@ -413,6 +414,8 @@ impl Writer {
             let rc = unsafe {
                 match f {
                     "gzip" => ffi::archive_write_add_filter_gzip(a),
+                    "bzip2" => ffi::archive_write_add_filter_bzip2(a),
+                    "xz" => ffi::archive_write_add_filter_xz(a),
                     _ => ffi::archive_write_add_filter_zstd(a),
                 }
             };
