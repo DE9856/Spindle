@@ -10,6 +10,12 @@ authors = ["Deepesh"]
 publish = false
 
 [workspace.dependencies]
+khepri-core = { path = "crates/core" }
+khepri-engines = { path = "crates/engines" }
+khepri-platform = { path = "crates/platform" }
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

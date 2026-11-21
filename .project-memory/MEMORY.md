@@ -9,13 +9,13 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Current work
 - Goal: Phase 1: core + CLI (detection, images, audio, remux-only video, archives + safety).
-- Plan: `PLAN.md`, step 3 of 9.
-- Done: workspace + `crates/core` (protocol, detection, matrix, paths, safety; 35 tests, clippy clean) (2026-11-21).
-- In progress: nothing; workspace not yet committed.
+- Plan: `PLAN.md`, step 4 of 9.
+- Done: workspace + `crates/core` (36 tests); CLI skeleton `crates/khepri` (convert/extract/compress/targets/info, `.part` commit; 9 tests); engines are stubs (2026-11-21).
+- In progress: nothing; CLI skeleton not yet committed (user commits).
 - Next:
-  1. CLI skeleton in `crates/khepri` (clap): `convert/extract/compress/targets`, detection + `.part` rename.
-  2. Images engine (libvips) wired to `khepri convert`.
-  3. Archives engine (libarchive) using `paths::ExtractGuard` + `safety::Budget`.
+  1. Images engine in `crates/engines` (pick libvips binding crate: check licence + maintenance), implement `engines::convert` for images.
+  2. Archives engine (libarchive) using `paths::ExtractGuard` + `safety::Budget`.
+  3. Audio + remux-only video (FFmpeg libs).
 - Blockers / open questions: most-used conversions; repo name + domain (see `design.md`).
 - Updated: 2026-11-21 by Claude.
 
@@ -23,6 +23,7 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
 - Dev box: Fedora 44, Rust via rustup (`source ~/.cargo/env`). `cargo-deny`/`cargo-audit` not installed yet.
 - To read `docs/*.pdf` use `pdftotext -layout`.
+- User does all git commits/GitHub work; Claude drafts one-line commit messages only.
 - libimagequant is GPLv3: use an MIT quantizer for lossy PNG.
 - Public release, own code `MIT OR Apache-2.0`: set `license` in every crate, add LICENSE-MIT + LICENSE-APACHE.
 - GPUs: Win = Intel Arc iGPU (QSV), Fedora = RTX 3050 Laptop (NVENC, no AV1 encode). Office COM available on Windows.

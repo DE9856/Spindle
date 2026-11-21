@@ -24,8 +24,9 @@ pub enum Category {
 
 macro_rules! formats {
     ($($v:ident => $ext:literal, $cat:ident, [$($alias:literal),*], $mime:literal;)*) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
+        /// On the wire a format is its canonical extension (`"jpg"`, `"webp"`, `"7z"`);
+        /// aliases such as `"jpeg"` are accepted when reading.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub enum Format { $($v),* }
 
         impl Format {
@@ -107,6 +108,19 @@ formats! {
     Zstd => "zst",  Archive, ["tzst", "tar.zst"], "application/zstd";
     Iso  => "iso",  Archive, [], "application/x-iso9660-image";
     Cab  => "cab",  Archive, [], "application/vnd.ms-cab-compressed";
+}
+
+impl Serialize for Format {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.ext())
+    }
+}
+
+impl<'de> Deserialize<'de> for Format {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = <std::borrow::Cow<'de, str>>::deserialize(d)?;
+        Format::from_name(&s).ok_or_else(|| serde::de::Error::custom(format!("unknown format `{s}`")))
+    }
 }
 
 impl Format {
@@ -658,6 +672,20 @@ mod tests {
         assert_eq!(Format::from_mime("application/x-compressed-tar"), Some(Gzip));
         for f in Format::ALL {
             assert_eq!(Format::from_name(f.ext()), Some(*f), "{f:?}");
+        }
+    }
+
+    #[test]
+    fn serde_uses_extensions() {
+        assert_eq!(
+            serde_json::to_string(&[WebP, Jpeg, SevenZ, ThreeGp]).unwrap(),
+            r#"["webp","jpg","7z","3gp"]"#
+        );
+        assert_eq!(serde_json::from_str::<Format>(r#""jpeg""#).unwrap(), Jpeg);
+        assert!(serde_json::from_str::<Format>(r#""exe""#).is_err());
+        for f in Format::ALL {
+            let json = serde_json::to_string(f).unwrap();
+            assert_eq!(serde_json::from_str::<Format>(&json).unwrap(), *f);
         }
     }
 
