@@ -42,6 +42,12 @@ enum Cmd {
         /// Folder to extract into (default: next to the archive).
         #[arg(long = "to", value_name = "DIR")]
         to: Option<PathBuf>,
+        /// Always create a folder named after the archive (default: keep a single top folder).
+        #[arg(long)]
+        folder: bool,
+        /// Password for encrypted ZIPs (visible to other local users in the process list).
+        #[arg(long)]
+        password: Option<String>,
     },
     /// Pack files and folders into one archive.
     Compress {
@@ -178,8 +184,9 @@ fn main() -> ExitCode {
     let rep = Reporter { json: cli.json };
     let ok = match &cli.cmd {
         Cmd::Convert { to, files } => batch(rep, files, |p, prog| jobs::convert(p, *to, prog)),
-        Cmd::Extract { archives, to } => {
-            batch(rep, archives, |p, prog| jobs::extract(p, to.as_deref(), prog))
+        Cmd::Extract { archives, to, folder, password } => {
+            let mode = if *folder { jobs::ExtractMode::Folder } else { jobs::ExtractMode::Smart };
+            batch(rep, archives, |p, prog| jobs::extract(p, to.as_deref(), mode, password.as_deref(), prog))
         }
         Cmd::Compress { to, paths } => {
             let id = JobId::new();

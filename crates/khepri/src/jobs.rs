@@ -5,10 +5,10 @@
 use crate::output::{OutputError, PendingDir, PendingFile};
 use khepri_core::format::DETECT_HEAD_LEN;
 use khepri_core::matrix::{can_convert, can_extract};
-use khepri_core::paths::output_stem;
+use khepri_core::paths::{free_path, output_stem};
 use khepri_core::safety::Caps;
 use khepri_core::{ArchiveKind, Detected, ErrorCode, Format, detect};
-use khepri_engines::{self as engines, EngineError, Options, Progress};
+use khepri_engines::{self as engines, EngineError, ExtractOptions, Options, Progress};
 use khepri_platform::{PATH_RULES, capabilities};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
@@ -49,6 +49,12 @@ impl From<OutputError> for Failure {
             OutputError::Io(e) => e.into(),
             OutputError::Path(e) => Failure::new((&e).into(), e.to_string()),
         }
+    }
+}
+
+impl From<khepri_core::paths::PathError> for Failure {
+    fn from(e: khepri_core::paths::PathError) -> Self {
+        Failure::new((&e).into(), e.to_string())
     }
 }
 
@@ -122,18 +128,58 @@ pub fn convert(path: &Path, target: Format, progress: &mut dyn Progress) -> Resu
     })
 }
 
-/// Extract into a new folder named after the archive, inside `into` (default: next to it).
-/// Smart "extract here" (keep a single top folder) comes with the archive engine.
-pub fn extract(path: &Path, into: Option<&Path>, progress: &mut dyn Progress) -> Result<Done, Failure> {
+/// How to place extracted files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtractMode {
+    /// "Extract here": a single top-level folder (or a bare compressed file) is placed
+    /// directly; anything else goes into a new folder named after the archive.
+    Smart,
+    /// Always a new folder named after the archive.
+    Folder,
+}
+
+/// Move the only item in `staging` out to `dir`, under a free name. Returns its new path.
+fn hoist(staging: &Path, item: &Path, dir: &Path) -> Result<PathBuf, Failure> {
+    let name = item.file_name().ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
+    let (stem, ext) = if item.is_dir() {
+        (name.to_owned(), String::new())
+    } else {
+        let p = Path::new(name);
+        let ext = p.extension().and_then(OsStr::to_str).unwrap_or("").to_owned();
+        let stem = if ext.is_empty() { name.to_owned() } else { p.file_stem().unwrap_or(name).to_owned() };
+        (stem, ext)
+    };
+    let dest = free_path(dir, &stem, &ext, PATH_RULES, |p| std::fs::symlink_metadata(p).is_ok())?;
+    std::fs::rename(item, &dest)?;
+    debug_assert!(std::fs::read_dir(staging).map(|mut d| d.next().is_none()).unwrap_or(true));
+    Ok(dest)
+}
+
+/// Extract next to the archive (or into `into`).
+pub fn extract(
+    path: &Path,
+    into: Option<&Path>,
+    mode: ExtractMode,
+    password: Option<&str>,
+    progress: &mut dyn Progress,
+) -> Result<Done, Failure> {
     let start = Instant::now();
-    let mut input = open_input(path)?;
+    let input = open_input(path)?;
     if !can_extract(input.detected.format) {
         return Err(Failure::new(ErrorCode::UnsupportedFormat, "not an archive"));
     }
     let stem = output_stem(path).ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
-    let dir = PendingDir::create(into.unwrap_or(parent_dir(path)), stem, PATH_RULES)?;
-    let done = engines::extract(&mut input.file, input.detected, dir.path(), &Caps::default(), progress)?;
-    let output = dir.commit()?;
+    let dir = into.unwrap_or(parent_dir(path));
+    let staging = PendingDir::create(dir, stem, PATH_RULES)?;
+    let opts = ExtractOptions { caps: Caps::default(), rules: PATH_RULES, raw_name: stem, password };
+    let done = engines::extract(Box::new(input.file), input.detected, staging.path(), &opts, progress)?;
+
+    let top: Vec<PathBuf> =
+        std::fs::read_dir(staging.path())?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
+    let output = match (mode, top.as_slice()) {
+        (ExtractMode::Smart, [only]) if done.raw || only.is_dir() => hoist(staging.path(), only, dir)?,
+        _ => staging.commit()?,
+    };
     Ok(Done {
         output,
         method: done.method,
@@ -173,7 +219,8 @@ pub fn compress(paths: &[PathBuf], kind: ArchiveKind, progress: &mut dyn Progres
     }
     let first = paths.first().ok_or_else(|| Failure::new(ErrorCode::PathError, "nothing to compress"))?;
     let mut out = PendingFile::create(parent_dir(first), &archive_stem(paths), kind.ext(), PATH_RULES)?;
-    let outcome = engines::compress(paths, kind, out.file(), progress)?;
+    let writer = Box::new(out.file().try_clone()?);
+    let outcome = engines::compress(paths, kind, writer, progress)?;
     let out_bytes = out.file().metadata()?.len();
     let output = out.commit(None)?;
     Ok(Done { output, method: outcome.method, in_bytes, out_bytes, duration: start.elapsed() })
@@ -220,12 +267,94 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let zip = tmp.path().join("x.zip");
         fs::write(&zip, b"PK\x03\x04 rest").unwrap();
-        assert_eq!(extract(&zip, None, &mut noop()).unwrap_err().code, ErrorCode::EngineMissing);
-        assert_eq!(
-            compress(std::slice::from_ref(&zip), ArchiveKind::TarZst, &mut noop()).unwrap_err().code,
-            ErrorCode::EngineMissing
-        );
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        let e = extract(&zip, None, ExtractMode::Smart, None, &mut noop()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::CorruptFile);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1, "failed extraction leaves nothing");
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn smart_extract_places_output_like_a_file_manager() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("project/inner")).unwrap();
+        fs::write(src.join("project/inner/f.txt"), "x").unwrap();
+        fs::write(src.join("loose.txt"), "y").unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+
+        // One top folder -> kept as is.
+        let one = compress(&[src.join("project")], ArchiveKind::Zip, &mut noop()).unwrap().output;
+        let d = extract(&one, Some(&out), ExtractMode::Smart, None, &mut noop()).unwrap();
+        assert_eq!(d.output, out.join("project"));
+        assert!(out.join("project/inner/f.txt").is_file());
+        // Again: the name is taken, so "project (1)".
+        let d = extract(&one, Some(&out), ExtractMode::Smart, None, &mut noop()).unwrap();
+        assert_eq!(d.output, out.join("project (1)"));
+
+        // Several top items -> new folder named after the archive.
+        let many = compress(&[src.join("project"), src.join("loose.txt")], ArchiveKind::TarZst, &mut noop())
+            .unwrap()
+            .output;
+        let d = extract(&many, Some(&out), ExtractMode::Smart, None, &mut noop()).unwrap();
+        assert_eq!(d.output, out.join("src"));
+        assert_eq!(names(&d.output), ["loose.txt", "project"]);
+
+        // --folder: always a folder named after the archive.
+        let d = extract(&one, Some(&out), ExtractMode::Folder, None, &mut noop()).unwrap();
+        assert_eq!(d.output, out.join("project (2)"));
+        assert_eq!(names(&d.output), ["project"]);
+        assert!(!names(&out).iter().any(|n| n.ends_with(".part")), "no staging left: {:?}", names(&out));
+    }
+
+    #[test]
+    fn bare_gz_extracts_to_the_inner_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        // gzip, one stored block, of "hello"
+        let mut gz = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff, 1, 5, 0, 0xfa, 0xff];
+        gz.extend_from_slice(b"hello");
+        gz.extend_from_slice(&0x3610a686u32.to_le_bytes());
+        gz.extend_from_slice(&5u32.to_le_bytes());
+        let path = tmp.path().join("notes.txt.gz");
+        fs::write(&path, gz).unwrap();
+        let d = extract(&path, None, ExtractMode::Smart, None, &mut noop()).unwrap();
+        assert_eq!(d.output, tmp.path().join("notes.txt"));
+        assert_eq!(fs::read(&d.output).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn refused_extraction_leaves_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        // tar with "../evil.txt"
+        let mut h = [0u8; 512];
+        h[..11].copy_from_slice(b"../evil.txt");
+        h[100..107].copy_from_slice(b"0000644");
+        h[124..135].copy_from_slice(b"00000000001");
+        h[156] = b'0';
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|b| *b as u32).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        let mut t = h.to_vec();
+        t.extend_from_slice(b"x");
+        t.resize(512 * 4, 0);
+        let dir = tmp.path().join("in");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("bad.tar");
+        fs::write(&path, t).unwrap();
+        let e = extract(&path, None, ExtractMode::Smart, None, &mut noop()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::SafetyRefused, "{}", e.detail);
+        assert_eq!(names(&dir), ["bad.tar"]);
+        assert_eq!(names(tmp.path()), ["in"]);
     }
 
     #[test]

@@ -14,6 +14,9 @@ thiserror.workspace = true
 image.workspace = true
 rs-vips.workspace = true
 
+[build-dependencies]
+pkg-config.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

@@ -100,6 +100,23 @@ impl Budget {
         Ok(())
     }
 
+    /// Ratio rule while streaming: `consumed` = compressed bytes read so far. Lets formats
+    /// whose headers can't be pre-checked cheaply (tar.*, 7z, RAR) still enforce rule 1.
+    pub fn check_ratio(&self, consumed: u64) -> Result<(), SafetyError> {
+        if self.written > self.caps.ratio_floor_bytes {
+            let ratio = self.written as f64 / consumed.max(1) as f64;
+            if ratio > self.caps.max_ratio {
+                return Err(SafetyError::RatioTooHigh { ratio, cap: self.caps.max_ratio });
+            }
+        }
+        Ok(())
+    }
+
+    /// Bytes that may still be written.
+    pub fn remaining(&self) -> u64 {
+        self.caps.max_total_bytes - self.written
+    }
+
     pub fn written(&self) -> u64 {
         self.written
     }
@@ -143,6 +160,19 @@ mod tests {
         b.add_entry().unwrap();
         assert!(b.add_entry().is_err());
         assert!(b.add_bytes(u64::MAX).is_err());
+    }
+
+    #[test]
+    fn streaming_ratio() {
+        let caps = Caps { ratio_floor_bytes: 1000, max_ratio: 10.0, ..Caps::default() };
+        let mut b = Budget::new(caps);
+        b.add_bytes(900).unwrap();
+        assert_eq!(b.check_ratio(1), Ok(()), "under the floor");
+        b.add_bytes(1100).unwrap();
+        assert_eq!(b.check_ratio(200), Ok(()));
+        assert!(matches!(b.check_ratio(100), Err(SafetyError::RatioTooHigh { .. })));
+        assert!(b.check_ratio(0).is_err());
+        assert_eq!(b.remaining(), caps.max_total_bytes - 2000);
     }
 
     #[test]

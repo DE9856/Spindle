@@ -7,13 +7,16 @@
 //!
 //! This is also the worker's API: in phase 4 these run inside `khepri --worker`.
 
-use khepri_core::{ArchiveKind, Detected, ErrorCode, Format, safety::Caps};
+use khepri_core::{ArchiveKind, Detected, ErrorCode, Format};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
+pub mod archive;
 pub mod image;
+
+pub use archive::{ExtractOptions, Extracted};
 
 /// Readable, seekable input (an open file in practice). Owned and `Send` because C engines
 /// (libvips custom sources, FFmpeg AVIO) keep it for the length of the job.
@@ -158,34 +161,23 @@ pub fn convert(
     })
 }
 
-/// Result of an extraction.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Extracted {
-    pub method: String,
-    pub files: u64,
-    pub bytes: u64,
-}
-
-/// Extract an archive into `dest` (an empty folder the caller created).
-/// Must enforce `caps` with `khepri_core::safety` and `khepri_core::paths::ExtractGuard`.
+/// Extract an archive into `dest` (an empty folder the caller created and removes on failure).
 pub fn extract(
-    input: &mut dyn Input,
+    input: Box<dyn Input>,
     detected: Detected,
     dest: &Path,
-    caps: &Caps,
+    opts: &ExtractOptions,
     progress: &mut dyn Progress,
 ) -> Result<Extracted, EngineError> {
-    let _ = (input, detected, dest, caps, progress);
-    Err(EngineError::missing("archive (libarchive)"))
+    archive::extract(input, detected, dest, opts, progress)
 }
 
 /// Pack `inputs` (files and folders) into one archive written to `output`.
 pub fn compress(
     inputs: &[PathBuf],
     kind: ArchiveKind,
-    output: &mut dyn Output,
+    output: Box<dyn Output>,
     progress: &mut dyn Progress,
 ) -> Result<Outcome, EngineError> {
-    let _ = (inputs, kind, output, progress);
-    Err(EngineError::missing("archive (libarchive)"))
+    archive::compress(inputs, kind, output, progress)
 }
