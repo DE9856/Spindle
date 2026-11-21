@@ -10,7 +10,7 @@ Status: design only, no code yet. Git repo (local, private); `.project-memory/` 
 ## Current work
 - Goal: start Phase 1: core + CLI (detection, images, audio, remux-only video, archives + safety).
 - Plan: none yet (phases 1-11 listed in `CLAUDE.md`).
-- Done: design doc + `CLAUDE.md` written; project memory initialised from them (2026-11-21).
+- Done: design doc + `CLAUDE.md` written; memory initialised; open questions on GPU/Office/release/licence answered; git repo created, memory committed (73de839) (2026-11-21).
 - In progress: nothing.
 - Next:
   1. Create Cargo workspace with crates from `CLAUDE.md` Layout (`crates/core` first).

@@ -1,0 +1,143 @@
+# Khepri
+
+Local, self-contained file converter + archive tool. Rust. Targets Windows 11 + Fedora (GNOME).
+Frontends: right-click menu (Explorer, GNOME Files), Slint desktop app, CLI. Replaces web converters (CloudConvert).
+Full design doc: https://claude.ai/artifact/EJcFQbDtzJU76ntWJKVeKC — this file is the working summary.
+
+## Hard rules
+- Never shell out to CLI tools (ffmpeg, 7z, unrar, soffice...). Engines are linked libraries. Only exception: MS Office COM / LibreOffice, used only if already installed.
+- No GPL/nonfree deps in the shipped binary: no x264, x265, fdk-aac, `--enable-gpl`, `--enable-nonfree`. LGPL libs ship as shared libs.
+- All parsing of user files happens in a sandboxed worker process (`khepri --worker`), never in helper/app/menu.
+- Never overwrite or delete the source. Write `<out>.part`, rename on success.
+- Keep every extracted file (no content filtering). Enforce archive safety rules below.
+- `core` crate has zero OS-specific code. OS code only in `platform/{windows,linux}.rs` behind one trait.
+
+## Layout
+```
+crates/core      job model, magic-byte detection, target matrix, safety checks, reports
+crates/engines   adapters: FFmpeg libs, libvips, libarchive, PDFium, qpdf, image crate, oxipng, Typst, calamine/rust_xlsxwriter, pulldown-cmark, Office
+crates/helper    queue, per-category pools, GPU probe, worker supervision, IPC server
+crates/platform  trait: register_menu, ipc_listen, sandbox_worker, notify, detect_office
+crates/app       Slint UI
+crates/khepri    single binary: CLI | launcher | --helper | --worker
+integrations/nautilus/khepri_menu.py   GNOME Files ext (nautilus-python), no logic: calls `khepri enqueue`, `khepri targets --mime`
+packaging/{windows,fedora}             WiX MSI; RPM + AppImage
+```
+
+## Runtime model
+- Frontend -> helper over IPC (`interprocess`): Windows `\\.\pipe\khepri-<user>`, Linux `$XDG_RUNTIME_DIR/khepri.sock`. JSON (serde) messages.
+- Helper: one per session, started on demand by any frontend, exits after 5 min idle (configurable), stays alive while app open. Emits progress events.
+- Worker: one job per process. Crash = one failed job; helper retries once.
+- Pools: images/audio = 1 per core; video GPU = 2-3; video CPU = 1; remux = 2; archives = 2; docs = 1 per warm Office instance. FIFO; shortest video first when batched.
+
+## Protocol (types in `core`, serde)
+NDJSON over IPC; first msg `hello{proto:1, client:menu|app|cli}`.
+- In: `enqueue{jobs[{op:convert|extract|compress|tool, inputs[], target, options{}, tool?, params?}]}` · `cancel{job_id|all}` · `subscribe` · `targets{mime|path}` · `status`
+- Out: `accepted{job_ids[]}` · `progress{job_id,state,percent,speed,eta_s}` · `done{job_id,output,duration_ms,in_bytes,out_bytes,method}` · `failed{job_id,code,message,detail}` · `password_needed{job_id,input}`
+- States: queued > probing > running > finalizing > done|failed|cancelled. IDs: ULID. History: SQLite (`rusqlite` bundled).
+- Codes: unsupported_format no_stream engine_missing safety_refused password_required out_of_space timeout worker_crash cancelled io_error path_error (each -> one fixed user sentence).
+- Worker: job JSON on stdin, same progress/done/failed lines on stdout, exit 0 = ok. Other exit or 60 s silence = worker_crash.
+
+## Failure handling
+- Outcome is always full output or nothing. Cancel running job: stop, kill after 3 s, delete `.part` + scratch. Cancelled extraction keeps fully written files, deletes partial one, History says "N of M".
+- GPU encoder error -> retry once on CPU fallback, mark encoder unhealthy until next probe. Worker crash/hang -> retry once, then worker_crash.
+- Timeouts: video 10 min + 2 min/GB; others 2 min. Helper crash -> running jobs marked failed, no auto-retry.
+- Helper startup deletes leftover `.part`/scratch tracked in history DB. One failed file never stops a batch.
+
+## Paths + disk
+- Rust opens every file; engines use handles/IO callbacks (FFmpeg AVIOContext, libvips custom source/target, libarchive callbacks). Fixes long/Unicode paths and suits sandbox.
+- Paths stay `OsString` end to end, never lossy. Windows manifest `longPathAware`. Reserved names/trailing dot/space -> safe rename (`CON_.mp4`). Collision check case-insensitive on Windows.
+- Network paths OK: scratch local, output next to source, disk-limited pool. Hide GNOME menu for non-local URIs (MTP/sftp). OneDrive online-only: show "downloading".
+- Unwritable source folder -> output to `Downloads/Khepri/`, say so in notification.
+- Pre-flight free-space check (target + scratch) with estimate: archive = declared size; remux = input; encode = bitrate*duration+10%; GIF = w*h*frames*0.5; small files = 3x input; compress = sum of inputs. Keep 1 GB margin. Reserve per job in batches.
+
+## Folders
+Folder menu: Compress to (one archive) + Convert contents > All images/videos/audio to. Top level only unless recursive setting on. Output to sibling `Name (FMT)/` mirroring structure. Skip already-target, hidden, unsupported. >500 files -> open app to confirm. Helper only lists names to build menu. Windows: `HKCU\Software\Classes\Directory\shell\Khepri` (static, shows all three).
+
+## CLI (planned)
+`khepri convert <files> --to <fmt>` · `khepri extract <archive> [--to dir]` · `khepri compress <paths> --to zip|7z|tar.gz|tar.zst`
+`khepri enqueue --to <fmt> <paths>` (menus) · `khepri targets --mime <type>` · `khepri menu install|uninstall` · `--helper` · `--worker`
+
+## Conversion matrix
+- Images (libvips; ICO/BMP via `image`): in PNG JPG WebP BMP GIF TIFF ICO HEIC AVIF SVG -> out PNG JPG WebP AVIF TIFF GIF BMP ICO PDF. HEIC input-only. Apply EXIF orientation. Refuse >100 MP unless allowed.
+  Fast defaults: PNG compression 2, JPG q90, WebP q85 effort 3, AVIF effort 2-4.
+- Audio (FFmpeg libs): in MP3 WAV FLAC OGG M4A AAC OPUS WMA AIFF -> out MP3(LAME VBR q2) M4A(AAC 192k) OPUS(128k) OGG(vorbis q5) FLAC WAV. Copy metadata. Remux when codec already fits.
+- Video (FFmpeg libs): in MP4 MKV MOV AVI WebM WMV FLV M4V TS 3GP + animated GIF/WebP -> out MP4 MKV MOV WebM AVI GIF + audio formats.
+  ALWAYS probe first; remux (stream copy) if target container accepts codecs. Else encode H.264 on GPU, fallback OpenH264. WebM -> AV1 (GPU else SVT-AV1 preset 8). HEVC only if GPU encoder exists.
+  GIF: scale 480w, 12 fps, palettegen+paletteuse single pass; warn >30 s. GIF->MP4: H.264 yuv420p even dims.
+- Docs built-in: CSV->XLSX, XLSX/XLS/ODS->CSV (one per sheet), MD->HTML (pulldown-cmark), MD/TXT->PDF (Typst).
+  Office tier (only if detected): DOCX/ODT/RTF, XLSX/ODS, PPTX/ODP -> PDF + between formats. Windows: Office COM, else LibreOffice. Fedora: LibreOffice. Keep warm while helper alive. Macros off.
+- Archives (libarchive): extract ZIP(incl. AES) 7Z RAR4/5 TAR(.gz .bz2 .xz .zst) ISO CAB; create ZIP 7Z TAR.GZ TAR.ZST. No RAR create; no encrypted 7Z/RAR.
+  Menu: Extract here (smart: single top folder kept, else new folder) · Extract to "name/" · Compress to.
+  Defaults: deflate 5, LZMA2 3, zstd 3; store already-compressed files.
+
+## Tools (one-shot jobs, `op:"tool"`; CLI `khepri tool <name> <files> [--opt v]`)
+No presets/recipes, no multi-step chains, no editor. Each tool writes a new file; only batch rename touches originals (names only, undo log).
+Menu: `Convert to >` + `Khepri tools >` (filtered by type). Tools needing input open the app panel.
+- Media (FFmpeg): compress-to-size (10/25/50/100 MB/custom; vbitrate=(size*0.97-audio)/duration, audio 96-128k, downscale <1.5 Mbps->720p, <600k->480p; GPU capped; overshoot -> redo at -10%) · trim (fast=stream copy keyframe snap; precise=re-encode) · resize (2160..480p, no upscale) · rotate/flip (rotation flag if possible) · speed 0.25-4x (atempo keeps pitch) · remove audio (copy) · loudnorm 2-pass (-14 default/-16/-23 LUFS, video copied) · extract frames/contact sheet 4x4 (libvips) · extract text subs -> .srt · merge (concat copy if params match, else re-encode to first file).
+- Image (libvips): strip metadata (own code drops JPEG APP segments / PNG+WebP chunks, no re-encode; apply orientation first, keep ICC; option GPS-only) · resize (50/25%, long edge 3840/2048/1080, exact fit/crop, no upscale) · compress same format (JPEG q80 optimized+trellis; PNG oxipng lossless + optional MIT quantizer, NEVER libimagequant/GPL) · icon pack (favicon.ico 16/32/48, 180, 192, 512, ICO 256, site.webmanifest) · rotate/flip (lossless JPEG via libjpeg-turbo transform) · crop to 1:1/4:5/16:9/9:16 centred or smart · watermark text/image.
+- PDF (PDFium via `pdfium-render` + qpdf `libqpdf`): merge, split (each/ranges/every N), extract pages, rotate, reorder/delete (page grid), PDF->PNG/JPG 72/150/300 DPI, images->PDF (A4/Letter/native), compress light 150 DPI q80 / strong 100 DPI q65 (keep original if <5% saved), page numbers, add password AES-256, remove password only with correct password. Warn before modifying signed PDFs.
+- Archive (libarchive, same safety caps): test integrity (CRC) · peek tree + extract selected · repack streaming via scratch · split into .001/.002 parts + Join · AES-256 ZIP (warn names visible; no encrypted 7Z) · nested extract opt-in, depth 2, shared caps.
+- File: info (codecs/res/fps/bitrate/duration/tracks/EXIF + GPS warning/PDF/archive; `khepri info --json`) · checksums SHA-256/BLAKE3 (+MD5/SHA-1 labelled legacy), verify vs pasted/`.sha256`/clipboard · batch rename tokens `{name} {n:3} {date_taken:%Y-%m-%d} {width}x{height} {ext}`, preview, refuse collisions, undo.
+- Watch folders: folder -> ONE action (conversion or single tool) + options; output `Converted/`, optional move originals to `Done/`; ignore own outputs; pick up when size stable 2 s and unlocked; `notify` crate. Any enabled -> helper resident + autostart (HKCU Run / `~/.config/autostart`); none -> normal idle exit.
+- Clipboard (`arboard`): Ctrl+V image in app -> save as format; pasted files queued; Copy result button.
+
+## GPU encoders (probe once by test-encoding 1 frame, cache, re-probe on driver change)
+NVIDIA: NVENC (both OSes). Intel: QSV (Win), VAAPI/QSV (Linux). AMD: AMF (Win), VAAPI (Linux). Use hw decode when possible.
+
+## Archive safety (every extraction)
+1. Pre-check headers: refuse if declared total > 20 GB, entries > 100k, ratio > 200x (configurable).
+2. Streaming byte counter on every write; abort past cap (catches 7Z/RAR bombs + lying headers).
+3. Normalize paths; reject absolute, drive letters, `..` escapes, Windows reserved names. Re-check before each write.
+4. Skip links pointing outside target. 5. Propagate Mark of the Web on Windows. 6. Never execute anything.
+Stream entries to disk in chunks; never read a whole file into RAM.
+
+## Worker sandbox
+- Windows: Job Object (process memory limit, CPU time, active-process limit 1, kill-on-close). Access only input + scratch dir.
+- Linux: cgroup v2 memory via systemd user scope (not RLIMIT_AS: breaks GPU drivers), RLIMIT_CPU, Landlock (read input/app/libs/`/dev/dri`,`/dev/nvidia*`; write scratch), seccomp (no execve, no AF_INET/INET6 sockets), PR_SET_NO_NEW_PRIVS.
+- Helper enforces wall-clock timeout per job.
+
+## Output + files
+- Output next to source, same stem, new ext; collision -> `name (1).ext`. Copy source mtime. Detect format by magic bytes, not extension.
+- Notifications: one per batch on success; per-file on failure with 1-line reason.
+- Settings: `%APPDATA%\Khepri\settings.json` | `~/.config/khepri/settings.json`. Logs/history: `%LOCALAPPDATA%\Khepri\` | `~/.local/state/khepri/` (rotate 1 MB).
+
+## Menus
+- Windows: HKCU registry, `SystemFileAssociations\.<ext>\shell\Khepri`, `SubCommands=""`, `MultiSelectModel=Player`, numbered subkeys for order, command `khepri.exe enqueue --to <fmt> "%1"`. Appears under "Show more options". No admin.
+- GNOME: `~/.local/share/nautilus-python/extensions/khepri_menu.py`, `Nautilus.MenuProvider.get_file_items(files)`, submenu by MIME, whole selection in one call, non-blocking. Needs `nautilus-python`; restart with `nautilus -q`.
+
+## Desktop app (Slint)
+Screens: Convert (drop zone, per-file target dropdown), Queue (progress/cancel/retry/show in folder), History, Tools (panels: trim timeline, PDF page grid, archive peek, rename preview, file info), Settings (+ watch folders) (quality preset Fast/Balanced/Smallest, output rule, idle timeout, caps, menu toggle), About (engines, GPU encoders, Office engine, Slint attribution - required by licence). Follows system theme. Single instance. Closing app never cancels jobs.
+
+## Dev
+- Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python` + `ffmpeg-devel` from RPM Fusion.
+- CI (GitHub Actions): `windows-latest` + Fedora container; `cargo test`, `cargo clippy -D warnings`, `cargo audit`. No cross-compiling.
+- Release: MSI + portable zip (Windows); RPM + AppImage (build AppImage on older glibc base).
+
+## Phases (update `Current` as work progresses)
+1. Core + CLI: detection, images, audio, remux-only video, archives + safety. <- Current
+2. Helper + IPC + GNOME menu, then Windows menu + CI Windows build.
+3. GPU probe/encoders, OpenH264/SVT-AV1 fallback, pools, GIF both ways.
+4. Sandboxed workers (Job Objects; Landlock/seccomp/cgroups), timeouts, crash recovery.
+5. Slint app. 6. Docs (built-in tier, then Office detection). 7. Packaging + releases.
+8. Media + image tools (Tools tab, tools menu). 9. PDF tools (PDFium + qpdf). 10. Archive tools + file utilities. 11. Watch folders + clipboard.
+Deferred (not now): local AI (whisper subtitles, bg removal, upscale, OCR), AppContainer, Win11 top-level menu.
+
+## Updates
+Opt-in daily check of GitHub Releases from the app only (sole network request; no telemetry). Windows: MSI in-place upgrade (winget later). Fedora: COPR + `dnf upgrade`; AppImage replace. Releases ship SHA-256 + minisign sig; verify before running a downloaded update. Semver; `proto` versioned separately.
+
+## Performance targets (initial; re-baseline on real laptops after phase 1)
+Menu <100 ms · queued <50 ms warm / <300 ms cold helper · first progress <1 s · 2 GB remux <=1.2x file copy · 1080p H.264 >=4x realtime GPU, >=1x CPU · 12 MP JPEG->WebP <1 s · 100 photos <20 s on 8 cores · 1 GB ZIP extract <=1.5x 7-Zip · DOCX->PDF <1.5 s warm / <6 s cold · idle helper <30 MB.
+Bench: `bench/` corpus + script via CLI (reference tools timed only as yardstick); `criterion` for hot paths; CI fails if a CPU case regresses >20% vs last release; GPU cases manual.
+
+## Testing
+- Layers: unit (`core`: matrix, naming, path normalization, estimates, serde round-trip) · conversions (`tests/conversions/`, every matrix pair via CLI) · safety (`tests/safety/`) · integration (multi-client helper, cancel, idle exit, startup cleanup, worker panic via env var) · sandbox (worker denied socket/outside write/exec, per OS) · fuzz (`fuzz/`: detection, path normalizer, protocol; nightly).
+- Fixtures `tests/fixtures/<category>/` (<1 MB each, generated by `scripts/make-fixtures`), incl. rotated JPEG, 0 s video, no-audio video, untagged audio, multi-sheet XLSX, Hindi/emoji/space names.
+- Malicious `tests/fixtures/malicious/`: `../`/absolute/`C:\`/`CON` entries, TAR symlink escape + write-through, high-ratio + overlapping ZIP bombs, understated 7Z/RAR, 200k entries, 100k x 100k PNG, truncated/corrupt of every type. Must refuse with right code, nothing outside target, memory under cap, helper survives.
+- Verify outputs by re-probe (format, codec, dims, duration +-0.1 s, audio presence, sheet/page count), never byte equality. Lossless images: pixel-exact. Lossy: SSIM > 0.95.
+- CI gates: fmt --check, clippy -D warnings, tests, `cargo audit`, `cargo deny` (licence allowlist blocks GPL), CPU bench regression.
+- Manual per release: both menus, GPU encoders on both laptops, app light/dark, install/upgrade/uninstall clean.
+
+## Conventions
+- Errors: `thiserror` in libs, `anyhow` only in the binary. Every user-facing failure maps to an error code + 1-line sentence.
+- Don't add a dependency without checking its licence against Hard rules (`cargo deny` enforces).
