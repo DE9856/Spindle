@@ -49,7 +49,9 @@ pub fn run() -> ExitCode {
         }
     };
     let result = rt.block_on(async {
-        let helper = Helper::new(Config::new(exe));
+        let mut cfg = Config::new(exe);
+        cfg.history = khepri_platform::state_dir().map(|d| d.join("history.db"));
+        let helper = Helper::new(cfg);
         serve(helper, ServerConfig { endpoint: endpoint.clone(), idle: idle() }).await
     });
     match result {

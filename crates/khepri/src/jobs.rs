@@ -207,11 +207,29 @@ fn hoist(staging: &Path, item: &Path, dir: &Path) -> Result<PathBuf, Failure> {
 }
 
 /// Extract next to the archive (or into `into`).
+/// Files (not folders) under `dir`.
+fn count_files(dir: &Path) -> u64 {
+    match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(Result::ok)
+            .map(|e| match e.file_type() {
+                Ok(t) if t.is_dir() => count_files(&e.path()),
+                Ok(_) => 1,
+                Err(_) => 0,
+            })
+            .sum(),
+        Err(_) => 0,
+    }
+}
+
+/// Extract next to the archive (or into `into`). With `cancel` set mid-way, the files already
+/// written are kept (placed like a finished extraction) and the job fails with `cancelled`.
 pub fn extract(
     path: &Path,
     into: Option<&Path>,
     mode: ExtractMode,
     password: Option<&str>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
     progress: &mut dyn Progress,
 ) -> Result<Done, Failure> {
     let start = Instant::now();
@@ -225,22 +243,42 @@ pub fn extract(
     let (disk_limit, _reserved) =
         preflight(dir, space::Job::Extract { in_bytes: input.meta.len(), declared: None })?;
     let staging = PendingDir::create(dir, stem, PATH_RULES)?;
-    let opts =
-        ExtractOptions { caps: Caps::default(), rules: PATH_RULES, raw_name: stem, password, disk_limit };
-    let done = engines::extract(Box::new(input.file), input.detected, staging.path(), &opts, progress)?;
+    let opts = ExtractOptions {
+        caps: Caps::default(),
+        rules: PATH_RULES,
+        raw_name: stem,
+        password,
+        disk_limit,
+        cancel,
+    };
+    let result = engines::extract(Box::new(input.file), input.detected, staging.path(), &opts, progress);
+    let (raw, method, bytes) = match result {
+        Ok(done) => (done.raw, done.method, done.bytes),
+        Err(e) if e.code == ErrorCode::Cancelled => {
+            let kept = count_files(staging.path());
+            if kept == 0 {
+                return Err(Failure::new(ErrorCode::Cancelled, "cancelled before any file was finished"));
+            }
+            let out = place(staging, mode, false, dir)?;
+            return Err(Failure::new(
+                ErrorCode::Cancelled,
+                format!("kept {kept} finished files in {}", out.display()),
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let output = place(staging, mode, raw, dir)?;
+    Ok(Done { output, method, in_bytes: input.meta.len(), out_bytes: bytes, duration: start.elapsed() })
+}
 
+/// Move extracted files into place: a single top folder (or a bare compressed file) directly
+/// in smart mode, else the archive-named folder.
+fn place(staging: PendingDir, mode: ExtractMode, raw: bool, dir: &Path) -> Result<PathBuf, Failure> {
     let top: Vec<PathBuf> =
         std::fs::read_dir(staging.path())?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
-    let output = match (mode, top.as_slice()) {
-        (ExtractMode::Smart, [only]) if done.raw || only.is_dir() => hoist(staging.path(), only, dir)?,
+    Ok(match (mode, top.as_slice()) {
+        (ExtractMode::Smart, [only]) if raw || only.is_dir() => hoist(staging.path(), only, dir)?,
         _ => staging.commit()?,
-    };
-    Ok(Done {
-        output,
-        method: done.method,
-        in_bytes: input.meta.len(),
-        out_bytes: done.bytes,
-        duration: start.elapsed(),
     })
 }
 
@@ -322,7 +360,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let zip = tmp.path().join("x.zip");
         fs::write(&zip, b"PK\x03\x04 rest").unwrap();
-        let e = extract(&zip, None, ExtractMode::Smart, None, &mut noop()).unwrap_err();
+        let e = extract(&zip, None, ExtractMode::Smart, None, None, &mut noop()).unwrap_err();
         assert_eq!(e.code, ErrorCode::CorruptFile);
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1, "failed extraction leaves nothing");
     }
@@ -348,23 +386,23 @@ mod tests {
 
         // One top folder -> kept as is.
         let one = compress(&[src.join("project")], ArchiveKind::Zip, &mut noop()).unwrap().output;
-        let d = extract(&one, Some(&out), ExtractMode::Smart, None, &mut noop()).unwrap();
+        let d = extract(&one, Some(&out), ExtractMode::Smart, None, None, &mut noop()).unwrap();
         assert_eq!(d.output, out.join("project"));
         assert!(out.join("project/inner/f.txt").is_file());
         // Again: the name is taken, so "project (1)".
-        let d = extract(&one, Some(&out), ExtractMode::Smart, None, &mut noop()).unwrap();
+        let d = extract(&one, Some(&out), ExtractMode::Smart, None, None, &mut noop()).unwrap();
         assert_eq!(d.output, out.join("project (1)"));
 
         // Several top items -> new folder named after the archive.
         let many = compress(&[src.join("project"), src.join("loose.txt")], ArchiveKind::TarZst, &mut noop())
             .unwrap()
             .output;
-        let d = extract(&many, Some(&out), ExtractMode::Smart, None, &mut noop()).unwrap();
+        let d = extract(&many, Some(&out), ExtractMode::Smart, None, None, &mut noop()).unwrap();
         assert_eq!(d.output, out.join("src"));
         assert_eq!(names(&d.output), ["loose.txt", "project"]);
 
         // --folder: always a folder named after the archive.
-        let d = extract(&one, Some(&out), ExtractMode::Folder, None, &mut noop()).unwrap();
+        let d = extract(&one, Some(&out), ExtractMode::Folder, None, None, &mut noop()).unwrap();
         assert_eq!(d.output, out.join("project (2)"));
         assert_eq!(names(&d.output), ["project"]);
         assert!(!names(&out).iter().any(|n| n.ends_with(".part")), "no staging left: {:?}", names(&out));
@@ -380,7 +418,7 @@ mod tests {
         gz.extend_from_slice(&5u32.to_le_bytes());
         let path = tmp.path().join("notes.txt.gz");
         fs::write(&path, gz).unwrap();
-        let d = extract(&path, None, ExtractMode::Smart, None, &mut noop()).unwrap();
+        let d = extract(&path, None, ExtractMode::Smart, None, None, &mut noop()).unwrap();
         assert_eq!(d.output, tmp.path().join("notes.txt"));
         assert_eq!(fs::read(&d.output).unwrap(), b"hello");
     }
@@ -406,7 +444,7 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let path = dir.join("bad.tar");
         fs::write(&path, t).unwrap();
-        let e = extract(&path, None, ExtractMode::Smart, None, &mut noop()).unwrap_err();
+        let e = extract(&path, None, ExtractMode::Smart, None, None, &mut noop()).unwrap_err();
         assert_eq!(e.code, ErrorCode::SafetyRefused, "{}", e.detail);
         assert_eq!(names(&dir), ["bad.tar"]);
         assert_eq!(names(tmp.path()), ["in"]);

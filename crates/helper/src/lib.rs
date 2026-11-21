@@ -9,6 +9,7 @@
 //! staging folders it announced (`partial` events).
 
 pub mod client;
+pub mod history;
 pub mod server;
 mod shared;
 
@@ -64,6 +65,8 @@ pub struct Config {
     pub archive_per_gb: Duration,
     /// Tests: pretend this much space is free everywhere.
     pub fake_free_space: Option<u64>,
+    /// History database (`<state dir>/history.db`); `None` keeps no history.
+    pub history: Option<PathBuf>,
 }
 
 /// Memory to plan per parallel job (same rule as the CLI; see `.project-memory/perf.md`).
@@ -93,6 +96,7 @@ impl Config {
             video_per_gb: Duration::from_secs(120),
             archive_per_gb: Duration::from_secs(60),
             fake_free_space: None,
+            history: None,
         }
     }
 }
@@ -195,6 +199,7 @@ struct Inner {
     queues: BTreeMap<Pool, mpsc::UnboundedSender<Queued>>,
     /// Receivers until the dispatchers start (first `enqueue`, inside the runtime).
     pending: Mutex<Option<Vec<PoolQueue>>>,
+    history: Option<history::History>,
 }
 
 /// The helper core. Cheap to clone; all clones share state.
@@ -227,6 +232,18 @@ impl Helper {
             queues.insert(*pool, tx);
             pending.push((*pool, rx));
         }
+        let history = cfg.history.as_deref().and_then(|p| match history::History::open(p) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                eprintln!("khepri helper: history disabled ({}): {e}", p.display());
+                None
+            }
+        });
+        if let Some(h) = &history {
+            // A previous helper crashed mid-job: its jobs are failed now, their leftovers go.
+            remove_paths(&h.recover());
+            h.prune(history::KEEP);
+        }
         Helper {
             inner: Arc::new(Inner {
                 cfg,
@@ -237,6 +254,7 @@ impl Helper {
                 ledger: Mutex::new(Reservations::new()),
                 queues,
                 pending: Mutex::new(Some(pending)),
+                history,
             }),
         }
     }
@@ -308,6 +326,11 @@ impl Helper {
             _ => 0,
         });
         let ids: Vec<JobId> = batch.iter().map(|(id, ..)| *id).collect();
+        if let Some(h) = &self.inner.history {
+            for (id, spec, ..) in &batch {
+                h.queued(*id, spec);
+            }
+        }
         {
             let mut jobs = lock(&self.inner.jobs);
             for (id, spec, ..) in &batch {
@@ -386,6 +409,9 @@ impl Helper {
         };
         // Exactly one final event per job, whoever gets here first.
         if lock(&self.inner.jobs).remove(&id).is_some() {
+            if let Some(h) = &self.inner.history {
+                h.finished(&msg);
+            }
             self.emit(msg);
         }
     }
@@ -422,6 +448,9 @@ impl Helper {
         let deadline = Instant::now() + self.timeout_for(pool, bytes);
         let wj = WorkerJob { job_id: id, job: spec };
         let mut last_crash = String::new();
+        if let Some(h) = &self.inner.history {
+            h.running(id);
+        }
         for attempt in 1..=2 {
             self.set_state(id, JobState::Running, Some(0.0));
             self.emit(HelperMsg::Progress {
@@ -490,7 +519,12 @@ impl Helper {
                 r = tokio::time::timeout(cfg.silence, lines.next_line()) => match r {
                     Err(_) => break Some(Attempt::Crashed(format!("no output for {} s", cfg.silence.as_secs()))),
                     Ok(Ok(Some(line))) => match from_line::<HelperMsg>(&line) {
-                        Ok(HelperMsg::Partial { path, .. }) => partials.push(path.0),
+                        Ok(HelperMsg::Partial { path, .. }) => {
+                            if let Some(h) = &self.inner.history {
+                                h.partial(id, &path.0);
+                            }
+                            partials.push(path.0);
+                        }
                         Ok(HelperMsg::Progress { percent, speed, eta_s, .. }) => {
                             self.set_state(id, JobState::Running, percent);
                             self.emit(HelperMsg::Progress { job_id: id, state: JobState::Running, percent, speed, eta_s });
@@ -505,8 +539,20 @@ impl Helper {
         };
         if let Some(a) = ended {
             self.stop(&mut child).await;
+            // A worker that stops cleanly on cancel (extraction keeps finished files) says so
+            // in a last `failed{cancelled}` with what it kept: prefer that over our own.
+            let mut graceful = None;
+            if matches!(a, Attempt::Cancelled) {
+                while let Ok(Ok(Some(line))) =
+                    tokio::time::timeout(Duration::from_millis(500), lines.next_line()).await
+                {
+                    if let Ok(m @ HelperMsg::Failed { .. }) = from_line::<HelperMsg>(&line) {
+                        graceful = Some(m);
+                    }
+                }
+            }
             cleanup(&partials).await;
-            return a;
+            return graceful.map(Attempt::Finished).unwrap_or(a);
         }
         let status = match tokio::time::timeout(cfg.silence, child.wait()).await {
             Ok(Ok(s)) => s,
@@ -551,23 +597,24 @@ impl Drop for Release {
     }
 }
 
+fn remove_paths(paths: &[PathBuf]) {
+    for p in paths {
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if m.is_dir() => {
+                let _ = std::fs::remove_dir_all(p);
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_file(p);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
 /// Delete `.part` files and staging folders a stopped worker left behind.
 async fn cleanup(paths: &[PathBuf]) {
     let paths = paths.to_vec();
-    let _ = tokio::task::spawn_blocking(move || {
-        for p in paths {
-            match std::fs::symlink_metadata(&p) {
-                Ok(m) if m.is_dir() => {
-                    let _ = std::fs::remove_dir_all(&p);
-                }
-                Ok(_) => {
-                    let _ = std::fs::remove_file(&p);
-                }
-                Err(_) => {}
-            }
-        }
-    })
-    .await;
+    let _ = tokio::task::spawn_blocking(move || remove_paths(&paths)).await;
 }
 
 #[cfg(test)]

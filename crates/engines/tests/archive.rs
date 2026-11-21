@@ -145,8 +145,14 @@ fn run_caps(bytes: Vec<u8>, name: &str, caps: Caps) -> Run {
     let dest = tmp.path().join("out");
     fs::create_dir(&dest).unwrap();
     let detected = detect(&bytes, Some(OsStr::new(name))).expect("detected");
-    let opts =
-        ExtractOptions { caps, rules: RULES, raw_name: OsStr::new("data"), password: None, disk_limit: None };
+    let opts = ExtractOptions {
+        caps,
+        rules: RULES,
+        raw_name: OsStr::new("data"),
+        password: None,
+        disk_limit: None,
+        cancel: None,
+    };
     let result = extract(Box::new(Cursor::new(bytes)), detected, &dest, &opts, &mut |_| {});
     Run { tmp, result }
 }
@@ -419,9 +425,48 @@ fn disk_limit_gives_out_of_space() {
             raw_name: OsStr::new("data"),
             password: None,
             disk_limit: Some(100_000),
+            cancel: None,
         };
         let e = extract(Box::new(Cursor::new(bytes)), detected, tmp.path(), &opts, &mut |_| {}).unwrap_err();
         assert_eq!(e.code, ErrorCode::OutOfSpace, "{kind:?}: {e}");
+    }
+}
+
+#[test]
+fn cancel_keeps_finished_entries_and_drops_the_partial_one() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let entries: Vec<(String, Vec<u8>)> =
+        (0..5).map(|i| (format!("f{i}.bin"), vec![i as u8; 600_000])).collect();
+    let refs: Vec<(&str, u8, &str, &[u8])> =
+        entries.iter().map(|(n, d)| (n.as_str(), b'0', "", d.as_slice())).collect();
+    let t = tar(&refs);
+    let tmp = tempfile::tempdir().unwrap();
+    let flag = AtomicBool::new(false);
+    /// Cancels once half the archive has been read.
+    struct CancelAfter<'a>(&'a AtomicBool);
+    impl khepri_engines::Progress for CancelAfter<'_> {
+        fn percent(&mut self, p: f32) {
+            if p >= 50.0 {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    let opts = ExtractOptions {
+        caps: Caps::default(),
+        rules: RULES,
+        raw_name: OsStr::new("data"),
+        password: None,
+        disk_limit: None,
+        cancel: Some(&flag),
+    };
+    let detected = detect(&t, None).unwrap();
+    let e =
+        extract(Box::new(Cursor::new(t)), detected, tmp.path(), &opts, &mut CancelAfter(&flag)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Cancelled);
+    let kept = list(tmp.path());
+    assert!(!kept.is_empty() && kept.len() < 5, "{kept:?}");
+    for f in &kept {
+        assert_eq!(fs::metadata(tmp.path().join(f)).unwrap().len(), 600_000, "{f}: only complete files kept");
     }
 }
 

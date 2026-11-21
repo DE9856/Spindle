@@ -25,9 +25,16 @@ impl Drop for HelperProc {
     }
 }
 
+/// Helpers in tests never touch the user's real history: state goes next to the socket
+/// (callers may override `KHEPRI_STATE_DIR`).
 fn start_helper(sock: &Path, env: &[(&str, &str)]) -> HelperProc {
-    let child =
-        Command::new(BIN).args(["--helper", "--socket"]).arg(sock).envs(env.iter().copied()).spawn().unwrap();
+    let child = Command::new(BIN)
+        .args(["--helper", "--socket"])
+        .arg(sock)
+        .env("KHEPRI_STATE_DIR", sock.with_extension("state"))
+        .envs(env.iter().copied())
+        .spawn()
+        .unwrap();
     HelperProc { child }
 }
 
@@ -84,7 +91,7 @@ async fn started_on_demand_and_exits_when_idle() {
     let sock = tmp.path().join("khepri.sock");
     let start = Instant::now();
     let mut c = Client::connect_or_start_with(&sock, Path::new(BIN), ClientKind::Menu, |cmd| {
-        cmd.env("KHEPRI_IDLE_MS", "400");
+        cmd.env("KHEPRI_IDLE_MS", "400").env("KHEPRI_STATE_DIR", sock.with_extension("state"));
     })
     .await
     .unwrap();
@@ -113,7 +120,12 @@ async fn one_helper_per_socket_and_stale_sockets_are_reclaimed() {
     let sock = tmp.path().join("k.sock");
     let mut a = start_helper(&sock, &[]);
     let _ = connect(&sock).await;
-    let b = Command::new(BIN).args(["--helper", "--socket"]).arg(&sock).status().unwrap();
+    let b = Command::new(BIN)
+        .args(["--helper", "--socket"])
+        .arg(&sock)
+        .env("KHEPRI_STATE_DIR", tmp.path().join("state-b"))
+        .status()
+        .unwrap();
     assert!(b.success(), "second helper exits cleanly");
     assert!(a.child.try_wait().unwrap().is_none(), "first keeps running");
     // Crash the first: its socket file stays behind.
@@ -192,4 +204,51 @@ async fn targets_and_bad_input() {
     old.send_raw(r#"{"type":"hello","proto":99,"client":"cli"}"#).await.unwrap();
     let HelperMsg::Error { message } = recv(&mut old).await else { panic!() };
     assert!(message.contains("99"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_command_shows_helper_jobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("k.sock");
+    let state = tmp.path().join("state");
+    let state_s = state.to_str().unwrap().to_owned();
+    let _h = start_helper(&sock, &[("KHEPRI_STATE_DIR", &state_s)]);
+    let mut c = connect(&sock).await;
+    c.send(&ClientMsg::Subscribe).await.unwrap();
+    let png = png_in(tmp.path());
+    c.send(&ClientMsg::Enqueue { jobs: vec![convert(&png, "webp"), convert(&png, "mp3")] }).await.unwrap();
+    let ids = loop {
+        if let HelperMsg::Accepted { job_ids } = recv(&mut c).await {
+            break job_ids;
+        }
+    };
+    // Jobs finish in any order: collect both.
+    let mut left: Vec<JobId> = ids.clone();
+    while !left.is_empty() {
+        if let HelperMsg::Done { job_id, .. } | HelperMsg::Failed { job_id, .. } = recv(&mut c).await {
+            left.retain(|i| *i != job_id);
+        }
+    }
+    let run = |json: bool| {
+        let mut cmd = Command::new(BIN);
+        cmd.env("KHEPRI_STATE_DIR", &state_s);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.arg("history").output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = run(false);
+    assert!(text.contains("done") && text.contains("photo.webp"), "{text}");
+    assert!(text.contains("This file type can't be converted to that format."), "{text}");
+    let rows: Vec<serde_json::Value> = run(true).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().any(|r| r["state"] == "done" && r["output"].as_str().unwrap().ends_with("photo.webp"))
+    );
+
+    let empty = tmp.path().join("nothing");
+    let out = Command::new(BIN).env("KHEPRI_STATE_DIR", &empty).arg("history").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "No history yet.");
 }

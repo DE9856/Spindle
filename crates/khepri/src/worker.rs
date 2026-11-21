@@ -82,7 +82,17 @@ fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result
                 ExtractMode::Smart
             };
             let into = option_str(job, "into").map(PathBuf::from);
-            jobs::extract(&single_input(job)?, into.as_deref(), mode, option_str(job, "password"), progress)
+            // SIGTERM (helper cancel) stops between entries and keeps finished files.
+            khepri_platform::catch_terminate();
+            let cancel = Some(&khepri_platform::TERMINATE);
+            jobs::extract(
+                &single_input(job)?,
+                into.as_deref(),
+                mode,
+                option_str(job, "password"),
+                cancel,
+                progress,
+            )
         }
         Op::Compress => {
             let kind = ArchiveKind::from_name(target).ok_or_else(|| {

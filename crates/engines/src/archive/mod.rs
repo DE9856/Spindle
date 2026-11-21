@@ -38,6 +38,9 @@ pub struct ExtractOptions<'a> {
     /// Bytes that may be written before the disk drops below the free-space margin
     /// (`khepri_core::space::write_limit`); `None` = unknown.
     pub disk_limit: Option<u64>,
+    /// Set when the job is cancelled: stop between entries/chunks, delete only the file being
+    /// written, and fail with `cancelled` (finished files stay in `dest`).
+    pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 /// Result of an extraction.
@@ -53,6 +56,14 @@ pub struct Extracted {
 }
 
 /// `safety_refused`, or `out_of_space` when the disk limit was hit.
+fn cancelled(opts: &ExtractOptions) -> bool {
+    opts.cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn cancel_error() -> EngineError {
+    EngineError::new(ErrorCode::Cancelled, "cancelled during extraction")
+}
+
 fn safety(e: SafetyError) -> EngineError {
     EngineError::new(e.code(), e.to_string())
 }
@@ -174,6 +185,11 @@ impl Extraction<'_> {
         // create_new: never follows or replaces whatever might be there.
         let mut f = OpenOptions::new().write(true).create_new(true).open(at).map_err(io_err(at))?;
         loop {
+            if cancelled(self.opts) {
+                drop(f);
+                let _ = fs::remove_file(at); // the one partial file; finished ones stay
+                return Err(cancel_error());
+            }
             let n = self.r.read_data(&mut self.buf)?;
             if n == 0 {
                 break;
@@ -296,6 +312,9 @@ pub fn extract(
         last_percent: 0.0,
     };
     while let Some(e) = x.r.next_entry()? {
+        if cancelled(opts) {
+            return Err(cancel_error());
+        }
         if e.encrypted {
             if format != Format::Zip {
                 return Err(EngineError::new(

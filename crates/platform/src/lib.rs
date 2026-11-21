@@ -66,6 +66,26 @@ pub fn available_memory() -> Option<u64> {
     None
 }
 
+/// Per-user state folder for history and logs (`CLAUDE.md`): `KHEPRI_STATE_DIR` if set,
+/// else `$XDG_STATE_HOME/khepri` or `~/.local/state/khepri` (Windows: `%LOCALAPPDATA%\\Khepri`).
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(p) = std::env::var_os("KHEPRI_STATE_DIR") {
+        return Some(PathBuf::from(p));
+    }
+    #[cfg(windows)]
+    {
+        return std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Khepri"));
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(d) = std::env::var_os("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
+            return Some(PathBuf::from(d).join("khepri"));
+        }
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/khepri"))
+    }
+}
+
 /// Where the helper listens. `KHEPRI_SOCKET` overrides (tests, several sessions).
 /// Linux: `$XDG_RUNTIME_DIR/khepri.sock` (a per-user 0700 folder), else a 0700 `khepri-<uid>`
 /// folder in the temp dir. Never an abstract socket: those have no permissions, so any local
@@ -86,6 +106,25 @@ pub fn detach(cmd: &mut std::process::Command) {
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+    }
+}
+
+/// Set by SIGTERM after [`catch_terminate`]: a worker that can stop cleanly (extraction keeps
+/// the files it finished) checks this instead of dying on the signal.
+pub static TERMINATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turn SIGTERM into a flag ([`TERMINATE`]) for this process. Unix only; elsewhere a no-op.
+pub fn catch_terminate() {
+    #[cfg(unix)]
+    {
+        extern "C" fn on_term(_: libc::c_int) {
+            // An atomic store is async-signal-safe.
+            TERMINATE.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        // SAFETY: installs a handler that only stores to an atomic.
+        unsafe {
+            libc::signal(libc::SIGTERM, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
     }
 }
 

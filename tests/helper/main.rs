@@ -264,3 +264,96 @@ async fn cancelling_a_deep_queue_reports_at_once_and_never_runs() {
     }
     assert_eq!(extra, 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_extraction_keeps_finished_files() {
+    use khepri_core::protocol::Op;
+    let tmp = tempfile::tempdir().unwrap();
+    // A tar of 40 x 2 MB files; the slow hook pauses on the first progress, then extraction runs.
+    let src = tmp.path().join("src/data");
+    std::fs::create_dir_all(&src).unwrap();
+    for i in 0..40 {
+        let bytes: Vec<u8> =
+            (0..2_000_000u32).map(|x| (x.wrapping_mul(2_654_435_761) >> 13) as u8 ^ i as u8).collect();
+        std::fs::write(src.join(format!("f{i:02}.bin")), bytes).unwrap();
+    }
+    let archive = tmp.path().join("big.tar");
+    {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_khepri"));
+        let st = c.current_dir(tmp.path()).args(["compress", "--to", "tar.zst"]).arg(&src).status().unwrap();
+        assert!(st.success());
+        std::fs::rename(tmp.path().join("src/data.tar.zst"), &archive).unwrap();
+    }
+    let out = tmp.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let h = Helper::new(config(&[("KHEPRI_HEARTBEAT_MS", "200")]));
+    let mut rx = h.subscribe();
+    let mut options = serde_json::Map::new();
+    options.insert("into".into(), out.to_string_lossy().into_owned().into());
+    let spec = JobSpec {
+        op: Op::Extract,
+        inputs: vec![archive.clone().into()],
+        target: None,
+        options,
+        tool: None,
+        params: None,
+    };
+    let ids = h.enqueue(vec![spec]);
+    // Cancel once a few files exist in the staging folder.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let n = tree(&out).iter().filter(|p| p.ends_with(".bin")).count();
+        if n >= 3 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "extraction never progressed");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    h.cancel(Some(ids[0]), false);
+    let done = finish(&mut rx, &ids, Duration::from_secs(10)).await;
+    let HelperMsg::Failed { code, detail, .. } = &done[&ids[0]] else { panic!("{:?}", done[&ids[0]]) };
+    assert_eq!(code.as_str(), "cancelled");
+    let detail = detail.as_deref().unwrap();
+    assert!(detail.starts_with("kept "), "{detail}");
+    let kept = tree(&out);
+    let files: Vec<_> = kept.iter().filter(|p| p.ends_with(".bin")).collect();
+    assert!(!files.is_empty() && files.len() < 40, "{kept:?}");
+    assert!(!kept.iter().any(|p| p.contains(".part")), "no staging left: {kept:?}");
+    for f in files {
+        assert_eq!(std::fs::metadata(out.join(f)).unwrap().len(), 2_000_000, "{f} complete");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_records_jobs_and_recovers_after_a_crash() {
+    use khepri_helper::history::History;
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("state/history.db");
+    let files = copies(tmp.path(), "images/photo.png", 2);
+    let mut cfg = config(&[]);
+    cfg.history = Some(db.clone());
+    let h = Helper::new(cfg.clone());
+    let mut rx = h.subscribe();
+    let ids = h.enqueue(vec![convert(&[&files[0]], "jpg"), convert(&[&files[1]], "mp4")]);
+    finish(&mut rx, &ids, Duration::from_secs(30)).await;
+    drop(h);
+    let rows = History::open(&db).unwrap().recent(10);
+    let state = |id: JobId| rows.iter().find(|r| r.id == id.to_string()).map(|r| r.state.clone());
+    assert_eq!(state(ids[0]).as_deref(), Some("done"));
+    assert_eq!(state(ids[1]).as_deref(), Some("failed"));
+
+    // Simulate a helper that died mid-job: a running row with an announced leftover.
+    let hist = History::open(&db).unwrap();
+    let ghost = JobId::new();
+    hist.queued(ghost, &convert(&[&files[0]], "webp"));
+    hist.running(ghost);
+    let leftover = tmp.path().join("f0.webp.part");
+    std::fs::write(&leftover, b"half").unwrap();
+    hist.partial(ghost, &leftover);
+    drop(hist);
+    let _h2 = Helper::new(cfg); // startup recovery
+    assert!(!leftover.exists(), "leftover deleted at startup");
+    let rows = History::open(&db).unwrap().recent(10);
+    let g = rows.iter().find(|r| r.id == ghost.to_string()).unwrap();
+    assert_eq!((g.state.as_str(), g.code.as_deref()), ("failed", Some("worker_crash")));
+}
