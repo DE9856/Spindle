@@ -1,0 +1,92 @@
+//! Client side of the IPC (CLI, menu, app): connect, start the helper on demand, talk NDJSON.
+
+use crate::shared::Shared;
+use interprocess::local_socket::tokio::{Stream, prelude::*};
+use interprocess::local_socket::{GenericFilePath, ToFsName};
+use khepri_core::protocol::{ClientKind, ClientMsg, HelperMsg, PROTO_VERSION, from_line, to_line};
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::time::Instant;
+
+/// How long to wait for a freshly started helper (`CLAUDE.md`: queued < 300 ms cold;
+/// the limit is generous for slow disks).
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub struct Client {
+    lines: Lines<BufReader<Shared>>,
+    send: Shared,
+}
+
+impl Client {
+    /// Connect to a running helper and say hello.
+    pub async fn connect(endpoint: &Path, kind: ClientKind) -> io::Result<Client> {
+        let stream = Stream::connect(endpoint.to_fs_name::<GenericFilePath>()?).await?;
+        let shared = Shared(std::sync::Arc::new(stream));
+        let (recv, send) = (shared.clone(), shared);
+        let mut c = Client { lines: BufReader::new(recv).lines(), send };
+        c.send(&ClientMsg::Hello { proto: PROTO_VERSION, client: kind }).await?;
+        Ok(c)
+    }
+
+    /// Connect, starting `<exe> --helper --socket <endpoint>` (detached) if nothing answers.
+    pub async fn connect_or_start(endpoint: &Path, exe: &Path, kind: ClientKind) -> io::Result<Client> {
+        Self::connect_or_start_with(endpoint, exe, kind, |_| {}).await
+    }
+
+    /// Same, with a hook to adjust the helper's command (tests set its environment).
+    pub async fn connect_or_start_with(
+        endpoint: &Path,
+        exe: &Path,
+        kind: ClientKind,
+        configure: impl FnOnce(&mut std::process::Command),
+    ) -> io::Result<Client> {
+        if let Ok(c) = Self::connect(endpoint, kind).await {
+            return Ok(c);
+        }
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--helper").arg("--socket").arg(endpoint);
+        khepri_platform::detach(&mut cmd);
+        configure(&mut cmd);
+        cmd.spawn()?;
+        let deadline = Instant::now() + START_TIMEOUT;
+        let mut wait = Duration::from_millis(2);
+        loop {
+            match Self::connect(endpoint, kind).await {
+                Ok(c) => return Ok(c),
+                Err(e) if Instant::now() >= deadline => {
+                    return Err(io::Error::new(e.kind(), format!("helper did not start: {e}")));
+                }
+                Err(_) => {
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+
+    /// Connect without the handshake (diagnostics and protocol tests).
+    pub async fn connect_raw(endpoint: &Path) -> io::Result<Client> {
+        let stream = Stream::connect(endpoint.to_fs_name::<GenericFilePath>()?).await?;
+        let shared = Shared(std::sync::Arc::new(stream));
+        Ok(Client { lines: BufReader::new(shared.clone()).lines(), send: shared })
+    }
+
+    /// Send a raw line (diagnostics and protocol tests).
+    pub async fn send_raw(&mut self, line: &str) -> io::Result<()> {
+        self.send.write_all(format!("{line}\n").as_bytes()).await
+    }
+
+    pub async fn send(&mut self, msg: &ClientMsg) -> io::Result<()> {
+        self.send.write_all(to_line(msg).as_bytes()).await
+    }
+
+    /// Next message; `None` when the helper closed the connection.
+    pub async fn recv(&mut self) -> io::Result<Option<HelperMsg>> {
+        match self.lines.next_line().await? {
+            Some(l) => from_line(&l).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            None => Ok(None),
+        }
+    }
+}

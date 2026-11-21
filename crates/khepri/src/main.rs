@@ -1,6 +1,7 @@
 //! `khepri` binary. Phase 1: the CLI runs jobs in-process. Later phases add
 //! `enqueue` (menus -> helper), `--helper` and `--worker`.
 
+mod helper;
 mod jobs;
 mod limit;
 mod output;
@@ -270,8 +271,10 @@ fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Re
 
 fn main() -> ExitCode {
     // Process roles that aren't CLI commands (CLAUDE.md: single binary, CLI | --helper | --worker).
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--worker")) {
-        return worker::run();
+    match std::env::args_os().nth(1).as_deref().and_then(|a| a.to_str()) {
+        Some("--worker") => return worker::run(),
+        Some("--helper") => return helper::run(),
+        _ => {}
     }
     let cli = Cli::parse();
     let rep = Reporter { json: cli.json };

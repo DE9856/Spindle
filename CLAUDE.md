@@ -41,7 +41,7 @@ NDJSON over IPC; first msg `hello{proto:1, client:menu|app|cli}`.
 ## Failure handling
 - Outcome is always full output or nothing. Cancel running job: stop, kill after 3 s, delete `.part` + scratch. Cancelled extraction keeps fully written files, deletes partial one, History says "N of M".
 - GPU encoder error -> retry once on CPU fallback, mark encoder unhealthy until next probe. Worker crash/hang -> retry once, then worker_crash.
-- Timeouts: video 10 min + 2 min/GB; others 2 min. Helper crash -> running jobs marked failed, no auto-retry.
+- Timeouts: video 10 min + 2 min/GB; archives (extract/compress) 2 min + 1 min/GB; others 2 min. Helper crash -> running jobs marked failed, no auto-retry.
 - Helper startup deletes leftover `.part`/scratch tracked in history DB. One failed file never stops a batch.
 
 ## Paths + disk

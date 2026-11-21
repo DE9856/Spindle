@@ -9,13 +9,13 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Current work
 - Goal: Phase 2: helper + IPC + GNOME menu, then Windows menu + CI Windows build.
-- Plan: `PLAN.md` phase 2 (confirmed), step 3 of 13. Finished: `history/plan-2026-11-21-phase1.md`, `history/plan-2026-11-21-perf.md`.
+- Plan: `PLAN.md` phase 2 (confirmed), step 4 of 13. Finished: `history/plan-2026-11-21-phase1.md`, `history/plan-2026-11-21-perf.md`.
 - Done: Phase 1 + perf pass (2026-11-21; results in `perf.md`).
-- In progress: nothing; step 2 not yet committed (user commits); CI not yet run.
+- In progress: nothing; step 3 not yet committed (user commits); CI not yet run.
 - Next:
-  1. Step 3: IPC socket server around `khepri_helper::Helper` (`khepri --helper`), on-demand start, idle exit.
-  2. Step 4: history DB.
-  3. Step 5: CLI through the helper.
+  1. Step 4: history DB (rusqlite bundled) + startup cleanup + `khepri history`; cancelled extraction keeps finished files ("N of M").
+  2. Step 5: CLI through the helper (`khepri_helper::client::Client::connect_or_start`).
+  3. Step 6: notifications.
 - Blockers / open questions: first CI run; real `.heic`; report rs-vips/rsmpeg NULL-slice bugs?; repo name (see `design.md`).
 - Updated: 2026-11-21 by Claude.
 

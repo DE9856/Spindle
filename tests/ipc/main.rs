@@ -1,0 +1,195 @@
+//! Helper over its socket: on-demand start, single instance, stale socket, many clients,
+//! subscribe/enqueue/status/cancel/targets, bad input, idle exit.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+use common::fixtures;
+use khepri_core::protocol::{ClientKind, ClientMsg, HelperMsg, JobId, JobSpec, Op};
+use khepri_helper::client::Client;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_khepri");
+
+/// A helper process for one test, killed on drop.
+struct HelperProc {
+    child: Child,
+}
+
+impl Drop for HelperProc {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start_helper(sock: &Path, env: &[(&str, &str)]) -> HelperProc {
+    let child =
+        Command::new(BIN).args(["--helper", "--socket"]).arg(sock).envs(env.iter().copied()).spawn().unwrap();
+    HelperProc { child }
+}
+
+async fn connect(sock: &Path) -> Client {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match Client::connect(sock, ClientKind::Cli).await {
+            Ok(c) => return c,
+            Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(10)).await,
+            Err(e) => panic!("connect: {e}"),
+        }
+    }
+}
+
+async fn recv(c: &mut Client) -> HelperMsg {
+    tokio::time::timeout(Duration::from_secs(20), c.recv())
+        .await
+        .expect("reply in time")
+        .unwrap()
+        .expect("open")
+}
+
+fn convert(input: &Path, to: &str) -> JobSpec {
+    JobSpec {
+        op: Op::Convert,
+        inputs: vec![input.to_path_buf().into()],
+        target: Some(to.into()),
+        options: Default::default(),
+        tool: None,
+        params: None,
+    }
+}
+
+fn png_in(dir: &Path) -> PathBuf {
+    let p = dir.join("photo.png");
+    std::fs::copy(fixtures().join("images/photo.png"), &p).unwrap();
+    p
+}
+
+/// Wait for a final event of `id` on a subscribed client.
+async fn final_of(c: &mut Client, id: JobId) -> HelperMsg {
+    loop {
+        let m = recv(c).await;
+        match &m {
+            HelperMsg::Done { job_id, .. } | HelperMsg::Failed { job_id, .. } if *job_id == id => return m,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn started_on_demand_and_exits_when_idle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("khepri.sock");
+    let start = Instant::now();
+    let mut c = Client::connect_or_start_with(&sock, Path::new(BIN), ClientKind::Menu, |cmd| {
+        cmd.env("KHEPRI_IDLE_MS", "400");
+    })
+    .await
+    .unwrap();
+    let cold = start.elapsed();
+    c.send(&ClientMsg::Status).await.unwrap();
+    assert!(matches!(recv(&mut c).await, HelperMsg::Status { ref jobs } if jobs.is_empty()));
+    println!("cold start to first reply: {:?}", start.elapsed());
+    assert!(cold < Duration::from_secs(2), "{cold:?}");
+    // A second client finds it running.
+    let warm = Instant::now();
+    let _c2 = Client::connect_or_start(&sock, Path::new(BIN), ClientKind::Cli).await.unwrap();
+    println!("warm connect: {:?}", warm.elapsed());
+    assert!(warm.elapsed() < Duration::from_millis(200));
+    drop(c);
+    drop(_c2);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sock.exists() {
+        assert!(Instant::now() < deadline, "helper did not exit when idle");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_helper_per_socket_and_stale_sockets_are_reclaimed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("k.sock");
+    let mut a = start_helper(&sock, &[]);
+    let _ = connect(&sock).await;
+    let b = Command::new(BIN).args(["--helper", "--socket"]).arg(&sock).status().unwrap();
+    assert!(b.success(), "second helper exits cleanly");
+    assert!(a.child.try_wait().unwrap().is_none(), "first keeps running");
+    // Crash the first: its socket file stays behind.
+    a.child.kill().unwrap();
+    a.child.wait().unwrap();
+    assert!(sock.exists(), "stale socket left by a crash");
+    let _c = start_helper(&sock, &[]);
+    let mut client = connect(&sock).await;
+    client.send(&ClientMsg::Status).await.unwrap();
+    assert!(matches!(recv(&mut client).await, HelperMsg::Status { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subscribers_see_jobs_from_other_clients() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("k.sock");
+    let _h = start_helper(&sock, &[]);
+    let mut app = connect(&sock).await;
+    app.send(&ClientMsg::Subscribe).await.unwrap();
+    let mut menu = connect(&sock).await;
+    let png = png_in(tmp.path());
+    menu.send(&ClientMsg::Enqueue { jobs: vec![convert(&png, "jpg")] }).await.unwrap();
+    let HelperMsg::Accepted { job_ids } = recv(&mut menu).await else { panic!("accepted") };
+    assert_eq!(job_ids.len(), 1);
+    let done = final_of(&mut app, job_ids[0]).await;
+    let HelperMsg::Done { output, .. } = done else { panic!("{done:?}") };
+    assert!(output.0.ends_with("photo.jpg") && output.0.is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_and_cancel_over_the_socket() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("k.sock");
+    let _h = start_helper(&sock, &[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let mut c = connect(&sock).await;
+    c.send(&ClientMsg::Subscribe).await.unwrap();
+    let png = png_in(tmp.path());
+    c.send(&ClientMsg::Enqueue { jobs: vec![convert(&png, "jpg")] }).await.unwrap();
+    let id = loop {
+        if let HelperMsg::Accepted { job_ids } = recv(&mut c).await {
+            break job_ids[0];
+        }
+    };
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut other = connect(&sock).await;
+    other.send(&ClientMsg::Status).await.unwrap();
+    let HelperMsg::Status { jobs } = recv(&mut other).await else { panic!() };
+    assert_eq!(jobs.len(), 1);
+    other.send(&ClientMsg::Cancel { job_id: Some(id), all: false }).await.unwrap();
+    assert!(matches!(recv(&mut other).await, HelperMsg::Cancelled { count: 1 }));
+    let f = final_of(&mut c, id).await;
+    assert!(matches!(f, HelperMsg::Failed { ref code, .. } if code.as_str() == "cancelled"), "{f:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn targets_and_bad_input() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("k.sock");
+    let _h = start_helper(&sock, &[]);
+    let mut c = connect(&sock).await;
+    c.send(&ClientMsg::Targets { mime: Some("audio/x-wav".into()), path: None }).await.unwrap();
+    let HelperMsg::Targets { targets } = recv(&mut c).await else { panic!() };
+    assert!(targets.iter().any(|t| t.ext() == "mp3"));
+    c.send_raw("{this is not json").await.unwrap();
+    assert!(matches!(recv(&mut c).await, HelperMsg::Error { .. }));
+    c.send(&ClientMsg::Status).await.unwrap();
+    assert!(matches!(recv(&mut c).await, HelperMsg::Status { .. }), "connection survives garbage");
+
+    let mut raw = Client::connect_raw(&sock).await.unwrap();
+    raw.send(&ClientMsg::Status).await.unwrap();
+    let HelperMsg::Error { message } = recv(&mut raw).await else { panic!() };
+    assert!(message.contains("hello"), "{message}");
+    assert!(raw.recv().await.unwrap().is_none(), "closed after a missing hello");
+
+    let mut old = Client::connect_raw(&sock).await.unwrap();
+    old.send_raw(r#"{"type":"hello","proto":99,"client":"cli"}"#).await.unwrap();
+    let HelperMsg::Error { message } = recv(&mut old).await else { panic!() };
+    assert!(message.contains("99"), "{message}");
+}

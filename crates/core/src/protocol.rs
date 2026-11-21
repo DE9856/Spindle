@@ -231,6 +231,10 @@ pub enum HelperMsg {
     Status {
         jobs: Vec<JobStatus>,
     },
+    /// Reply to `cancel`: how many queued/running jobs were cancelled.
+    Cancelled {
+        count: usize,
+    },
     /// The request itself was bad (unknown type, wrong proto, missing hello).
     Error {
         message: String,
@@ -336,6 +340,7 @@ mod tests {
             jobs: vec![JobStatus { job_id: id, state: JobState::Queued, inputs: vec![], percent: None }],
         });
         round_trip(&HelperMsg::Error { message: "bad".into() });
+        round_trip(&HelperMsg::Cancelled { count: 3 });
         round_trip(&HelperMsg::Partial { job_id: id, path: PathBuf::from("/x/a.jpg.part").into() });
         let wj = WorkerJob {
             job_id: id,

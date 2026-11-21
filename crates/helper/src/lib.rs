@@ -8,6 +8,10 @@
 //! Cancel: ask the worker to stop, kill it after `stop_grace`, delete the `.part` files and
 //! staging folders it announced (`partial` events).
 
+pub mod client;
+pub mod server;
+mod shared;
+
 use khepri_core::protocol::{
     HelperMsg, JobId, JobSpec, JobState, JobStatus, Op, WirePath, WorkerJob, from_line, to_line,
 };
@@ -94,7 +98,7 @@ impl Config {
 }
 
 /// Format guessed from a file name, for scheduling and estimates only (never opened here).
-fn ext_format(p: &Path) -> Option<Format> {
+pub(crate) fn ext_format(p: &Path) -> Option<Format> {
     let name = p.file_name()?.to_str()?.to_ascii_lowercase();
     for double in ["tar.gz", "tar.bz2", "tar.xz", "tar.zst"] {
         if name.ends_with(double) {

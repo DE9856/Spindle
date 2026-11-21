@@ -13,6 +13,7 @@ khepri-platform.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+interprocess.workspace = true
 
 [lints]
 workspace = true

@@ -66,6 +66,29 @@ pub fn available_memory() -> Option<u64> {
     None
 }
 
+/// Where the helper listens. `KHEPRI_SOCKET` overrides (tests, several sessions).
+/// Linux: `$XDG_RUNTIME_DIR/khepri.sock` (a per-user 0700 folder), else a 0700 `khepri-<uid>`
+/// folder in the temp dir. Never an abstract socket: those have no permissions, so any local
+/// user could connect.
+pub fn ipc_endpoint() -> std::io::Result<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("KHEPRI_SOCKET") {
+        return Ok(std::path::PathBuf::from(p));
+    }
+    imp::ipc_endpoint()
+}
+
+/// Make `cmd` run detached: own process group, no terminal I/O, so closing the terminal (or
+/// the client exiting) doesn't take the helper down.
+pub fn detach(cmd: &mut std::process::Command) {
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+}
+
 /// Ask a child process to stop (SIGTERM on Unix). The caller kills it if it hasn't exited
 /// after a grace period. No-op where there is no gentle signal (Windows: kill directly).
 pub fn request_stop(pid: u32) {
@@ -89,7 +112,31 @@ pub fn free_space(dir: &std::path::Path) -> Option<u64> {
 mod imp {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    pub fn ipc_endpoint() -> std::io::Result<PathBuf> {
+        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+            return Ok(PathBuf::from(dir).join("khepri.sock"));
+        }
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        // SAFETY: getuid never fails.
+        let uid = unsafe { libc::getuid() };
+        let dir = std::env::temp_dir().join(format!("khepri-{uid}"));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        // Someone else's folder (or a symlink planted in /tmp) must not be used.
+        let m = std::fs::symlink_metadata(&dir)?;
+        if !m.is_dir() || m.uid() != uid || m.permissions().mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is not a private folder owned by you", dir.display()),
+            ));
+        }
+        Ok(dir.join("khepri.sock"))
+    }
 
     pub fn free_space(dir: &Path) -> Option<u64> {
         let c = CString::new(dir.as_os_str().as_bytes()).ok()?;
@@ -108,6 +155,11 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
+    /// Phase 2b: named pipe `\\.\pipe\khepri-<user>`.
+    pub fn ipc_endpoint() -> std::io::Result<std::path::PathBuf> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Windows IPC arrives in phase 2b"))
+    }
+
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -129,6 +181,16 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn available_memory_is_reported() {
         assert!(super::available_memory().unwrap() > 64 * 1024 * 1024);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn endpoint_is_private() {
+        let p = super::ipc_endpoint().unwrap();
+        assert!(p.ends_with("khepri.sock"));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(p.parent().unwrap()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "socket folder must be private");
     }
 
     #[test]

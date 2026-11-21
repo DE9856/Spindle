@@ -16,6 +16,7 @@ khepri-platform = { path = "crates/platform" }
 khepri-helper = { path = "crates/helper" }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time"] }
 tokio-util = "0.7"
+interprocess = { version = "2.4", features = ["tokio"] }
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 pkg-config = "0.3"

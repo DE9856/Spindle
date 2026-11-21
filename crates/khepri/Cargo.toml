@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 khepri-core.workspace = true
+khepri-helper.workspace = true
+tokio.workspace = true
 khepri-engines.workspace = true
 khepri-platform.workspace = true
 anyhow.workspace = true
@@ -18,8 +20,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-khepri-helper.workspace = true
-tokio.workspace = true
 rs-vips.workspace = true
 rsmpeg.workspace = true
 
@@ -39,6 +39,10 @@ path = "../../tests/worker/main.rs"
 [[test]]
 name = "helper"
 path = "../../tests/helper/main.rs"
+
+[[test]]
+name = "ipc"
+path = "../../tests/ipc/main.rs"
 
 [lints]
 workspace = true
