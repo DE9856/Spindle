@@ -18,6 +18,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+khepri-helper.workspace = true
+tokio.workspace = true
 rs-vips.workspace = true
 rsmpeg.workspace = true
 
@@ -33,6 +35,10 @@ path = "../../tests/safety/main.rs"
 [[test]]
 name = "worker"
 path = "../../tests/worker/main.rs"
+
+[[test]]
+name = "helper"
+path = "../../tests/helper/main.rs"
 
 [lints]
 workspace = true

@@ -28,9 +28,8 @@ fn heartbeat() -> Duration {
     HEARTBEAT
 }
 
-/// Debug builds only: `KHEPRI_WORKER_TEST=panic|abort|hang|exit3|slow` simulates broken or
-/// slow workers for the helper's tests (`slow`: 2 s pause with heartbeats running). Release
-/// builds ignore it.
+/// Debug builds only: `KHEPRI_WORKER_TEST=panic|abort|hang|exit3|panic-once:<marker>|slow`
+/// simulates broken or slow workers for the helper's tests. Release builds ignore it.
 fn test_hook() {
     #[cfg(debug_assertions)]
     match std::env::var("KHEPRI_WORKER_TEST").as_deref() {
@@ -40,15 +39,20 @@ fn test_hook() {
             std::thread::sleep(Duration::from_secs(3600)); // silent: no heartbeat either
         },
         Ok("exit3") => std::process::exit(3),
+        Ok(v) if v.starts_with("panic-once:") => {
+            // First run creates the marker and crashes; the retry finds it and runs normally.
+            let marker = std::path::Path::new(&v["panic-once:".len()..]);
+            if std::fs::OpenOptions::new().write(true).create_new(true).open(marker).is_ok() {
+                panic!("KHEPRI_WORKER_TEST=panic-once (first attempt)");
+            }
+        }
         _ => {}
     }
 }
 
-fn test_slow() {
-    #[cfg(debug_assertions)]
-    if std::env::var("KHEPRI_WORKER_TEST").as_deref() == Ok("slow") {
-        std::thread::sleep(Duration::from_secs(2));
-    }
+/// `slow`: pause 2 s on the first progress report, i.e. after the `.part` exists.
+fn test_slow() -> bool {
+    cfg!(debug_assertions) && std::env::var("KHEPRI_WORKER_TEST").as_deref() == Ok("slow")
 }
 
 fn option_str<'a>(job: &'a JobSpec, key: &str) -> Option<&'a str> {
@@ -144,11 +148,14 @@ pub fn run() -> ExitCode {
         speed: None,
         eta_s: None,
     });
-    test_slow();
+    let mut slow = test_slow();
     let mut report = rep.progress(id);
     let mut progress = |p: f32| {
         last.store(p.to_bits(), Ordering::Relaxed);
         report(p);
+        if std::mem::take(&mut slow) {
+            std::thread::sleep(Duration::from_secs(2));
+        }
     };
     let label = wj.job.inputs.first().map(|p| p.0.clone()).unwrap_or_default();
     let result = run_job(&wj.job, &mut progress);

@@ -66,6 +66,18 @@ pub fn available_memory() -> Option<u64> {
     None
 }
 
+/// Ask a child process to stop (SIGTERM on Unix). The caller kills it if it hasn't exited
+/// after a grace period. No-op where there is no gentle signal (Windows: kill directly).
+pub fn request_stop(pid: u32) {
+    #[cfg(unix)]
+    // SAFETY: plain kill(2) on a pid we spawned.
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
 /// Bytes available to this user on the volume holding `dir` (respects quotas / reserved
 /// blocks). `None` if the OS can't tell (some network filesystems): callers skip the check.
 pub fn free_space(dir: &std::path::Path) -> Option<u64> {

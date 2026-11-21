@@ -1,1 +1,610 @@
-//! Per-session helper: queue, pools, worker supervision, IPC server. Phase 2.
+//! Per-session helper core: queue, pools, worker supervision, events. The IPC server (step 3)
+//! drives this; the helper itself never opens user files (CLAUDE.md hard rule): it reads only
+//! names and sizes, and every job runs in a fresh `khepri --worker` process.
+//!
+//! Per job: wait for a pool slot (FIFO) and a memory slot -> reserve disk space (estimate from
+//! extension + size) -> spawn a worker -> forward its progress -> done / failed.
+//! A worker that crashes or goes silent for `silence` is retried once; `timeout` is final.
+//! Cancel: ask the worker to stop, kill it after `stop_grace`, delete the `.part` files and
+//! staging folders it announced (`partial` events).
+
+use khepri_core::protocol::{
+    HelperMsg, JobId, JobSpec, JobState, JobStatus, Op, WirePath, WorkerJob, from_line, to_line,
+};
+use khepri_core::space::{self, Reservations};
+use khepri_core::{Category, ErrorCode, Format};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+/// Which pool a job runs in (sizes from `CLAUDE.md` Runtime model).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Pool {
+    /// Images, audio: one per core.
+    PerCore,
+    /// Video stream copy: disk-bound.
+    Remux,
+    /// Video encode on CPU (GIF; encoders in phase 3).
+    VideoCpu,
+    /// Extract / compress.
+    Archive,
+    /// Documents (Office instance count, phase 6).
+    Docs,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The `khepri` binary; workers are `<exe> --worker`.
+    pub worker_exe: PathBuf,
+    /// Extra environment for workers (tests).
+    pub worker_env: Vec<(String, String)>,
+    pub pool_sizes: BTreeMap<Pool, usize>,
+    /// Jobs running at once across all pools (memory cap).
+    pub max_parallel: usize,
+    /// A worker silent this long is treated as crashed (`CLAUDE.md`: 60 s).
+    pub silence: Duration,
+    /// Grace period between "stop" and kill on cancel/timeout (3 s).
+    pub stop_grace: Duration,
+    /// Time limits: video `video_base + video_per_gb * GB`; archives `other + archive_per_gb`;
+    /// everything else `other`.
+    pub other_timeout: Duration,
+    pub video_base: Duration,
+    pub video_per_gb: Duration,
+    pub archive_per_gb: Duration,
+    /// Tests: pretend this much space is free everywhere.
+    pub fake_free_space: Option<u64>,
+}
+
+/// Memory to plan per parallel job (same rule as the CLI; see `.project-memory/perf.md`).
+const MEMORY_PER_JOB: u64 = 512 * 1024 * 1024;
+
+impl Config {
+    pub fn new(worker_exe: PathBuf) -> Self {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let by_memory =
+            khepri_platform::available_memory().map_or(cores, |m| (m / MEMORY_PER_JOB).max(1) as usize);
+        let pool_sizes = BTreeMap::from([
+            (Pool::PerCore, cores),
+            (Pool::Remux, 2),
+            (Pool::VideoCpu, 1),
+            (Pool::Archive, 2),
+            (Pool::Docs, 1),
+        ]);
+        Config {
+            worker_exe,
+            worker_env: Vec::new(),
+            pool_sizes,
+            max_parallel: cores.min(by_memory),
+            silence: Duration::from_secs(60),
+            stop_grace: Duration::from_secs(3),
+            other_timeout: Duration::from_secs(120),
+            video_base: Duration::from_secs(600),
+            video_per_gb: Duration::from_secs(120),
+            archive_per_gb: Duration::from_secs(60),
+            fake_free_space: None,
+        }
+    }
+}
+
+/// Format guessed from a file name, for scheduling and estimates only (never opened here).
+fn ext_format(p: &Path) -> Option<Format> {
+    let name = p.file_name()?.to_str()?.to_ascii_lowercase();
+    for double in ["tar.gz", "tar.bz2", "tar.xz", "tar.zst"] {
+        if name.ends_with(double) {
+            return Format::from_name(double);
+        }
+    }
+    Format::from_name(Path::new(&name).extension()?.to_str()?)
+}
+
+fn pool_for(spec: &JobSpec) -> Pool {
+    match spec.op {
+        Op::Extract | Op::Compress => Pool::Archive,
+        Op::Tool => Pool::PerCore,
+        Op::Convert => {
+            let to = spec.target.as_deref().and_then(Format::from_name);
+            let from = spec.inputs.first().and_then(|p| ext_format(&p.0));
+            let cat = |f: Option<Format>| f.map(Format::category);
+            match (cat(from), to) {
+                (_, Some(Format::Gif)) if cat(from) == Some(Category::Video) => Pool::VideoCpu,
+                (Some(Category::Video), Some(t)) if t.category() == Category::Video => Pool::Remux,
+                (Some(Category::Image), Some(t)) if t.category() == Category::Video => Pool::VideoCpu,
+                (Some(Category::Document), _) => Pool::Docs,
+                _ => Pool::PerCore,
+            }
+        }
+    }
+}
+
+fn input_bytes(spec: &JobSpec) -> u64 {
+    spec.inputs.iter().map(|p| std::fs::metadata(&p.0).map(|m| m.len()).unwrap_or(0)).sum()
+}
+
+/// Where outputs go (for the free-space check).
+fn output_dir(spec: &JobSpec) -> PathBuf {
+    if let Some(into) = spec.options.get("into").and_then(|v| v.as_str()) {
+        return PathBuf::from(into);
+    }
+    spec.inputs
+        .first()
+        .and_then(|p| p.0.parent())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn estimate(spec: &JobSpec, bytes: u64) -> u64 {
+    let job = match spec.op {
+        Op::Convert => {
+            let from = spec.inputs.first().and_then(|p| ext_format(&p.0)).unwrap_or(Format::Png);
+            let to = spec.target.as_deref().and_then(Format::from_name).unwrap_or(Format::Png);
+            space::Job::Convert { from, to, in_bytes: bytes }
+        }
+        Op::Extract => space::Job::Extract { in_bytes: bytes, declared: None },
+        Op::Compress | Op::Tool => space::Job::Compress { total: bytes },
+    };
+    space::estimate(job)
+}
+
+/// One job per input for convert/extract (each file is its own job); compress stays whole.
+fn split(spec: JobSpec) -> Vec<JobSpec> {
+    match spec.op {
+        Op::Convert | Op::Extract if spec.inputs.len() > 1 => {
+            spec.inputs.iter().map(|i| JobSpec { inputs: vec![i.clone()], ..spec.clone() }).collect()
+        }
+        _ => vec![spec],
+    }
+}
+
+struct Entry {
+    state: JobState,
+    inputs: Vec<WirePath>,
+    percent: Option<f32>,
+    cancel: CancellationToken,
+}
+
+/// A job waiting in a pool's queue.
+struct Queued {
+    id: JobId,
+    spec: JobSpec,
+    pool: Pool,
+    bytes: u64,
+    cancel: CancellationToken,
+}
+
+type PoolQueue = (Pool, mpsc::UnboundedReceiver<Queued>);
+
+struct Inner {
+    cfg: Config,
+    pools: BTreeMap<Pool, Arc<Semaphore>>,
+    global: Arc<Semaphore>,
+    events: broadcast::Sender<HelperMsg>,
+    jobs: Mutex<BTreeMap<JobId, Entry>>,
+    ledger: Mutex<Reservations>,
+    /// One FIFO per pool, drained in order by that pool's dispatcher task.
+    queues: BTreeMap<Pool, mpsc::UnboundedSender<Queued>>,
+    /// Receivers until the dispatchers start (first `enqueue`, inside the runtime).
+    pending: Mutex<Option<Vec<PoolQueue>>>,
+}
+
+/// The helper core. Cheap to clone; all clones share state.
+#[derive(Clone)]
+pub struct Helper {
+    inner: Arc<Inner>,
+}
+
+/// How one worker run ended.
+enum Attempt {
+    Finished(HelperMsg),
+    Cancelled,
+    TimedOut,
+    Crashed(String),
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Helper {
+    pub fn new(cfg: Config) -> Self {
+        let pools = cfg.pool_sizes.iter().map(|(p, n)| (*p, Arc::new(Semaphore::new((*n).max(1))))).collect();
+        let global = Arc::new(Semaphore::new(cfg.max_parallel.max(1)));
+        let (events, _) = broadcast::channel(4096);
+        let mut queues = BTreeMap::new();
+        let mut pending = Vec::new();
+        for pool in cfg.pool_sizes.keys() {
+            let (tx, rx) = mpsc::unbounded_channel();
+            queues.insert(*pool, tx);
+            pending.push((*pool, rx));
+        }
+        Helper {
+            inner: Arc::new(Inner {
+                cfg,
+                pools,
+                global,
+                events,
+                jobs: Mutex::new(BTreeMap::new()),
+                ledger: Mutex::new(Reservations::new()),
+                queues,
+                pending: Mutex::new(Some(pending)),
+            }),
+        }
+    }
+
+    /// Start one dispatcher per pool (once). Each takes its queue strictly in order, waits for
+    /// a pool slot and a memory slot, then starts the job: FIFO regardless of task scheduling.
+    fn start_dispatchers(&self) {
+        let Some(pending) = lock(&self.inner.pending).take() else { return };
+        for (pool, mut rx) in pending {
+            let me = self.clone();
+            tokio::spawn(async move {
+                let sem = me.inner.pools[&pool].clone();
+                while let Some(q) = rx.recv().await {
+                    if q.cancel.is_cancelled() || !lock(&me.inner.jobs).contains_key(&q.id) {
+                        continue; // cancelled while queued: already reported by `cancel`
+                    }
+                    let global = me.inner.global.clone();
+                    let permits = tokio::select! {
+                        biased;
+                        _ = q.cancel.cancelled() => None,
+                        p = async {
+                            let a = sem.clone().acquire_owned().await.ok()?;
+                            let b = global.acquire_owned().await.ok()?;
+                            Some((a, b))
+                        } => p,
+                    };
+                    let job = me.clone();
+                    match permits {
+                        Some(permits) => {
+                            tokio::spawn(async move { job.run_job(q, permits).await });
+                        }
+                        None => job.finish(HelperMsg::failed(
+                            q.id,
+                            ErrorCode::Cancelled,
+                            Some("cancelled while queued".into()),
+                        )),
+                    }
+                }
+            });
+        }
+    }
+
+    /// All events from now on: `accepted`, `progress` (state changes and worker progress),
+    /// `done`, `failed` (cancelled jobs fail with `cancelled`).
+    pub fn subscribe(&self) -> broadcast::Receiver<HelperMsg> {
+        self.inner.events.subscribe()
+    }
+
+    fn emit(&self, msg: HelperMsg) {
+        let _ = self.inner.events.send(msg);
+    }
+
+    /// Queue jobs; returns their ids (one per input for convert/extract). Must be called from
+    /// inside a tokio runtime.
+    pub fn enqueue(&self, specs: Vec<JobSpec>) -> Vec<JobId> {
+        let mut batch: Vec<(JobId, JobSpec, Pool, u64)> = specs
+            .into_iter()
+            .flat_map(split)
+            .map(|s| {
+                let pool = pool_for(&s);
+                let bytes = input_bytes(&s);
+                (JobId::new(), s, pool, bytes)
+            })
+            .collect();
+        // Shortest video first within a batch; everything else keeps its order (stable sort,
+        // and other pools don't compete with video pools anyway).
+        batch.sort_by_key(|(_, _, pool, bytes)| match pool {
+            Pool::Remux | Pool::VideoCpu => *bytes,
+            _ => 0,
+        });
+        let ids: Vec<JobId> = batch.iter().map(|(id, ..)| *id).collect();
+        {
+            let mut jobs = lock(&self.inner.jobs);
+            for (id, spec, ..) in &batch {
+                jobs.insert(
+                    *id,
+                    Entry {
+                        state: JobState::Queued,
+                        inputs: spec.inputs.clone(),
+                        percent: None,
+                        cancel: CancellationToken::new(),
+                    },
+                );
+            }
+        }
+        self.emit(HelperMsg::Accepted { job_ids: ids.clone() });
+        self.start_dispatchers();
+        for (id, spec, pool, bytes) in batch {
+            let cancel = lock(&self.inner.jobs)[&id].cancel.clone();
+            let _ = self.inner.queues[&pool].send(Queued { id, spec, pool, bytes, cancel });
+        }
+        ids
+    }
+
+    /// Cancel one job, or all. Returns how many were active.
+    pub fn cancel(&self, id: Option<JobId>, all: bool) -> usize {
+        let mut queued = Vec::new();
+        let mut n = 0;
+        for (jid, e) in lock(&self.inner.jobs).iter() {
+            if (all || Some(*jid) == id) && !e.state.is_terminal() {
+                e.cancel.cancel();
+                n += 1;
+                if e.state == JobState::Queued {
+                    queued.push(*jid);
+                }
+            }
+        }
+        // Queued jobs end right away (the dispatcher skips them later). Running ones end when
+        // their worker has been stopped and cleaned up.
+        for jid in queued {
+            self.finish(HelperMsg::failed(jid, ErrorCode::Cancelled, Some("cancelled while queued".into())));
+        }
+        n
+    }
+
+    /// Queued and running jobs.
+    pub fn status(&self) -> Vec<JobStatus> {
+        lock(&self.inner.jobs)
+            .iter()
+            .map(|(id, e)| JobStatus {
+                job_id: *id,
+                state: e.state,
+                inputs: e.inputs.clone(),
+                percent: e.percent,
+            })
+            .collect()
+    }
+
+    /// Number of queued + running jobs (idle detection).
+    pub fn active(&self) -> usize {
+        lock(&self.inner.jobs).len()
+    }
+
+    fn set_state(&self, id: JobId, state: JobState, percent: Option<f32>) {
+        if let Some(e) = lock(&self.inner.jobs).get_mut(&id) {
+            e.state = state;
+            if percent.is_some() {
+                e.percent = percent;
+            }
+        }
+    }
+
+    fn finish(&self, msg: HelperMsg) {
+        let id = match &msg {
+            HelperMsg::Done { job_id, .. } | HelperMsg::Failed { job_id, .. } => *job_id,
+            _ => unreachable!("finish takes done/failed"),
+        };
+        // Exactly one final event per job, whoever gets here first.
+        if lock(&self.inner.jobs).remove(&id).is_some() {
+            self.emit(msg);
+        }
+    }
+
+    fn timeout_for(&self, pool: Pool, bytes: u64) -> Duration {
+        let c = &self.inner.cfg;
+        let gb = bytes as f64 / 1e9;
+        match pool {
+            Pool::Remux | Pool::VideoCpu => c.video_base + c.video_per_gb.mul_f64(gb),
+            Pool::Archive => c.other_timeout + c.archive_per_gb.mul_f64(gb),
+            _ => c.other_timeout,
+        }
+    }
+
+    async fn run_job(&self, q: Queued, _permits: (OwnedSemaphorePermit, OwnedSemaphorePermit)) {
+        let Queued { id, spec, pool, bytes, cancel } = q;
+        let failed = |code: ErrorCode, detail: String| HelperMsg::failed(id, code, Some(detail));
+        if cancel.is_cancelled() {
+            return; // cancelled during the hand-off; `cancel` already reported it
+        }
+        // 2. Disk space for this job, on top of what running jobs reserved.
+        let need = estimate(&spec, bytes);
+        let dir = output_dir(&spec);
+        let free = self.inner.cfg.fake_free_space.or_else(|| khepri_platform::free_space(&dir));
+        if let Some(free) = free
+            && let Err(e) = lock(&self.inner.ledger).reserve(need, free)
+        {
+            self.finish(failed(ErrorCode::OutOfSpace, e.to_string()));
+            return;
+        }
+        let _reservation = Release { helper: self.clone(), bytes: if free.is_some() { need } else { 0 } };
+
+        // 3. Run, retrying once on a crash.
+        let deadline = Instant::now() + self.timeout_for(pool, bytes);
+        let wj = WorkerJob { job_id: id, job: spec };
+        let mut last_crash = String::new();
+        for attempt in 1..=2 {
+            self.set_state(id, JobState::Running, Some(0.0));
+            self.emit(HelperMsg::Progress {
+                job_id: id,
+                state: JobState::Running,
+                percent: Some(0.0),
+                speed: None,
+                eta_s: None,
+            });
+            match self.run_worker(&wj, &cancel, deadline).await {
+                Attempt::Finished(msg) => return self.finish(msg),
+                Attempt::Cancelled => return self.finish(failed(ErrorCode::Cancelled, "cancelled".into())),
+                Attempt::TimedOut => {
+                    let limit = self.timeout_for(pool, bytes).as_secs();
+                    return self.finish(failed(ErrorCode::Timeout, format!("stopped after {limit} s")));
+                }
+                Attempt::Crashed(why) => last_crash = format!("attempt {attempt}: {why}"),
+            }
+        }
+        self.finish(failed(ErrorCode::WorkerCrash, last_crash));
+    }
+
+    /// Spawn one worker and follow it to the end.
+    async fn run_worker(&self, wj: &WorkerJob, cancel: &CancellationToken, deadline: Instant) -> Attempt {
+        let cfg = &self.inner.cfg;
+        let mut cmd = Command::new(&cfg.worker_exe);
+        cmd.arg("--worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .envs(cfg.worker_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return Attempt::Crashed(format!("spawn {}: {e}", cfg.worker_exe.display())),
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let line = to_line(wj);
+            // A worker that dies before reading shows up below as a crash.
+            let _ = stdin.write_all(line.as_bytes()).await;
+        }
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
+        if let Some(err) = child.stderr.take() {
+            let tail = stderr_tail.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    let mut t = lock(&tail);
+                    if t.len() == 20 {
+                        t.pop_front();
+                    }
+                    t.push_back(l);
+                }
+            });
+        }
+        let stdout = child.stdout.take().expect("piped");
+        let mut lines = BufReader::new(stdout).lines();
+        let mut partials: Vec<PathBuf> = Vec::new();
+        let mut last: Option<HelperMsg> = None;
+        let id = wj.job_id;
+
+        let ended = loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break Some(Attempt::Cancelled),
+                _ = tokio::time::sleep_until(deadline) => break Some(Attempt::TimedOut),
+                r = tokio::time::timeout(cfg.silence, lines.next_line()) => match r {
+                    Err(_) => break Some(Attempt::Crashed(format!("no output for {} s", cfg.silence.as_secs()))),
+                    Ok(Ok(Some(line))) => match from_line::<HelperMsg>(&line) {
+                        Ok(HelperMsg::Partial { path, .. }) => partials.push(path.0),
+                        Ok(HelperMsg::Progress { percent, speed, eta_s, .. }) => {
+                            self.set_state(id, JobState::Running, percent);
+                            self.emit(HelperMsg::Progress { job_id: id, state: JobState::Running, percent, speed, eta_s });
+                        }
+                        Ok(m @ (HelperMsg::Done { .. } | HelperMsg::Failed { .. })) => last = Some(m),
+                        Ok(_) => {}
+                        Err(e) => break Some(Attempt::Crashed(format!("bad worker output {line:?}: {e}"))),
+                    },
+                    Ok(Ok(None)) | Ok(Err(_)) => break None, // stdout closed: worker is exiting
+                },
+            }
+        };
+        if let Some(a) = ended {
+            self.stop(&mut child).await;
+            cleanup(&partials).await;
+            return a;
+        }
+        let status = match tokio::time::timeout(cfg.silence, child.wait()).await {
+            Ok(Ok(s)) => s,
+            _ => {
+                self.stop(&mut child).await;
+                cleanup(&partials).await;
+                return Attempt::Crashed("closed its output but did not exit".into());
+            }
+        };
+        match (status.code(), last) {
+            (Some(0), Some(m @ HelperMsg::Done { .. })) => Attempt::Finished(m),
+            // A clean failure: the worker already removed its own `.part`.
+            (Some(1), Some(m @ HelperMsg::Failed { .. })) => Attempt::Finished(m),
+            (_, _) => {
+                cleanup(&partials).await;
+                let tail: Vec<String> = lock(&stderr_tail).iter().cloned().collect();
+                Attempt::Crashed(format!("exit {status}; stderr: {}", tail.join(" | ")))
+            }
+        }
+    }
+
+    /// Ask the worker to stop; kill it if it is still there after the grace period.
+    async fn stop(&self, child: &mut Child) {
+        if let Some(pid) = child.id() {
+            khepri_platform::request_stop(pid);
+        }
+        if tokio::time::timeout(self.inner.cfg.stop_grace, child.wait()).await.is_err() {
+            let _ = child.kill().await;
+        }
+    }
+}
+
+/// Releases a job's disk reservation when the job ends, whatever the outcome.
+struct Release {
+    helper: Helper,
+    bytes: u64,
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        lock(&self.helper.inner.ledger).release(self.bytes);
+    }
+}
+
+/// Delete `.part` files and staging folders a stopped worker left behind.
+async fn cleanup(paths: &[PathBuf]) {
+    let paths = paths.to_vec();
+    let _ = tokio::task::spawn_blocking(move || {
+        for p in paths {
+            match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.is_dir() => {
+                    let _ = std::fs::remove_dir_all(&p);
+                }
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&p);
+                }
+                Err(_) => {}
+            }
+        }
+    })
+    .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(op: Op, inputs: &[&str], target: Option<&str>) -> JobSpec {
+        JobSpec {
+            op,
+            inputs: inputs.iter().map(|p| PathBuf::from(p).into()).collect(),
+            target: target.map(str::to_owned),
+            options: serde_json::Map::new(),
+            tool: None,
+            params: None,
+        }
+    }
+
+    #[test]
+    fn pools_by_kind() {
+        assert_eq!(pool_for(&spec(Op::Convert, &["a.png"], Some("webp"))), Pool::PerCore);
+        assert_eq!(pool_for(&spec(Op::Convert, &["a.MKV"], Some("mp4"))), Pool::Remux);
+        assert_eq!(pool_for(&spec(Op::Convert, &["a.mp4"], Some("mp3"))), Pool::PerCore);
+        assert_eq!(pool_for(&spec(Op::Convert, &["a.mp4"], Some("gif"))), Pool::VideoCpu);
+        assert_eq!(pool_for(&spec(Op::Convert, &["a.gif"], Some("mp4"))), Pool::VideoCpu);
+        assert_eq!(pool_for(&spec(Op::Convert, &["a.csv"], Some("xlsx"))), Pool::Docs);
+        assert_eq!(pool_for(&spec(Op::Extract, &["a.tar.gz"], None)), Pool::Archive);
+        assert_eq!(ext_format(Path::new("/x/b.TAR.ZST")), Some(Format::Zstd));
+    }
+
+    #[test]
+    fn convert_and_extract_split_per_file() {
+        assert_eq!(split(spec(Op::Convert, &["a.png", "b.png"], Some("jpg"))).len(), 2);
+        assert_eq!(split(spec(Op::Extract, &["a.zip", "b.zip"], None)).len(), 2);
+        assert_eq!(split(spec(Op::Compress, &["a", "b"], Some("zip"))).len(), 1);
+    }
+
+    #[test]
+    fn timeouts_follow_the_spec() {
+        let h = Helper::new(Config::new(PathBuf::from("khepri")));
+        assert_eq!(h.timeout_for(Pool::PerCore, 5_000_000_000), Duration::from_secs(120));
+        assert_eq!(h.timeout_for(Pool::Remux, 2_000_000_000), Duration::from_secs(600 + 240));
+        assert_eq!(h.timeout_for(Pool::Archive, 10_000_000_000), Duration::from_secs(120 + 600));
+    }
+}
