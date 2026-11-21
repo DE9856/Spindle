@@ -9,13 +9,13 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Current work
 - Goal: Phase 2: helper + IPC + GNOME menu, then Windows menu + CI Windows build.
-- Plan: none yet for phase 2. Finished: `history/plan-2026-11-21-phase1.md`, `history/plan-2026-11-21-perf.md`.
+- Plan: `PLAN.md` phase 2 (confirmed), step 1 of 13. Finished: `history/plan-2026-11-21-phase1.md`, `history/plan-2026-11-21-perf.md`.
 - Done: Phase 1 + perf pass (2026-11-21; results in `perf.md`).
 - In progress: nothing; perf pass not yet committed (user commits); CI not yet run.
 - Next:
-  1. Write `PLAN.md` for phase 2 with the user: helper process (`khepri --helper`), IPC (`interprocess`, NDJSON `protocol`), queue + pools, `khepri enqueue`, idle exit, history DB.
-  2. GNOME menu `integrations/nautilus/khepri_menu.py` (calls `khepri enqueue` / `khepri targets --mime`).
-  3. Windows: menu registry, platform impl split into `platform/{linux,windows}.rs` behind one trait, CI windows-latest job.
+  1. `PLAN.md` step 1: `khepri --worker` (JobSpec on stdin, NDJSON events on stdout, heartbeat).
+  2. Step 2: helper core in `crates/helper` (tokio): queue, pools, spawn workers, timeouts, retry, cancel.
+  3. Step 3: IPC socket, on-demand start, idle exit.
 - Blockers / open questions: first CI run; real `.heic`; report rs-vips/rsmpeg NULL-slice bugs?; repo name (see `design.md`).
 - Updated: 2026-11-21 by Claude.
 
@@ -34,7 +34,7 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 - Before making the repo public: add `.project-memory/` to `.gitignore` and `git rm -r --cached` it.
 
 ## Topics
-- `PLAN.md`: the current build plan (none now); read before starting or finishing a step.
+- `PLAN.md`: the current build plan; read before starting or finishing a step.
 - `perf.md`: Phase 1 speed measurements + bottlenecks (startup, encoders, 7z, fsync). Read before perf work.
 - `design.md`: design-doc rationale, rejected alternatives, licensing notes, open questions. Read before tech-stack/licensing decisions.
 - `history/`: what happened and why, one file per day; `history/SUMMARY.md` is one line per month. Search it, don't read it all (see RULES.md).

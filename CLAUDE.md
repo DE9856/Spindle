@@ -20,14 +20,14 @@ crates/helper    queue, per-category pools, GPU probe, worker supervision, IPC s
 crates/platform  trait: register_menu, ipc_listen, sandbox_worker, notify, detect_office
 crates/app       Slint UI
 crates/khepri    single binary: CLI | launcher | --helper | --worker
-integrations/nautilus/khepri_menu.py   GNOME Files ext (nautilus-python), no logic: calls `khepri enqueue`, `khepri targets --mime`
+integrations/nautilus/khepri_menu.py   GNOME Files ext (nautilus-python), no logic: reads cached `khepri targets --dump`, calls `khepri enqueue`
 packaging/{windows,fedora}             WiX MSI; RPM + AppImage
 ```
 
 ## Runtime model
 - Frontend -> helper over IPC (`interprocess`): Windows `\\.\pipe\khepri-<user>`, Linux `$XDG_RUNTIME_DIR/khepri.sock`. JSON (serde) messages.
 - Helper: one per session, started on demand by any frontend, exits after 5 min idle (configurable), stays alive while app open. Emits progress events.
-- Worker: one job per process. Crash = one failed job; helper retries once.
+- Worker: one job per process (`khepri --worker`, unsandboxed until phase 4). Crash = one failed job; helper retries once. CLI convert/extract/compress also go through the helper.
 - Pools: images/audio = 1 per core; video GPU = 2-3; video CPU = 1; remux = 2; archives = 2; docs = 1 per warm Office instance. FIFO; shortest video first when batched.
 
 ## Protocol (types in `core`, serde)
@@ -104,7 +104,7 @@ Stream entries to disk in chunks; never read a whole file into RAM.
 
 ## Menus
 - Windows: HKCU registry, `SystemFileAssociations\.<ext>\shell\Khepri`, `SubCommands=""`, `MultiSelectModel=Player`, numbered subkeys for order, command `khepri.exe enqueue --to <fmt> "%1"`. Appears under "Show more options". No admin.
-- GNOME: `~/.local/share/nautilus-python/extensions/khepri_menu.py`, `Nautilus.MenuProvider.get_file_items(files)`, submenu by MIME, whole selection in one call, non-blocking. Needs `nautilus-python`; restart with `nautilus -q`.
+- GNOME: `~/.local/share/nautilus-python/extensions/khepri_menu.py`, `Nautilus.MenuProvider.get_file_items(files)`, submenu by MIME from a cached `khepri targets --dump` (refreshed per version), whole selection in one call, non-blocking. Needs `nautilus-python`; restart with `nautilus -q`.
 
 ## Desktop app (Slint)
 Screens: Convert (drop zone, per-file target dropdown), Queue (progress/cancel/retry/show in folder), History, Tools (panels: trim timeline, PDF page grid, archive peek, rename preview, file info), Settings (+ watch folders) (quality preset Fast/Balanced/Smallest, output rule, idle timeout, caps, menu toggle), About (engines, GPU encoders, Office engine, Slint attribution - required by licence). Follows system theme. Single instance. Closing app never cancels jobs.
