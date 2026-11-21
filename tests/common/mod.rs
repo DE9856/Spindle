@@ -19,10 +19,16 @@ pub enum Outcome {
 
 /// Run `khepri --json <args>` in `cwd`; returns the last done/failed event.
 pub fn khepri(cwd: &Path, args: &[&std::ffi::OsStr]) -> Outcome {
+    khepri_env(cwd, args, &[])
+}
+
+/// Same, with extra environment variables.
+pub fn khepri_env(cwd: &Path, args: &[&std::ffi::OsStr], env: &[(&str, &str)]) -> Outcome {
     let out = Command::new(env!("CARGO_BIN_EXE_khepri"))
         .current_dir(cwd)
         .arg("--json")
         .args(args)
+        .envs(env.iter().copied())
         .output()
         .expect("run khepri");
     let stdout = String::from_utf8_lossy(&out.stdout);

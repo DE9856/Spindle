@@ -79,8 +79,8 @@ impl fmt::Display for ErrorCode {
 }
 
 impl From<&crate::safety::SafetyError> for ErrorCode {
-    fn from(_: &crate::safety::SafetyError) -> Self {
-        ErrorCode::SafetyRefused
+    fn from(e: &crate::safety::SafetyError) -> Self {
+        e.code()
     }
 }
 

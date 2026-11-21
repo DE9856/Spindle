@@ -35,6 +35,9 @@ pub struct ExtractOptions<'a> {
     /// File name for a bare compressed file (`notes.txt.gz` -> `notes.txt`).
     pub raw_name: &'a OsStr,
     pub password: Option<&'a str>,
+    /// Bytes that may be written before the disk drops below the free-space margin
+    /// (`khepri_core::space::write_limit`); `None` = unknown.
+    pub disk_limit: Option<u64>,
 }
 
 /// Result of an extraction.
@@ -49,8 +52,9 @@ pub struct Extracted {
     pub raw: bool,
 }
 
+/// `safety_refused`, or `out_of_space` when the disk limit was hit.
 fn safety(e: SafetyError) -> EngineError {
-    EngineError::new(ErrorCode::SafetyRefused, e.to_string())
+    EngineError::new(e.code(), e.to_string())
 }
 
 fn unsafe_entry(name: &str, e: EntryError) -> EngineError {
@@ -62,7 +66,12 @@ fn io_err(what: &Path) -> impl Fn(std::io::Error) -> EngineError + '_ {
 }
 
 /// Rule 1 from headers, for formats with a central index (skipping data is a seek).
-fn prescan(input: Box<dyn Input>, format: Format, caps: &Caps) -> Result<Box<dyn Input>, EngineError> {
+fn prescan(
+    input: Box<dyn Input>,
+    format: Format,
+    caps: &Caps,
+    budget: &Budget,
+) -> Result<Box<dyn Input>, EngineError> {
     let mut r = Reader::open(input, format, None)?;
     let mut d = Declared::default();
     while let Some(e) = r.next_entry()? {
@@ -77,6 +86,7 @@ fn prescan(input: Box<dyn Input>, format: Format, caps: &Caps) -> Result<Box<dyn
         input.seek(SeekFrom::End(0)).map_err(|e| EngineError::new(io_code(&e), e.to_string()))?;
     input.seek(SeekFrom::Start(0)).map_err(|e| EngineError::new(io_code(&e), e.to_string()))?;
     precheck(&d, caps).map_err(safety)?;
+    budget.check_declared(d.total_uncompressed).map_err(safety)?;
     Ok(input)
 }
 
@@ -149,13 +159,15 @@ impl Extraction<'_> {
     }
 
     fn write_file(&mut self, e: &Entry, at: &Path, progress: &mut dyn Progress) -> Result<(), EngineError> {
-        if let Some(size) = e.size
-            && size > self.budget.remaining()
-        {
-            return Err(safety(SafetyError::TooLarge {
-                declared: size,
-                cap: self.opts.caps.max_total_bytes,
-            }));
+        if let Some(size) = e.size {
+            let after = self.budget.written().saturating_add(size);
+            self.budget.check_declared(after).map_err(safety)?;
+            if size > self.budget.remaining() {
+                return Err(safety(SafetyError::TooLarge {
+                    declared: size,
+                    cap: self.opts.caps.max_total_bytes,
+                }));
+            }
         }
         mkparent(at)?;
         clear_slot(at)?;
@@ -264,8 +276,9 @@ pub fn extract(
     progress: &mut dyn Progress,
 ) -> Result<Extracted, EngineError> {
     let format = detected.format;
+    let budget = Budget::new(opts.caps).with_disk_limit(opts.disk_limit);
     let mut input = match format {
-        Format::Zip | Format::Iso => prescan(input, format, &opts.caps)?,
+        Format::Zip | Format::Iso => prescan(input, format, &opts.caps, &budget)?,
         _ => input,
     };
     let archive_bytes = input.seek(SeekFrom::End(0)).and_then(|n| input.seek(SeekFrom::Start(0)).map(|_| n));
@@ -275,7 +288,7 @@ pub fn extract(
         r,
         dest,
         opts,
-        budget: Budget::new(opts.caps),
+        budget,
         guard: ExtractGuard::new(opts.rules),
         buf: vec![0; CHUNK],
         out: Extracted { method: "libarchive".into(), files: 0, bytes: 0, skipped: 0, raw: false },

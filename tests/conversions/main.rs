@@ -8,7 +8,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{Outcome, fixtures, image_dims, khepri, probe_av, tree};
+use common::{Outcome, fixtures, image_dims, khepri, khepri_env, probe_av, tree};
 use khepri_core::matrix::Capabilities;
 use khepri_core::{Category, Detected, Format, convert_targets, detect};
 use std::ffi::OsStr;
@@ -275,4 +275,38 @@ fn every_archive_fixture_extracts() {
         }
         assert!(!tree(tmp.path()).iter().any(|p| p.contains(".part")), "{n}: staging left");
     }
+}
+
+/// Free space via the debug-only `KHEPRI_FAKE_FREE_SPACE`: 1 GB margin + `extra` bytes.
+fn with_free(extra: u64, file: &str, args: &[&str]) -> (Outcome, Vec<String>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let name = Path::new(file).file_name().unwrap();
+    fs::copy(fixtures().join(file), tmp.path().join(name)).unwrap();
+    let free = (khepri_core::space::MARGIN + extra).to_string();
+    let mut a: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    a.push(name);
+    let out = khepri_env(tmp.path(), &a, &[("KHEPRI_FAKE_FREE_SPACE", &free)]);
+    (out, tree(tmp.path()))
+}
+
+#[test]
+fn out_of_space_is_refused_before_starting() {
+    // photo.png is ~210 KB; estimate 3x = ~640 KB > 100 KB.
+    let (out, left) = with_free(100_000, "images/photo.png", &["convert", "--to", "jpg"]);
+    assert!(matches!(&out, Outcome::Failed { code, .. } if code == "out_of_space"), "{out:?}");
+    assert_eq!(left, ["photo.png"]);
+    let (out, left) = with_free(1_000, "archives/sample.tar.zst", &["extract"]);
+    assert!(matches!(&out, Outcome::Failed { code, .. } if code == "out_of_space"), "{out:?}");
+    assert_eq!(left, ["sample.tar.zst"]);
+}
+
+#[test]
+fn output_that_outgrows_its_estimate_stops_at_the_margin() {
+    // photo.jpg (~7 KB) -> BMP: estimate 12x = ~90 KB passes 100 KB, but the BMP is ~230 KB.
+    let (out, left) = with_free(100_000, "images/photo.jpg", &["convert", "--to", "bmp"]);
+    assert!(matches!(&out, Outcome::Failed { code, .. } if code == "out_of_space"), "{out:?}");
+    assert_eq!(left, ["photo.jpg"], "no partial output");
+    // Plenty of room: works.
+    let (out, _) = with_free(10_000_000, "images/photo.jpg", &["convert", "--to", "bmp"]);
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
 }

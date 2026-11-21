@@ -8,15 +8,15 @@ Spec: `CLAUDE.md` (working summary, authoritative for day-to-day) + `docs/Khepri
 Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (local, private); `.project-memory/` is committed now and goes into `.gitignore` before the repo is made public.
 
 ## Current work
-- Goal: Phase 1: core + CLI (detection, images, audio, remux-only video, archives + safety).
-- Plan: `PLAN.md`, step 9 of 9.
-- Done: workspace + `crates/core` (36 tests); CLI `crates/khepri` (9 tests); image engine (12 tests); archive engine own libarchive FFI (14 tests); audio engine via rsmpeg (8 tests); video remux (7 tests); fixtures + CLI suites `tests/{conversions,safety}` (341 pairs, 24 malicious) (2026-11-21).
-- In progress: nothing; fixtures + suites not yet committed (user commits).
+- Goal: Phase 2: helper + IPC + GNOME menu, then Windows menu + CI Windows build (`CLAUDE.md` Phases).
+- Plan: none yet for phase 2 (phase 1 plan: `history/plan-2026-11-21-phase1.md`, all done).
+- Done: Phase 1 (2026-11-21): core, CLI, engines (image/archive/audio/video remux), fixtures + CLI suites (341 pairs, 24 malicious), free-space checks, CI workflow file.
+- In progress: nothing; step 9 not yet committed; CI not yet run (user pushes to GitHub).
 - Next:
-  1. Step 9: free-space pre-flight estimates in `core` (CLAUDE.md "Paths + disk") + wire into jobs (out_of_space before starting).
-  2. Step 9: GitHub Actions CI workflow (Fedora container; fmt, clippy, test, audit, deny) — user pushes; Windows job after phase 2.
-  3. Then Phase 1 wrap-up: re-baseline perf, update CLAUDE.md `Current` phase; test HEIC with a real iPhone file (drop into `tests/fixtures/images/`).
-- Blockers / open questions: most-used conversions; repo name + domain (see `design.md`).
+  1. Write `PLAN.md` for phase 2 with the user: helper process (`khepri --helper`), IPC (`interprocess`, NDJSON `protocol`), queue + pools, `khepri enqueue`, idle exit, history DB.
+  2. GNOME menu `integrations/nautilus/khepri_menu.py` (calls `khepri enqueue` / `khepri targets --mime`).
+  3. Windows: menu registry, platform impl split into `platform/{linux,windows}.rs` behind one trait, CI windows-latest job.
+- Blockers / open questions: first CI run result; real `.heic` fixture; report rs-vips/rsmpeg NULL-slice bugs upstream?; most-used conversions; repo name + domain (see `design.md`).
 - Updated: 2026-11-21 by Claude.
 
 ## Rules & gotchas
@@ -33,6 +33,6 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 - Before making the repo public: add `.project-memory/` to `.gitignore` and `git rm -r --cached` it.
 
 ## Topics
-- `PLAN.md`: the build plan; read before starting or finishing a step.
+- `PLAN.md`: the build plan when one exists; read before starting or finishing a step.
 - `design.md`: design-doc rationale, rejected alternatives, licensing notes, open questions. Read before tech-stack/licensing decisions.
 - `history/`: what happened and why, one file per day; `history/SUMMARY.md` is one line per month. Search it, don't read it all (see RULES.md).

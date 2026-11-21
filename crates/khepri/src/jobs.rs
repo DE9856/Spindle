@@ -2,11 +2,13 @@
 //! commit the output. In phase 1 the CLI calls these directly; from phase 4 the engine part
 //! runs inside the sandboxed worker.
 
+use crate::limit::LimitedOutput;
 use crate::output::{OutputError, PendingDir, PendingFile};
 use khepri_core::format::DETECT_HEAD_LEN;
 use khepri_core::matrix::{can_convert, can_extract};
 use khepri_core::paths::{free_path, output_stem};
 use khepri_core::safety::Caps;
+use khepri_core::space;
 use khepri_core::{ArchiveKind, Detected, ErrorCode, Format, detect};
 use khepri_engines::{self as engines, EngineError, ExtractOptions, Options, Progress};
 use khepri_platform::{PATH_RULES, capabilities};
@@ -95,6 +97,36 @@ pub fn open_input(path: &Path) -> Result<Opened, Failure> {
     Ok(Opened { file, meta, detected })
 }
 
+/// Free space of the volume holding `dir`. Debug builds honour `KHEPRI_FAKE_FREE_SPACE`
+/// (bytes) so tests can exercise `out_of_space` without filling a disk.
+fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(debug_assertions)]
+    if let Some(v) = std::env::var_os("KHEPRI_FAKE_FREE_SPACE").and_then(|v| v.to_str()?.parse().ok()) {
+        return Some(v);
+    }
+    khepri_platform::free_space(dir)
+}
+
+/// Pre-flight check (estimate + 1 GB margin). Returns the hard write limit for the engine,
+/// or `None` when the OS can't report free space (then only the engines' own caps apply).
+fn preflight(dir: &Path, job: space::Job) -> Result<Option<u64>, Failure> {
+    let Some(free) = free_space(dir) else { return Ok(None) };
+    space::check(space::estimate(job), free)
+        .map_err(|e| Failure::new(ErrorCode::OutOfSpace, e.to_string()))?;
+    Ok(Some(space::write_limit(free)))
+}
+
+/// Total size of files under `p` (not following links).
+fn tree_size(p: &Path) -> u64 {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => std::fs::read_dir(p)
+            .map(|rd| rd.filter_map(Result::ok).map(|e| tree_size(&e.path())).sum())
+            .unwrap_or(0),
+        Ok(m) if m.is_file() => m.len(),
+        _ => 0,
+    }
+}
+
 fn parent_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new(""))
 }
@@ -113,8 +145,10 @@ pub fn convert(path: &Path, target: Format, progress: &mut dyn Progress) -> Resu
         ));
     }
     let stem = output_stem(path).ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
+    let job = space::Job::Convert { from, to: target, in_bytes: input.meta.len() };
+    let limit = preflight(parent_dir(path), job)?;
     let mut out = PendingFile::create(parent_dir(path), stem, target.ext(), PATH_RULES)?;
-    let writer = Box::new(out.file().try_clone()?);
+    let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit.unwrap_or(u64::MAX))?);
     let outcome =
         engines::convert(Box::new(input.file), input.detected, target, &Options::new(), writer, progress)?;
     let out_bytes = out.file().metadata()?.len();
@@ -170,8 +204,11 @@ pub fn extract(
     }
     let stem = output_stem(path).ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
     let dir = into.unwrap_or(parent_dir(path));
+    // Declared size is checked by the engine (ZIP/ISO headers); here: 3x the archive.
+    let disk_limit = preflight(dir, space::Job::Extract { in_bytes: input.meta.len(), declared: None })?;
     let staging = PendingDir::create(dir, stem, PATH_RULES)?;
-    let opts = ExtractOptions { caps: Caps::default(), rules: PATH_RULES, raw_name: stem, password };
+    let opts =
+        ExtractOptions { caps: Caps::default(), rules: PATH_RULES, raw_name: stem, password, disk_limit };
     let done = engines::extract(Box::new(input.file), input.detected, staging.path(), &opts, progress)?;
 
     let top: Vec<PathBuf> =
@@ -211,15 +248,15 @@ fn archive_stem(paths: &[PathBuf]) -> OsString {
 
 pub fn compress(paths: &[PathBuf], kind: ArchiveKind, progress: &mut dyn Progress) -> Result<Done, Failure> {
     let start = Instant::now();
-    let mut in_bytes = 0;
     for p in paths {
-        let meta = std::fs::symlink_metadata(p)
+        std::fs::symlink_metadata(p)
             .map_err(|e| Failure::new(io_code(&e), format!("{}: {e}", p.display())))?;
-        in_bytes += if meta.is_file() { meta.len() } else { 0 };
     }
+    let in_bytes: u64 = paths.iter().map(|p| tree_size(p)).sum();
     let first = paths.first().ok_or_else(|| Failure::new(ErrorCode::PathError, "nothing to compress"))?;
+    let limit = preflight(parent_dir(first), space::Job::Compress { total: in_bytes })?;
     let mut out = PendingFile::create(parent_dir(first), &archive_stem(paths), kind.ext(), PATH_RULES)?;
-    let writer = Box::new(out.file().try_clone()?);
+    let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit.unwrap_or(u64::MAX))?);
     let outcome = engines::compress(paths, kind, writer, progress)?;
     let out_bytes = out.file().metadata()?.len();
     let output = out.commit(None)?;

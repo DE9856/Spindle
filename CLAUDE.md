@@ -115,8 +115,8 @@ Screens: Convert (drop zone, per-file target dropdown), Queue (progress/cancel/r
 - Release: MSI + portable zip (Windows); RPM + AppImage (build AppImage on older glibc base).
 
 ## Phases (update `Current` as work progresses)
-1. Core + CLI: detection, images, audio, remux-only video, archives + safety. <- Current
-2. Helper + IPC + GNOME menu, then Windows menu + CI Windows build.
+1. Core + CLI: detection, images, audio, remux-only video, archives + safety. (done 2026-11-21)
+2. Helper + IPC + GNOME menu, then Windows menu + CI Windows build. <- Current
 3. GPU probe/encoders, OpenH264/SVT-AV1 fallback, pools, GIF both ways.
 4. Sandboxed workers (Job Objects; Landlock/seccomp/cgroups), timeouts, crash recovery.
 5. Slint app. 6. Docs (built-in tier, then Office detection). 7. Packaging + releases.

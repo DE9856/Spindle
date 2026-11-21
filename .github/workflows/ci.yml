@@ -1,0 +1,60 @@
+# CI gates from CLAUDE.md: fmt --check, clippy -D warnings, tests, cargo audit, cargo deny.
+# Fedora job now; the Windows job (windows-latest) arrives with phase 2.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fedora:
+    runs-on: ubuntu-latest
+    container: fedora:44
+    timeout-minutes: 45
+    steps:
+      - name: System packages (libvips, libarchive, FFmpeg from RPM Fusion)
+        run: |
+          dnf install -y --setopt=install_weak_deps=False git gcc clang pkgconf curl tar xz
+          dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+          # RPM Fusion FFmpeg (GPL build: CI/test fixtures only, never shipped; see CLAUDE.md).
+          dnf install -y --allowerasing ffmpeg ffmpeg-devel
+          dnf install -y vips-devel libarchive-devel
+
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy,rustfmt
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: fmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test --workspace
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
+
+      - name: "cargo deny (licences: no GPL; sources; bans)"
+        run: cargo deny check
+
+      - name: cargo audit
+        run: cargo audit

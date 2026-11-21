@@ -7,6 +7,7 @@ pub mod matrix;
 pub mod paths;
 pub mod protocol;
 pub mod safety;
+pub mod space;
 
 pub use error::ErrorCode;
 pub use format::{Category, Detected, Format, detect};

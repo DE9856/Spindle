@@ -2,6 +2,7 @@
 //! `enqueue` (menus -> helper), `--helper` and `--worker`.
 
 mod jobs;
+mod limit;
 mod output;
 mod report;
 

@@ -473,6 +473,8 @@ name = "khepri-platform"
 version = "0.1.0"
 dependencies = [
  "khepri-core",
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]

@@ -145,7 +145,8 @@ fn run_caps(bytes: Vec<u8>, name: &str, caps: Caps) -> Run {
     let dest = tmp.path().join("out");
     fs::create_dir(&dest).unwrap();
     let detected = detect(&bytes, Some(OsStr::new(name))).expect("detected");
-    let opts = ExtractOptions { caps, rules: RULES, raw_name: OsStr::new("data"), password: None };
+    let opts =
+        ExtractOptions { caps, rules: RULES, raw_name: OsStr::new("data"), password: None, disk_limit: None };
     let result = extract(Box::new(Cursor::new(bytes)), detected, &dest, &opts, &mut |_| {});
     Run { tmp, result }
 }
@@ -401,6 +402,27 @@ fn compression_bombs_stop_while_streaming() {
     let caps = Caps { max_total_bytes: 1_000_000, ..Caps::default() };
     let r = run_caps(pack(&[zeros], ArchiveKind::TarZst), "bomb.tar.zst", caps);
     assert_eq!(r.code(), ErrorCode::SafetyRefused);
+}
+
+#[test]
+fn disk_limit_gives_out_of_space() {
+    let src = tempfile::tempdir().unwrap();
+    let f = src.path().join("big.bin");
+    fs::write(&f, (0..=255u8).cycle().take(300_000).collect::<Vec<_>>()).unwrap();
+    for kind in [ArchiveKind::Zip, ArchiveKind::TarZst] {
+        let bytes = pack(std::slice::from_ref(&f), kind);
+        let tmp = tempfile::tempdir().unwrap();
+        let detected = detect(&bytes, None).unwrap();
+        let opts = ExtractOptions {
+            caps: Caps::default(),
+            rules: RULES,
+            raw_name: OsStr::new("data"),
+            password: None,
+            disk_limit: Some(100_000),
+        };
+        let e = extract(Box::new(Cursor::new(bytes)), detected, tmp.path(), &opts, &mut |_| {}).unwrap_err();
+        assert_eq!(e.code, ErrorCode::OutOfSpace, "{kind:?}: {e}");
+    }
 }
 
 #[test]

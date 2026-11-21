@@ -36,6 +36,19 @@ pub enum SafetyError {
     TooManyEntries { entries: u64, cap: u64 },
     #[error("compression ratio {ratio:.0}x (limit {cap:.0}x)")]
     RatioTooHigh { ratio: f64, cap: f64 },
+    /// Not a safety problem: the output volume would drop below the free-space margin.
+    #[error("would write {need} bytes; only {limit} may be written on this disk")]
+    OutOfSpace { need: u64, limit: u64 },
+}
+
+impl SafetyError {
+    /// `out_of_space` for [`SafetyError::OutOfSpace`], `safety_refused` for the rest.
+    pub fn code(&self) -> crate::ErrorCode {
+        match self {
+            SafetyError::OutOfSpace { .. } => crate::ErrorCode::OutOfSpace,
+            _ => crate::ErrorCode::SafetyRefused,
+        }
+    }
 }
 
 /// What the archive headers claim, collected before writing anything.
@@ -71,11 +84,27 @@ pub struct Budget {
     caps: Caps,
     written: u64,
     entries: u64,
+    /// Free space we may use (see `space::write_limit`), if known.
+    disk_limit: Option<u64>,
 }
 
 impl Budget {
     pub fn new(caps: Caps) -> Self {
-        Budget { caps, written: 0, entries: 0 }
+        Budget { caps, written: 0, entries: 0, disk_limit: None }
+    }
+
+    /// Also stop before the output disk drops below the free-space margin.
+    pub fn with_disk_limit(mut self, limit: Option<u64>) -> Self {
+        self.disk_limit = limit;
+        self
+    }
+
+    /// Declared total vs. the disk limit (pre-check, for archives with an index).
+    pub fn check_declared(&self, declared: u64) -> Result<(), SafetyError> {
+        match self.disk_limit {
+            Some(limit) if declared > limit => Err(SafetyError::OutOfSpace { need: declared, limit }),
+            _ => Ok(()),
+        }
     }
 
     /// Call before writing each chunk. On error, stop and delete the partial entry.
@@ -83,6 +112,11 @@ impl Budget {
         let next = self.written.saturating_add(n);
         if next > self.caps.max_total_bytes {
             return Err(SafetyError::TooLarge { declared: next, cap: self.caps.max_total_bytes });
+        }
+        if let Some(limit) = self.disk_limit
+            && next > limit
+        {
+            return Err(SafetyError::OutOfSpace { need: next, limit });
         }
         self.written = next;
         Ok(())
@@ -112,9 +146,10 @@ impl Budget {
         Ok(())
     }
 
-    /// Bytes that may still be written.
+    /// Bytes that may still be written (cap and disk limit).
     pub fn remaining(&self) -> u64 {
-        self.caps.max_total_bytes - self.written
+        let cap = self.caps.max_total_bytes.min(self.disk_limit.unwrap_or(u64::MAX));
+        cap.saturating_sub(self.written)
     }
 
     pub fn written(&self) -> u64 {
@@ -173,6 +208,21 @@ mod tests {
         assert!(matches!(b.check_ratio(100), Err(SafetyError::RatioTooHigh { .. })));
         assert!(b.check_ratio(0).is_err());
         assert_eq!(b.remaining(), caps.max_total_bytes - 2000);
+    }
+
+    #[test]
+    fn disk_limit_is_out_of_space_not_safety() {
+        let mut b = Budget::new(Caps::default()).with_disk_limit(Some(100));
+        assert_eq!(b.check_declared(101).unwrap_err().code(), crate::ErrorCode::OutOfSpace);
+        b.add_bytes(100).unwrap();
+        let e = b.add_bytes(1).unwrap_err();
+        assert_eq!(e, SafetyError::OutOfSpace { need: 101, limit: 100 });
+        assert_eq!(e.code(), crate::ErrorCode::OutOfSpace);
+        assert_eq!(b.remaining(), 0);
+        assert_eq!(
+            SafetyError::TooManyEntries { entries: 1, cap: 0 }.code(),
+            crate::ErrorCode::SafetyRefused
+        );
     }
 
     #[test]
