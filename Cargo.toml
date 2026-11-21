@@ -18,6 +18,7 @@ clap = { version = "4.6", features = ["derive"] }
 pkg-config = "0.3"
 image = { version = "0.25", default-features = false, features = ["bmp", "ico", "png"] }
 rs-vips = "0.7"
+rsmpeg = { version = "0.18", default-features = false, features = ["ffmpeg8", "link_system_ffmpeg"] }
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

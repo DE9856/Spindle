@@ -9,12 +9,12 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Current work
 - Goal: Phase 1: core + CLI (detection, images, audio, remux-only video, archives + safety).
-- Plan: `PLAN.md`, step 6 of 9.
-- Done: workspace + `crates/core` (36 tests); CLI `crates/khepri` (9 tests); image engine (12 tests); archive engine `crates/engines/src/archive/` own libarchive FFI (14 tests); audio/video stubs (2026-11-21).
-- In progress: nothing; archive engine not yet committed (user commits).
+- Plan: `PLAN.md`, step 7 of 9.
+- Done: workspace + `crates/core` (36 tests); CLI `crates/khepri` (9 tests); image engine (12 tests); archive engine own libarchive FFI (14 tests); audio engine `crates/engines/src/audio.rs` via rsmpeg (8 tests); video stub (2026-11-21).
+- In progress: nothing; audio engine not yet committed (user commits).
 - Next:
-  1. Audio engine (FFmpeg libs via AVIOContext): pick binding crate (licence!), probe, remux when codec fits, encode MP3/AAC/Opus/Vorbis/FLAC/WAV.
-  2. Remux-only video (stream copy when target container accepts codecs).
+  1. Remux-only video in `crates/engines/src/video.rs`: reuse audio.rs IO/demuxer helpers; copy all streams the target container accepts, else unsupported (encoding = phase 3).
+  2. Step 8: `scripts/make-fixtures` + `tests/conversions/` + `tests/safety/` via CLI.
   3. Test HEIC decode with a real iPhone file (ask user).
 - Blockers / open questions: most-used conversions; repo name + domain (see `design.md`).
 - Updated: 2026-11-21 by Claude.
@@ -24,6 +24,7 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 - Dev box: Fedora 44, Rust via rustup (`source ~/.cargo/env`). `cargo-deny`/`cargo-audit` not installed yet.
 - To read `docs/*.pdf` use `pdftotext -layout`.
 - User does all git commits/GitHub work; Claude drafts one-line commit messages only.
+- FFmpeg: bindings vendored in `third_party/ffmpeg/` (see README there); dev FFmpeg is GPL+nonfree, so always pick encoders by name.
 - C libs + Rust's "C" locale: non-ASCII names break libarchive; archive threads use `uselocale(C.UTF-8)` (`archive/handle.rs`).
 - libimagequant is GPLv3: use an MIT quantizer for lossy PNG. Fedora's libvips links it (GIF save): bundled vips (AppImage/Windows) must be built without it.
 - Public release, own code `MIT OR Apache-2.0`: set `license` in every crate, add LICENSE-MIT + LICENSE-APACHE.

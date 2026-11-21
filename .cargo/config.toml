@@ -1,0 +1,3 @@
+[env]
+# See third_party/ffmpeg/README.md
+FFMPEG_BINDING_PATH = { value = "third_party/ffmpeg/binding-ffmpeg-8.1.rs", relative = true }

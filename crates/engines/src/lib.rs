@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 pub mod archive;
+pub mod audio;
 pub mod image;
 
 pub use archive::{ExtractOptions, Extracted};
@@ -150,6 +151,9 @@ pub fn convert(
         || target == Format::Pdf && detected.format.category() == Image
     {
         return image::convert(input, detected, target, options, output, progress);
+    }
+    if target.category() == Audio && matches!(detected.format.category(), Audio | Video) {
+        return audio::convert(input, detected, target, options, output, progress);
     }
     let _ = (input, target, options, output, progress);
     Err(match detected.format.category() {

@@ -7,7 +7,7 @@ Created 2026-11-21 · Updated 2026-11-21
 - [x] 3. CLI skeleton in `crates/khepri`: `convert|extract|compress|targets|info` (clap), detection wired, `.part` + rename, mtime copy
 - [x] 4. Images engine (rs-vips; ICO/BMP via `image`); EXIF orientation; 100 MP cap. Left: image->PDF (with PDF engine), HEIC decode untested (need real iPhone file)
 - [x] 5. Archives engine (own libarchive FFI, callbacks) + `ExtractGuard`/`Budget`; extract + create zip/7z/tar.gz/tar.zst. Left: Mark of the Web (Windows), cancel keeps N of M, encrypted-ZIP test fixture
-- [ ] 6. Audio engine (FFmpeg libs via AVIOContext): probe, remux when codec fits, encode LAME/AAC/Opus/Vorbis/FLAC/WAV
+- [x] 6. Audio engine (rsmpeg, custom AVIOContext): probe, remux when codec fits, encode LAME/AAC/Opus/Vorbis/FLAC/WAV. Left: cover art (attached pictures) not copied; FFmpeg log -> own log
 - [ ] 7. Video remux-only (stream copy when target container accepts codecs, else unsupported for now)
 - [ ] 8. `scripts/make-fixtures` + `tests/conversions/` + `tests/safety/` (malicious fixtures)
 - [ ] 9. Free-space pre-flight estimates in `core`; CI workflow (fmt, clippy, test, audit, deny)
