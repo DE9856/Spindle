@@ -35,7 +35,7 @@ NDJSON over IPC; first msg `hello{proto:1, client:menu|app|cli}`.
 - In: `enqueue{jobs[{op:convert|extract|compress|tool, inputs[], target, options{}, tool?, params?}]}` · `cancel{job_id|all}` · `subscribe` · `targets{mime|path}` · `status`
 - Out: `accepted{job_ids[]}` · `progress{job_id,state,percent,speed,eta_s}` · `done{job_id,output,duration_ms,in_bytes,out_bytes,method}` · `failed{job_id,code,message,detail}` · `password_needed{job_id,input}`
 - States: queued > probing > running > finalizing > done|failed|cancelled. IDs: ULID. History: SQLite (`rusqlite` bundled).
-- Codes: unsupported_format no_stream engine_missing safety_refused password_required out_of_space timeout worker_crash cancelled io_error path_error (each -> one fixed user sentence).
+- Codes: unsupported_format corrupt_file no_stream engine_missing safety_refused password_required out_of_space timeout worker_crash cancelled io_error path_error (each -> one fixed user sentence).
 - Worker: job JSON on stdin, same progress/done/failed lines on stdout, exit 0 = ok. Other exit or 60 s silence = worker_crash.
 
 ## Failure handling

@@ -5,7 +5,7 @@ Created 2026-11-21 · Updated 2026-11-21
 - [x] 1. Cargo workspace + licences + `deny.toml` (`Cargo.toml`, `crates/*`)
 - [x] 2. `core`: protocol, detection, matrix, path rules, archive safety, unit tests (`crates/core/src/`)
 - [x] 3. CLI skeleton in `crates/khepri`: `convert|extract|compress|targets|info` (clap), detection wired, `.part` + rename, mtime copy
-- [ ] 4. Images engine (libvips bindings; ICO/BMP via `image`); EXIF orientation; 100 MP cap
+- [x] 4. Images engine (rs-vips; ICO/BMP via `image`); EXIF orientation; 100 MP cap. Left: image->PDF (with PDF engine), HEIC decode untested (need real iPhone file)
 - [ ] 5. Archives engine (libarchive via callbacks) + `ExtractGuard`/`Budget`; extract + create zip/7z/tar.gz/tar.zst
 - [ ] 6. Audio engine (FFmpeg libs via AVIOContext): probe, remux when codec fits, encode LAME/AAC/Opus/Vorbis/FLAC/WAV
 - [ ] 7. Video remux-only (stream copy when target container accepts codecs, else unsupported for now)

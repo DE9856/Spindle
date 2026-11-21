@@ -9,13 +9,13 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Current work
 - Goal: Phase 1: core + CLI (detection, images, audio, remux-only video, archives + safety).
-- Plan: `PLAN.md`, step 4 of 9.
-- Done: workspace + `crates/core` (36 tests); CLI skeleton `crates/khepri` (convert/extract/compress/targets/info, `.part` commit; 9 tests); engines are stubs (2026-11-21).
-- In progress: nothing; CLI skeleton not yet committed (user commits).
+- Plan: `PLAN.md`, step 5 of 9.
+- Done: workspace + `crates/core` (36 tests); CLI `crates/khepri` (9 tests); image engine `crates/engines/src/image.rs` (12 tests); other engines stubs (2026-11-21).
+- In progress: nothing; image engine not yet committed (user commits).
 - Next:
-  1. Images engine in `crates/engines` (pick libvips binding crate: check licence + maintenance), implement `engines::convert` for images.
-  2. Archives engine (libarchive) using `paths::ExtractGuard` + `safety::Budget`.
-  3. Audio + remux-only video (FFmpeg libs).
+  1. Archives engine (libarchive via read/write callbacks) using `paths::ExtractGuard` + `safety::Budget`; smart extract-here.
+  2. Audio + remux-only video (FFmpeg libs, AVIOContext).
+  3. Test HEIC decode with a real iPhone file (ask user).
 - Blockers / open questions: most-used conversions; repo name + domain (see `design.md`).
 - Updated: 2026-11-21 by Claude.
 
@@ -24,7 +24,7 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 - Dev box: Fedora 44, Rust via rustup (`source ~/.cargo/env`). `cargo-deny`/`cargo-audit` not installed yet.
 - To read `docs/*.pdf` use `pdftotext -layout`.
 - User does all git commits/GitHub work; Claude drafts one-line commit messages only.
-- libimagequant is GPLv3: use an MIT quantizer for lossy PNG.
+- libimagequant is GPLv3: use an MIT quantizer for lossy PNG. Fedora's libvips links it (GIF save): bundled vips (AppImage/Windows) must be built without it.
 - Public release, own code `MIT OR Apache-2.0`: set `license` in every crate, add LICENSE-MIT + LICENSE-APACHE.
 - GPUs: Win = Intel Arc iGPU (QSV), Fedora = RTX 3050 Laptop (NVENC, no AV1 encode). Office COM available on Windows.
 - Before making the repo public: add `.project-memory/` to `.gitignore` and `git rm -r --cached` it.

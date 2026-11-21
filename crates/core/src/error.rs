@@ -7,6 +7,7 @@ use std::fmt;
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     UnsupportedFormat,
+    CorruptFile,
     NoStream,
     EngineMissing,
     SafetyRefused,
@@ -22,6 +23,7 @@ pub enum ErrorCode {
 impl ErrorCode {
     pub const ALL: &'static [ErrorCode] = &[
         Self::UnsupportedFormat,
+        Self::CorruptFile,
         Self::NoStream,
         Self::EngineMissing,
         Self::SafetyRefused,
@@ -38,9 +40,10 @@ impl ErrorCode {
     pub fn sentence(self) -> &'static str {
         match self {
             Self::UnsupportedFormat => "This file type can't be converted to that format.",
+            Self::CorruptFile => "The file is damaged or incomplete.",
             Self::NoStream => "The file has no audio or video to convert.",
             Self::EngineMissing => "The engine needed for this conversion isn't installed.",
-            Self::SafetyRefused => "The archive was not extracted because it looks unsafe.",
+            Self::SafetyRefused => "The file was not processed because it looks unsafe or is too large.",
             Self::PasswordRequired => "The file is password-protected.",
             Self::OutOfSpace => "There isn't enough free disk space.",
             Self::Timeout => "The job took too long and was stopped.",
@@ -54,6 +57,7 @@ impl ErrorCode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::UnsupportedFormat => "unsupported_format",
+            Self::CorruptFile => "corrupt_file",
             Self::NoStream => "no_stream",
             Self::EngineMissing => "engine_missing",
             Self::SafetyRefused => "safety_refused",

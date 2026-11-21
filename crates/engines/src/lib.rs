@@ -8,17 +8,22 @@
 //! This is also the worker's API: in phase 4 these run inside `khepri --worker`.
 
 use khepri_core::{ArchiveKind, Detected, ErrorCode, Format, safety::Caps};
-use std::io::{Read, Seek, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-/// Readable, seekable input (an open file in practice).
-pub trait Input: Read + Seek {}
-impl<T: Read + Seek> Input for T {}
+pub mod image;
 
-/// Writable, seekable output (MP4 muxing and libvips targets need to seek).
-pub trait Output: Write + Seek {}
-impl<T: Write + Seek> Output for T {}
+/// Readable, seekable input (an open file in practice). Owned and `Send` because C engines
+/// (libvips custom sources, FFmpeg AVIO) keep it for the length of the job.
+pub trait Input: Read + Seek + Send + 'static {}
+impl<T: Read + Seek + Send + 'static> Input for T {}
+
+/// Writable, seekable, readable output: MP4 muxing seeks, libvips TIFF writing reads back.
+/// The caller keeps its own handle to the same file (`File::try_clone`) to commit it afterwards.
+pub trait Output: Read + Write + Seek + Send + 'static {}
+impl<T: Read + Write + Seek + Send + 'static> Output for T {}
 
 /// Engine options from the job (`options{}` in the protocol).
 pub type Options = serde_json::Map<String, serde_json::Value>;
@@ -38,6 +43,75 @@ impl EngineError {
 
     fn missing(engine: &str) -> Self {
         Self::new(ErrorCode::EngineMissing, format!("{engine} engine not built yet"))
+    }
+}
+
+/// Map an I/O error to its user-facing code.
+pub fn io_code(e: &io::Error) -> ErrorCode {
+    match e.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => ErrorCode::OutOfSpace,
+        _ => ErrorCode::IoError,
+    }
+}
+
+/// Wraps an output and remembers the first write-side I/O error. C engines decode lazily,
+/// so a failed save can mean "input is corrupt" or "disk is full"; this tells them apart.
+pub struct TrackedOutput {
+    inner: Box<dyn Output>,
+    error: Arc<Mutex<Option<io::ErrorKind>>>,
+}
+
+/// Read back what [`TrackedOutput`] saw.
+#[derive(Clone)]
+pub struct WriteErrors(Arc<Mutex<Option<io::ErrorKind>>>);
+
+impl WriteErrors {
+    /// The code for a failed save: the write error if there was one, else `otherwise`.
+    pub fn code_or(&self, otherwise: ErrorCode) -> ErrorCode {
+        match *self.0.lock().unwrap_or_else(|p| p.into_inner()) {
+            Some(kind) => io_code(&io::Error::from(kind)),
+            None => otherwise,
+        }
+    }
+}
+
+impl TrackedOutput {
+    pub fn new(inner: Box<dyn Output>) -> (Self, WriteErrors) {
+        let error = Arc::new(Mutex::new(None));
+        (TrackedOutput { inner, error: error.clone() }, WriteErrors(error))
+    }
+
+    fn track<T>(&self, r: io::Result<T>) -> io::Result<T> {
+        if let Err(e) = &r {
+            let mut slot = self.error.lock().unwrap_or_else(|p| p.into_inner());
+            slot.get_or_insert(e.kind());
+        }
+        r
+    }
+}
+
+impl Read for TrackedOutput {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let r = self.inner.read(buf);
+        self.track(r)
+    }
+}
+
+impl Write for TrackedOutput {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let r = self.inner.write(buf);
+        self.track(r)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        let r = self.inner.flush();
+        self.track(r)
+    }
+}
+
+impl Seek for TrackedOutput {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        let r = self.inner.seek(pos);
+        self.track(r)
     }
 }
 
@@ -61,17 +135,22 @@ pub struct Outcome {
 /// Convert one input to `target`, writing the whole result to `output`.
 /// The caller has already checked the pair against the target matrix.
 pub fn convert(
-    input: &mut dyn Input,
+    input: Box<dyn Input>,
     detected: Detected,
     target: Format,
     options: &Options,
-    output: &mut dyn Output,
+    output: Box<dyn Output>,
     progress: &mut dyn Progress,
 ) -> Result<Outcome, EngineError> {
-    let _ = (input, target, options, output, progress);
     use khepri_core::Category::*;
+    if detected.format.category() == Image && target.category() == Image
+        || target == Format::Pdf && detected.format.category() == Image
+    {
+        return image::convert(input, detected, target, options, output, progress);
+    }
+    let _ = (input, target, options, output, progress);
     Err(match detected.format.category() {
-        Image => EngineError::missing("image (libvips)"),
+        Image => EngineError::new(ErrorCode::EngineMissing, "image -> video comes with the video engine"),
         Audio => EngineError::missing("audio (FFmpeg)"),
         Video => EngineError::missing("video (FFmpeg)"),
         Document => EngineError::missing("document"),

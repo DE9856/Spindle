@@ -95,7 +95,7 @@ fn parent_dir(path: &Path) -> &Path {
 
 pub fn convert(path: &Path, target: Format, progress: &mut dyn Progress) -> Result<Done, Failure> {
     let start = Instant::now();
-    let mut input = open_input(path)?;
+    let input = open_input(path)?;
     let from = input.detected.format;
     if from == target {
         return Err(Failure::new(ErrorCode::UnsupportedFormat, format!("already {}", target.ext())));
@@ -108,8 +108,9 @@ pub fn convert(path: &Path, target: Format, progress: &mut dyn Progress) -> Resu
     }
     let stem = output_stem(path).ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
     let mut out = PendingFile::create(parent_dir(path), stem, target.ext(), PATH_RULES)?;
+    let writer = Box::new(out.file().try_clone()?);
     let outcome =
-        engines::convert(&mut input.file, input.detected, target, &Options::new(), out.file(), progress)?;
+        engines::convert(Box::new(input.file), input.detected, target, &Options::new(), writer, progress)?;
     let out_bytes = out.file().metadata()?.len();
     let output = out.commit(input.meta.modified().ok())?;
     Ok(Done {
@@ -195,8 +196,9 @@ mod tests {
         let txt = tmp.path().join("b.dat");
         fs::write(&txt, b"no magic here").unwrap();
 
+        // Fake PNG: real engine runs and refuses it; the .part must be gone.
         let e = convert(&png, Format::Jpeg, &mut noop()).unwrap_err();
-        assert_eq!(e.code, ErrorCode::EngineMissing);
+        assert_eq!(e.code, ErrorCode::CorruptFile);
         let e = convert(&png, Format::Mp4, &mut noop()).unwrap_err();
         assert_eq!(e.code, ErrorCode::UnsupportedFormat);
         let e = convert(&png, Format::Png, &mut noop()).unwrap_err();
