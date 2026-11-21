@@ -51,6 +51,11 @@ pub fn run() -> ExitCode {
     let result = rt.block_on(async {
         let mut cfg = Config::new(exe);
         cfg.history = khepri_platform::state_dir().map(|d| d.join("history.db"));
+        // Debug builds: tests fake the free space (workers read the same variable).
+        #[cfg(debug_assertions)]
+        {
+            cfg.fake_free_space = std::env::var("KHEPRI_FAKE_FREE_SPACE").ok().and_then(|v| v.parse().ok());
+        }
         let helper = Helper::new(cfg);
         serve(helper, ServerConfig { endpoint: endpoint.clone(), idle: idle() }).await
     });

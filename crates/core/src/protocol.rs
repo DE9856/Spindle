@@ -128,8 +128,12 @@ pub enum ClientMsg {
         proto: u32,
         client: ClientKind,
     },
+    /// `tag` (optional) comes back in the direct `accepted` reply, so a client that already
+    /// subscribed can tell its reply from the broadcast `accepted` of other clients' jobs.
     Enqueue {
         jobs: Vec<JobSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
     },
     /// Cancel one job (`job_id`) or everything (`all: true`).
     Cancel {
@@ -181,8 +185,12 @@ pub struct JobStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HelperMsg {
+    /// Job ids in request order: one per input for convert/extract, one per compress job.
+    /// `tag` echoes the request's tag in the direct reply; broadcasts have none.
     Accepted {
         job_ids: Vec<JobId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
     },
     Progress {
         job_id: JobId,
@@ -279,7 +287,7 @@ mod tests {
             r#"{"type":"enqueue","jobs":[{"op":"convert","inputs":["/home/u/a b.png"],"target":"jpg"}]}"#,
         )
         .unwrap();
-        let ClientMsg::Enqueue { jobs } = enq else { panic!() };
+        let ClientMsg::Enqueue { jobs, tag: None } = enq else { panic!() };
         assert_eq!(jobs[0].op, Op::Convert);
         assert_eq!(jobs[0].inputs[0].0, Path::new("/home/u/a b.png"));
         assert!(jobs[0].options.is_empty());
@@ -308,6 +316,7 @@ mod tests {
         let mut options = serde_json::Map::new();
         options.insert("quality".into(), json!(80));
         round_trip(&ClientMsg::Enqueue {
+            tag: Some("t1".into()),
             jobs: vec![JobSpec {
                 op: Op::Tool,
                 inputs: vec![PathBuf::from("C:\\Users\\दीपेश\\😀 clip.mp4").into()],
@@ -317,7 +326,8 @@ mod tests {
                 params: Some(json!({"start": 1.5, "end": 9})),
             }],
         });
-        round_trip(&HelperMsg::Accepted { job_ids: vec![id, JobId::new()] });
+        round_trip(&HelperMsg::Accepted { job_ids: vec![id, JobId::new()], tag: None });
+        round_trip(&HelperMsg::Accepted { job_ids: vec![id], tag: Some("t1".into()) });
         round_trip(&HelperMsg::Progress {
             job_id: id,
             state: JobState::Running,

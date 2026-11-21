@@ -324,9 +324,13 @@ fn parallel_batch_finishes_every_job_with_distinct_outputs() {
     fs::copy(fixtures().join("images/photo.png"), tmp.path().join("a.png")).unwrap();
     fs::copy(fixtures().join("images/photo.jpg"), tmp.path().join("a.jpg")).unwrap();
     names.extend(["a.png".to_owned(), "a.jpg".to_owned()]);
+    let session = tempfile::tempdir().unwrap(); // private helper for this test
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_khepri"))
         .current_dir(tmp.path())
-        .args(["--json", "-j", "4", "convert", "--to", "webp"])
+        .args(["--json", "convert", "--to", "webp"])
+        .env("KHEPRI_SOCKET", session.path().join("k.sock"))
+        .env("KHEPRI_STATE_DIR", session.path().join("state"))
+        .env("KHEPRI_IDLE_MS", "300")
         .args(&names)
         .output()
         .unwrap();
@@ -335,7 +339,8 @@ fn parallel_batch_finishes_every_job_with_distinct_outputs() {
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter(|v| v["type"] == "done")
-        .map(|v| v["output"].as_str().unwrap().to_owned())
+        // Outputs come back absolute (from the helper); compare names.
+        .map(|v| Path::new(v["output"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     assert_eq!(done.len(), 8, "{done:?}");
     let mut unique = done.clone();

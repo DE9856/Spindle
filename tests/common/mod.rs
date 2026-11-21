@@ -23,11 +23,19 @@ pub fn khepri(cwd: &Path, args: &[&std::ffi::OsStr]) -> Outcome {
 }
 
 /// Same, with extra environment variables.
+///
+/// Each call gets its own helper: a private socket and state folder (never the user's real
+/// helper or history) and a short idle time, so it exits right after. The helper inherits
+/// this environment, and its workers too (`KHEPRI_FAKE_FREE_SPACE` etc. reach them).
 pub fn khepri_env(cwd: &Path, args: &[&std::ffi::OsStr], env: &[(&str, &str)]) -> Outcome {
+    let session = tempfile::tempdir().expect("session dir");
     let out = Command::new(env!("CARGO_BIN_EXE_khepri"))
         .current_dir(cwd)
         .arg("--json")
         .args(args)
+        .env("KHEPRI_SOCKET", session.path().join("k.sock"))
+        .env("KHEPRI_STATE_DIR", session.path().join("state"))
+        .env("KHEPRI_IDLE_MS", "300")
         .envs(env.iter().copied())
         .output()
         .expect("run khepri");
@@ -152,5 +160,51 @@ pub fn image_dims(path: &Path) -> Option<(i32, i32)> {
             let (w, h) = (img.get_width(), img.get_page_height());
             Some(if (5..=8).contains(&orient) { (h, w) } else { (w, h) })
         }
+    }
+}
+
+/// Run one job directly in `khepri --worker` (no helper), in `cwd`: `op` is the CLI-style
+/// operation (`["convert", "--to", "png"]`, `["extract", "--folder"]`). Used where the test
+/// must own the process doing the work (memory measurement).
+pub fn worker_job(cwd: &Path, op: &[&str], file: &str) -> Outcome {
+    use std::io::Write;
+    let input = cwd.join(file);
+    let mut job =
+        serde_json::json!({ "job_id": "01KGT3ST7WRKR0000000000ABC", "inputs": [input], "options": {} });
+    match op {
+        ["convert", "--to", t] => {
+            job["op"] = "convert".into();
+            job["target"] = (*t).into();
+        }
+        ["extract", rest @ ..] => {
+            job["op"] = "extract".into();
+            job["options"]["mode"] = (if rest.contains(&"--folder") { "folder" } else { "smart" }).into();
+        }
+        other => panic!("unsupported op {other:?}"),
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))
+        .current_dir(cwd)
+        .arg("--worker")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("run worker");
+    child.stdin.take().unwrap().write_all(format!("{job}\n").as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let last = stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .rfind(|v| matches!(v["type"].as_str(), Some("done" | "failed")))
+        .unwrap_or_else(|| panic!("worker gave no result (exit {:?})", out.status));
+    match last["type"].as_str() {
+        Some("done") => Outcome::Done {
+            output: PathBuf::from(last["output"].as_str().unwrap()),
+            method: last["method"].as_str().unwrap_or("").to_owned(),
+        },
+        _ => Outcome::Failed {
+            code: last["code"].as_str().unwrap_or("").to_owned(),
+            detail: last["detail"].as_str().unwrap_or("").to_owned(),
+        },
     }
 }

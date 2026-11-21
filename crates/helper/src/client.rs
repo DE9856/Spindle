@@ -49,16 +49,28 @@ impl Client {
         cmd.arg("--helper").arg("--socket").arg(endpoint);
         khepri_platform::detach(&mut cmd);
         configure(&mut cmd);
-        cmd.spawn()?;
+        let mut child = cmd.spawn()?;
         let deadline = Instant::now() + START_TIMEOUT;
         let mut wait = Duration::from_millis(2);
+        let mut lost_race = false;
         loop {
             match Self::connect(endpoint, kind).await {
                 Ok(c) => return Ok(c),
                 Err(e) if Instant::now() >= deadline => {
                     return Err(io::Error::new(e.kind(), format!("helper did not start: {e}")));
                 }
-                Err(_) => {
+                Err(e) => {
+                    // Exit 0 = another client's helper won the race (keep connecting to it);
+                    // anything else = it can't start (bad socket path, ...): say so now.
+                    if !lost_race && let Ok(Some(status)) = child.try_wait() {
+                        if !status.success() {
+                            return Err(io::Error::new(
+                                e.kind(),
+                                format!("helper exited ({status}) at {}: {e}", endpoint.display()),
+                            ));
+                        }
+                        lost_race = true;
+                    }
                     tokio::time::sleep(wait).await;
                     wait = (wait * 2).min(Duration::from_millis(25));
                 }

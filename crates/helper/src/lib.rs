@@ -319,13 +319,14 @@ impl Helper {
                 (JobId::new(), s, pool, bytes)
             })
             .collect();
-        // Shortest video first within a batch; everything else keeps its order (stable sort,
-        // and other pools don't compete with video pools anyway).
+        // Ids in request order (clients map them to their inputs) ...
+        let ids: Vec<JobId> = batch.iter().map(|(id, ..)| *id).collect();
+        // ... but dispatch shortest video first; everything else keeps its order (stable
+        // sort, and other pools don't compete with video pools anyway).
         batch.sort_by_key(|(_, _, pool, bytes)| match pool {
             Pool::Remux | Pool::VideoCpu => *bytes,
             _ => 0,
         });
-        let ids: Vec<JobId> = batch.iter().map(|(id, ..)| *id).collect();
         if let Some(h) = &self.inner.history {
             for (id, spec, ..) in &batch {
                 h.queued(*id, spec);
@@ -345,7 +346,7 @@ impl Helper {
                 );
             }
         }
-        self.emit(HelperMsg::Accepted { job_ids: ids.clone() });
+        self.emit(HelperMsg::Accepted { job_ids: ids.clone(), tag: None });
         self.start_dispatchers();
         for (id, spec, pool, bytes) in batch {
             let cancel = lock(&self.inner.jobs)[&id].cancel.clone();

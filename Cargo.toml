@@ -14,7 +14,7 @@ khepri-core = { path = "crates/core" }
 khepri-engines = { path = "crates/engines" }
 khepri-platform = { path = "crates/platform" }
 khepri-helper = { path = "crates/helper" }
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "signal"] }
 tokio-util = "0.7"
 interprocess = { version = "2.4", features = ["tokio"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

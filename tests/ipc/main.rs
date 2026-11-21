@@ -147,8 +147,8 @@ async fn subscribers_see_jobs_from_other_clients() {
     app.send(&ClientMsg::Subscribe).await.unwrap();
     let mut menu = connect(&sock).await;
     let png = png_in(tmp.path());
-    menu.send(&ClientMsg::Enqueue { jobs: vec![convert(&png, "jpg")] }).await.unwrap();
-    let HelperMsg::Accepted { job_ids } = recv(&mut menu).await else { panic!("accepted") };
+    menu.send(&ClientMsg::Enqueue { jobs: vec![convert(&png, "jpg")], tag: None }).await.unwrap();
+    let HelperMsg::Accepted { job_ids, .. } = recv(&mut menu).await else { panic!("accepted") };
     assert_eq!(job_ids.len(), 1);
     let done = final_of(&mut app, job_ids[0]).await;
     let HelperMsg::Done { output, .. } = done else { panic!("{done:?}") };
@@ -163,9 +163,9 @@ async fn status_and_cancel_over_the_socket() {
     let mut c = connect(&sock).await;
     c.send(&ClientMsg::Subscribe).await.unwrap();
     let png = png_in(tmp.path());
-    c.send(&ClientMsg::Enqueue { jobs: vec![convert(&png, "jpg")] }).await.unwrap();
+    c.send(&ClientMsg::Enqueue { jobs: vec![convert(&png, "jpg")], tag: None }).await.unwrap();
     let id = loop {
-        if let HelperMsg::Accepted { job_ids } = recv(&mut c).await {
+        if let HelperMsg::Accepted { job_ids, .. } = recv(&mut c).await {
             break job_ids[0];
         }
     };
@@ -216,9 +216,11 @@ async fn history_command_shows_helper_jobs() {
     let mut c = connect(&sock).await;
     c.send(&ClientMsg::Subscribe).await.unwrap();
     let png = png_in(tmp.path());
-    c.send(&ClientMsg::Enqueue { jobs: vec![convert(&png, "webp"), convert(&png, "mp3")] }).await.unwrap();
+    c.send(&ClientMsg::Enqueue { jobs: vec![convert(&png, "webp"), convert(&png, "mp3")], tag: None })
+        .await
+        .unwrap();
     let ids = loop {
-        if let HelperMsg::Accepted { job_ids } = recv(&mut c).await {
+        if let HelperMsg::Accepted { job_ids, .. } = recv(&mut c).await {
             break job_ids;
         }
     };
@@ -251,4 +253,18 @@ async fn history_command_shows_helper_jobs() {
     let empty = tmp.path().join("nothing");
     let out = Command::new(BIN).env("KHEPRI_STATE_DIR", &empty).arg("history").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "No history yet.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_that_cannot_start_is_reported_at_once() {
+    // Longer than a Unix socket path may be (108 bytes): the helper exits with an error.
+    let tmp = tempfile::tempdir().unwrap();
+    let long = tmp.path().join("x".repeat(120)).join("k.sock");
+    let start = Instant::now();
+    let r = Client::connect_or_start_with(&long, Path::new(BIN), ClientKind::Cli, |cmd| {
+        cmd.env("KHEPRI_STATE_DIR", tmp.path().join("state"));
+    })
+    .await;
+    assert!(r.is_err());
+    assert!(start.elapsed() < Duration::from_secs(1), "no 5 s wait: {:?}", start.elapsed());
 }

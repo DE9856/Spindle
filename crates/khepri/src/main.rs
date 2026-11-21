@@ -1,23 +1,23 @@
-//! `khepri` binary. Phase 1: the CLI runs jobs in-process. Later phases add
-//! `enqueue` (menus -> helper), `--helper` and `--worker`.
+//! `khepri` binary: CLI | `--helper` | `--worker` (`CLAUDE.md` Layout).
+//! convert/extract/compress/enqueue go through the helper; info/targets/history are local.
 
 mod helper;
 mod jobs;
 mod limit;
 mod output;
+mod remote;
 mod report;
 mod worker;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
-use khepri_core::protocol::{HelperMsg, JobId, to_line};
+use khepri_core::protocol::{HelperMsg, JobId, JobSpec, Op, to_line};
 use khepri_core::{ArchiveKind, Category, Detected, Format, convert_targets, matrix::can_extract};
 use khepri_platform::capabilities;
 use report::Reporter;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Parser)]
 #[command(name = "khepri", version, about = "Local file converter and archive tool")]
@@ -25,9 +25,6 @@ struct Cli {
     /// Print protocol messages (NDJSON) instead of human-readable lines.
     #[arg(long, global = true)]
     json: bool,
-    /// Files to process at once (default: one per CPU core; 2 for video and archives).
-    #[arg(long, short = 'j', global = true, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
-    jobs: Option<u16>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -41,6 +38,26 @@ enum Cmd {
         to: Format,
         #[arg(required = true)]
         files: Vec<PathBuf>,
+        /// Return once the jobs are queued (don't wait for them).
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Queue conversions and return at once (for file-manager menus); same as
+    /// `convert --no-wait`.
+    Enqueue {
+        #[arg(long = "to", value_name = "FORMAT", value_parser = parse_format)]
+        to: Format,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Jobs queued or running in the helper.
+    Status,
+    /// Cancel a job, or all jobs.
+    Cancel {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
     },
     /// Extract archives into a new folder named after each archive.
     Extract {
@@ -55,6 +72,9 @@ enum Cmd {
         /// Password for encrypted ZIPs (visible to other local users in the process list).
         #[arg(long)]
         password: Option<String>,
+        /// Return once the jobs are queued (don't wait for them).
+        #[arg(long)]
+        no_wait: bool,
     },
     /// Pack files and folders into one archive.
     Compress {
@@ -63,6 +83,9 @@ enum Cmd {
         to: ArchiveKind,
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+        /// Return once the job is queued (don't wait for it).
+        #[arg(long)]
+        no_wait: bool,
     },
     /// List conversion targets for a file (detected by content) or a MIME type.
     Targets {
@@ -96,68 +119,20 @@ fn parse_archive(s: &str) -> Result<ArchiveKind, String> {
         .ok_or_else(|| format!("can't create `{s}` archives (use zip, 7z, tar.gz, tar.zst)"))
 }
 
-/// Memory to plan per parallel job: a 12 MP photo peaks near 115 MB in libvips + libwebp;
-/// leave room for bigger images and the rest of the system.
-const MEMORY_PER_JOB: u64 = 512 * 1024 * 1024;
-
-/// Default parallel jobs per kind (pools in `CLAUDE.md`): images/audio/docs one per core,
-/// video remux 2 (disk-bound), archives 2; never more than available memory allows
-/// (16 photos at once peaked at 1.85 GB).
-fn default_jobs(kind: Pool) -> usize {
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let by_kind = match kind {
-        Pool::PerCore => cores,
-        Pool::Remux | Pool::Archive => 2.min(cores),
-    };
-    let by_memory =
-        khepri_platform::available_memory().map_or(usize::MAX, |m| (m / MEMORY_PER_JOB).max(1) as usize);
-    by_kind.min(by_memory)
-}
-
-#[derive(Clone, Copy)]
-enum Pool {
-    PerCore,
-    Remux,
-    Archive,
-}
-
-/// Run a batch, `jobs` at a time; one failure never stops the rest. Results are reported as
-/// each job finishes. Returns true if all succeeded.
-fn batch(
-    rep: Reporter,
+fn spec(
+    op: Op,
     inputs: &[PathBuf],
-    jobs: usize,
-    run: impl Fn(&Path, &mut dyn khepri_engines::Progress) -> Result<jobs::Done, jobs::Failure> + Sync,
-) -> bool {
-    let ok = AtomicBool::new(true);
-    let next = AtomicUsize::new(0);
-    let one = |input: &Path| {
-        let id = JobId::new();
-        let mut progress = rep.progress(id);
-        match run(input, &mut progress) {
-            Ok(done) => rep.done(id, input, &done),
-            Err(f) => {
-                ok.store(false, Ordering::Relaxed);
-                rep.failed(id, input, &f);
-            }
-        }
-        khepri_platform::release_memory();
-    };
-    let workers = jobs.clamp(1, inputs.len().max(1));
-    if workers == 1 {
-        inputs.iter().for_each(|i| one(i));
-    } else {
-        std::thread::scope(|s| {
-            for _ in 0..workers {
-                s.spawn(|| {
-                    while let Some(input) = inputs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        one(input);
-                    }
-                });
-            }
-        });
+    target: Option<&str>,
+    options: serde_json::Map<String, serde_json::Value>,
+) -> JobSpec {
+    JobSpec {
+        op,
+        inputs: inputs.iter().map(|p| remote::absolute(p).into()).collect(),
+        target: target.map(str::to_owned),
+        options,
+        tool: None,
+        params: None,
     }
-    ok.into_inner()
 }
 
 #[derive(Serialize)]
@@ -346,32 +321,60 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     let rep = Reporter { json: cli.json };
+    let no_options = serde_json::Map::new;
     let ok = match &cli.cmd {
-        Cmd::Convert { to, files } => {
-            let pool = if to.category() == Category::Video { Pool::Remux } else { Pool::PerCore };
-            let n = cli.jobs.map(usize::from).unwrap_or_else(|| default_jobs(pool));
-            batch(rep, files, n, |p, prog| jobs::convert(p, *to, prog))
+        Cmd::Convert { to, files, no_wait } => {
+            return remote::run(
+                rep,
+                vec![spec(Op::Convert, files, Some(to.ext()), no_options())],
+                files.clone(),
+                !no_wait,
+            );
         }
-        Cmd::Extract { archives, to, folder, password } => {
-            let mode = if *folder { jobs::ExtractMode::Folder } else { jobs::ExtractMode::Smart };
-            let n = cli.jobs.map(usize::from).unwrap_or_else(|| default_jobs(Pool::Archive));
-            batch(rep, archives, n, |p, prog| {
-                jobs::extract(p, to.as_deref(), mode, password.as_deref(), None, prog)
-            })
+        Cmd::Enqueue { to, files } => {
+            return remote::run(
+                rep,
+                vec![spec(Op::Convert, files, Some(to.ext()), no_options())],
+                files.clone(),
+                false,
+            );
         }
-        Cmd::Compress { to, paths } => {
-            let id = JobId::new();
-            let label = paths[0].as_path();
-            match jobs::compress(paths, *to, &mut rep.progress(id)) {
-                Ok(d) => {
-                    rep.done(id, label, &d);
-                    true
-                }
-                Err(f) => {
-                    rep.failed(id, label, &f);
-                    false
-                }
+        Cmd::Extract { archives, to, folder, password, no_wait } => {
+            let mut options = no_options();
+            options.insert("mode".into(), (if *folder { "folder" } else { "smart" }).into());
+            if let Some(dir) = to {
+                options.insert("into".into(), remote::absolute(dir).to_string_lossy().into_owned().into());
             }
+            if let Some(pw) = password {
+                options.insert("password".into(), pw.clone().into());
+            }
+            return remote::run(
+                rep,
+                vec![spec(Op::Extract, archives, None, options)],
+                archives.clone(),
+                !no_wait,
+            );
+        }
+        Cmd::Compress { to, paths, no_wait } => {
+            return remote::run(
+                rep,
+                vec![spec(Op::Compress, paths, Some(to.ext()), no_options())],
+                paths.clone(),
+                !no_wait,
+            );
+        }
+        Cmd::Status => return remote::status(rep),
+        Cmd::Cancel { id, all } => {
+            let id = match id.as_deref().map(|s| s.parse::<ulid::Ulid>().map(JobId).map_err(|_| s)) {
+                Some(Ok(id)) => Some(id),
+                Some(Err(s)) => {
+                    let f = remote::invalid_id(s);
+                    eprintln!("khepri: {}", f.detail);
+                    return ExitCode::from(2);
+                }
+                None => None,
+            };
+            return remote::cancel(rep, id, *all);
         }
         Cmd::Targets { dump: true, .. } => {
             println!("{}", dump_targets());

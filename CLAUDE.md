@@ -54,9 +54,9 @@ NDJSON over IPC; first msg `hello{proto:1, client:menu|app|cli}`.
 ## Folders
 Folder menu: Compress to (one archive) + Convert contents > All images/videos/audio to. Top level only unless recursive setting on. Output to sibling `Name (FMT)/` mirroring structure. Skip already-target, hidden, unsupported. >500 files -> open app to confirm. Helper only lists names to build menu. Windows: `HKCU\Software\Classes\Directory\shell\Khepri` (static, shows all three).
 
-## CLI (planned)
-`khepri convert <files> --to <fmt>` · `khepri extract <archive> [--to dir]` · `khepri compress <paths> --to zip|7z|tar.gz|tar.zst`
-`khepri enqueue --to <fmt> <paths>` (menus) · `khepri targets --mime <type>` · `khepri menu install|uninstall` · `--helper` · `--worker`
+## CLI
+`khepri convert <files> --to <fmt>` · `khepri extract <archive> [--to dir] [--folder] [--password]` · `khepri compress <paths> --to zip|7z|tar.gz|tar.zst` (all through the helper; `--no-wait` returns once queued; Ctrl+C cancels own jobs, exit 130)
+`khepri enqueue --to <fmt> <paths>` (menus) · `khepri status` · `khepri cancel <id>|--all` · `khepri history` · `khepri targets --mime <type>|--dump` · `khepri info` · `khepri menu install|uninstall` (planned) · `--helper [--socket PATH]` · `--worker`
 
 ## Conversion matrix
 - Images (libvips; ICO/BMP via `image`): in PNG JPG WebP BMP GIF TIFF ICO HEIC AVIF SVG -> out PNG JPG WebP AVIF TIFF GIF BMP ICO PDF. HEIC input-only. Apply EXIF orientation. Refuse >100 MP unless allowed.

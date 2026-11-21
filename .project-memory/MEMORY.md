@@ -9,13 +9,13 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Current work
 - Goal: Phase 2: helper + IPC + GNOME menu, then Windows menu + CI Windows build.
-- Plan: `PLAN.md` phase 2 (confirmed), step 5 of 13. Finished: `history/plan-2026-11-21-phase1.md`, `history/plan-2026-11-21-perf.md`.
+- Plan: `PLAN.md` phase 2 (confirmed), step 6 of 13. Finished: `history/plan-2026-11-21-phase1.md`, `history/plan-2026-11-21-perf.md`.
 - Done: Phase 1 + perf pass (2026-11-21; results in `perf.md`).
-- In progress: nothing; step 4 not yet committed (user commits); CI not yet run.
+- In progress: nothing; step 5 not yet committed (user commits); CI not yet run.
 - Next:
-  1. Step 5: CLI `convert/extract/compress` through the helper (`Client::connect_or_start`), `enqueue`, `status`, `cancel`, Ctrl+C cancels own jobs.
-  2. Step 6: notifications.
-  3. Step 7: GNOME Files extension.
+  1. Step 6: notifications (`notify-rust`): one per finished batch + Open folder, one per failed file; silent for CLI.
+  2. Step 7: GNOME Files extension (cached `targets --dump`, `khepri enqueue`), `khepri menu install`.
+  3. Step 8: folder jobs.
 - Blockers / open questions: first CI run; real `.heic`; report rs-vips/rsmpeg NULL-slice bugs?; repo name (see `design.md`).
 - Updated: 2026-11-21 by Claude.
 
@@ -25,7 +25,7 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 - Read `docs/*.pdf` with `pdftotext -layout`.
 - User does all git commits/GitHub work; Claude drafts one-line commit messages only.
 - Minimal LGPL FFmpeg: `scripts/build-ffmpeg` -> `third_party/ffmpeg/install` (picked up via `.cargo/config.toml` PKG_CONFIG_PATH + rpath; else system FFmpeg).
-- Tests starting `khepri --helper` must set `KHEPRI_STATE_DIR` to a temp dir (else they write the user's real history).
+- Tests: any `khepri` CLI run must set KHEPRI_SOCKET + KHEPRI_STATE_DIR (use `tests/common` `khepri()`), else it starts a helper on the user's real socket/history.
 - Regenerate fixtures: `scripts/make-fixtures` (needs dev FFmpeg encoders); suites read whatever is in `tests/fixtures/`.
 - FFmpeg: bindings vendored in `third_party/ffmpeg/` (see README there); dev FFmpeg is GPL+nonfree, so always pick encoders by name.
 - C libs + Rust's "C" locale: non-ASCII names break libarchive; archive threads use `uselocale(C.UTF-8)` (`archive/handle.rs`).

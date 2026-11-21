@@ -8,6 +8,7 @@ use common::{fixtures, tree};
 use khepri_core::protocol::{HelperMsg, JobId, JobSpec, JobState, Op};
 use khepri_helper::{Config, Helper, Pool};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::Receiver;
@@ -77,7 +78,7 @@ async fn batch_runs_every_file_as_its_own_job() {
     let ids = h.enqueue(vec![convert(&refs, "webp")]);
     assert_eq!(ids.len(), 5, "one job per input");
     let first = rx.recv().await.unwrap();
-    assert!(matches!(first, HelperMsg::Accepted { ref job_ids } if job_ids == &ids));
+    assert!(matches!(first, HelperMsg::Accepted { ref job_ids, .. } if job_ids == &ids));
     let done = finish(&mut rx, &ids, Duration::from_secs(30)).await;
     assert!(done.values().all(|m| code(m) == "done"), "{done:?}");
     assert_eq!(tree(tmp.path()).iter().filter(|p| p.ends_with(".webp")).count(), 5);
@@ -278,12 +279,13 @@ async fn cancelled_extraction_keeps_finished_files() {
         std::fs::write(src.join(format!("f{i:02}.bin")), bytes).unwrap();
     }
     let archive = tmp.path().join("big.tar");
-    {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_khepri"));
-        let st = c.current_dir(tmp.path()).args(["compress", "--to", "tar.zst"]).arg(&src).status().unwrap();
-        assert!(st.success());
-        std::fs::rename(tmp.path().join("src/data.tar.zst"), &archive).unwrap();
-    }
+    // Build it with the CLI through an isolated helper (never the user's real one).
+    let r = common::khepri(
+        tmp.path(),
+        &[OsStr::new("compress"), OsStr::new("--to"), OsStr::new("tar.zst"), src.as_os_str()],
+    );
+    assert!(matches!(r, common::Outcome::Done { .. }), "{r:?}");
+    std::fs::rename(tmp.path().join("src/data.tar.zst"), &archive).unwrap();
     let out = tmp.path().join("out");
     std::fs::create_dir(&out).unwrap();
     let h = Helper::new(config(&[("KHEPRI_HEARTBEAT_MS", "200")]));

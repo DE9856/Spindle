@@ -1,4 +1,4 @@
-//! Malicious inputs via the CLI (`tests/fixtures/malicious/`): each must be refused with the
+//! Malicious inputs, run in `khepri --worker` (`tests/fixtures/malicious/`): each must be refused with the
 //! right code (or safely handled), write nothing outside the target, leave no partial output,
 //! and keep memory under a cap. Worker-sandbox checks (no exec/sockets/outside writes) come
 //! with phase 4; "helper survives" with phase 2.
@@ -6,8 +6,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{Outcome, fixtures, khepri, tree};
-use std::ffi::OsStr;
+use common::{Outcome, fixtures, tree, worker_job};
 use std::fs;
 use std::path::Path;
 
@@ -48,9 +47,8 @@ fn run(file: &str, op: &[&str]) -> (Outcome, tempfile::TempDir) {
     fs::create_dir_all(&work).unwrap();
     let src = fixtures().join("malicious").join(file);
     fs::copy(&src, work.join(file)).unwrap();
-    let mut args: Vec<&OsStr> = op.iter().map(OsStr::new).collect();
-    args.push(OsStr::new(file));
-    (khepri(&work, &args), tmp)
+    // Straight to the worker (the process that parses), so its memory counts as our child's.
+    (worker_job(&work, op, file), tmp)
 }
 
 fn check(file: &str, op: &[&str], want: Want) -> Result<(), String> {

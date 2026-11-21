@@ -141,9 +141,9 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
         };
         match msg {
             ClientMsg::Hello { .. } => reply(&HelperMsg::Error { message: "already said hello".into() }),
-            ClientMsg::Enqueue { jobs } => {
+            ClientMsg::Enqueue { jobs, tag } => {
                 let job_ids = helper.enqueue(jobs);
-                reply(&HelperMsg::Accepted { job_ids });
+                reply(&HelperMsg::Accepted { job_ids, tag });
             }
             ClientMsg::Cancel { job_id, all } => {
                 let count = helper.cancel(job_id, all);

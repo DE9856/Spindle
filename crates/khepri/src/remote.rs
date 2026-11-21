@@ -1,0 +1,228 @@
+//! CLI commands that go through the helper (`CLAUDE.md`: one path for menus, app and CLI).
+//!
+//! convert/extract/compress: connect (starting the helper if needed), subscribe, enqueue with
+//! a tag, then follow our jobs' events until each is done or failed. Ctrl+C cancels our jobs
+//! and waits for them to stop; a second Ctrl+C exits at once. `--no-wait` / `enqueue` returns
+//! as soon as the helper accepted the jobs.
+
+use crate::jobs::{Done, Failure};
+use crate::report::{Reporter, emit};
+use khepri_core::ErrorCode;
+use khepri_core::protocol::{ClientKind, ClientMsg, HelperMsg, JobId, JobSpec};
+use khepri_helper::client::Client;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread().enable_all().build()
+}
+
+fn exit_err(e: impl std::fmt::Display) -> ExitCode {
+    eprintln!("khepri: {e}");
+    ExitCode::FAILURE
+}
+
+/// Paths sent to the helper must not depend on our working directory.
+pub fn absolute(p: &Path) -> PathBuf {
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Show `p` relative to the working directory when it is inside it.
+fn display(p: &Path) -> PathBuf {
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| p.strip_prefix(&cwd).ok().map(Path::to_path_buf))
+        .unwrap_or_else(|| p.to_path_buf())
+}
+
+async fn connect(start: bool) -> std::io::Result<Client> {
+    let endpoint = khepri_platform::ipc_endpoint()?;
+    if start {
+        let exe = std::env::current_exe()?;
+        Client::connect_or_start(&endpoint, &exe, ClientKind::Cli).await
+    } else {
+        Client::connect(&endpoint, ClientKind::Cli).await
+    }
+}
+
+/// Run `specs` through the helper. `labels[i]` names job i in output (ids come back in
+/// request order: one per input for convert/extract, one per compress).
+pub fn run(rep: Reporter, specs: Vec<JobSpec>, labels: Vec<PathBuf>, wait: bool) -> ExitCode {
+    let rt = match runtime() {
+        Ok(rt) => rt,
+        Err(e) => return exit_err(e),
+    };
+    rt.block_on(async move {
+        let mut c = match connect(true).await {
+            Ok(c) => c,
+            Err(e) => return exit_err(format!("can't reach the helper: {e}")),
+        };
+        let tag = JobId::new().to_string();
+        let send = async {
+            if wait {
+                // Before enqueueing, so no event of a fast job can be missed.
+                c.send(&ClientMsg::Subscribe).await?;
+            }
+            c.send(&ClientMsg::Enqueue { jobs: specs, tag: Some(tag.clone()) }).await
+        };
+        if let Err(e) = send.await {
+            return exit_err(format!("helper: {e}"));
+        }
+        // Events for our jobs may arrive before our `accepted` (we already subscribed).
+        let mut early = Vec::new();
+        let ids = loop {
+            match c.recv().await {
+                Ok(Some(HelperMsg::Accepted { job_ids, tag: Some(t) })) if t == tag => break job_ids,
+                Ok(Some(HelperMsg::Error { message })) => return exit_err(format!("helper: {message}")),
+                Ok(Some(other)) => early.push(other),
+                Ok(None) => return exit_err("helper closed the connection"),
+                Err(e) => return exit_err(format!("helper: {e}")),
+            }
+        };
+        if !wait {
+            if rep.json {
+                emit(&HelperMsg::Accepted { job_ids: ids, tag: None });
+            } else {
+                println!("Queued {} job(s).", ids.len());
+            }
+            return ExitCode::SUCCESS;
+        }
+        let label = |i: usize| labels.get(i).or(labels.first()).cloned().unwrap_or_default();
+        let mut left: BTreeMap<JobId, PathBuf> = ids.iter().enumerate().map(|(i, id)| (*id, label(i))).collect();
+        let mut failed = false;
+        let mut cancelling = false;
+        let handle = |m: HelperMsg, left: &mut BTreeMap<JobId, PathBuf>, failed: &mut bool| match m {
+            HelperMsg::Progress { job_id, .. } if left.contains_key(&job_id) => {
+                if rep.json {
+                    emit(&m);
+                }
+            }
+            HelperMsg::Done { job_id, output, duration_ms, in_bytes, out_bytes, method } => {
+                if let Some(input) = left.remove(&job_id) {
+                    let output = if rep.json { output.0 } else { display(&output.0) };
+                    let done = Done { output, method, in_bytes, out_bytes, duration: Duration::from_millis(duration_ms) };
+                    rep.done(job_id, &input, &done);
+                }
+            }
+            HelperMsg::Failed { job_id, code, detail, .. } => {
+                if let Some(input) = left.remove(&job_id) {
+                    *failed = true;
+                    rep.failed(job_id, &input, &Failure { code, detail: detail.unwrap_or_default() });
+                }
+            }
+            _ => {}
+        };
+        for m in early {
+            handle(m, &mut left, &mut failed);
+        }
+        while !left.is_empty() {
+            tokio::select! {
+                r = c.recv() => match r {
+                    Ok(Some(m)) => handle(m, &mut left, &mut failed),
+                    Ok(None) => return exit_err("helper stopped while jobs were running"),
+                    Err(e) => return exit_err(format!("helper: {e}")),
+                },
+                _ = tokio::signal::ctrl_c() => {
+                    if cancelling {
+                        return ExitCode::from(130);
+                    }
+                    cancelling = true;
+                    eprintln!("khepri: cancelling {} job(s)... (Ctrl+C again to leave them running)", left.len());
+                    for id in left.keys() {
+                        let _ = c.send(&ClientMsg::Cancel { job_id: Some(*id), all: false }).await;
+                    }
+                }
+            }
+        }
+        if cancelling {
+            ExitCode::from(130)
+        } else if failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        }
+    })
+}
+
+/// `khepri status`: jobs queued or running in the helper (doesn't start one).
+pub fn status(rep: Reporter) -> ExitCode {
+    let rt = match runtime() {
+        Ok(rt) => rt,
+        Err(e) => return exit_err(e),
+    };
+    rt.block_on(async {
+        let mut c = match connect(false).await {
+            Ok(c) => c,
+            Err(_) => {
+                if rep.json {
+                    emit(&HelperMsg::Status { jobs: Vec::new() });
+                } else {
+                    println!("No jobs (helper not running).");
+                }
+                return ExitCode::SUCCESS;
+            }
+        };
+        if let Err(e) = c.send(&ClientMsg::Status).await {
+            return exit_err(e);
+        }
+        match c.recv().await {
+            Ok(Some(m @ HelperMsg::Status { .. })) if rep.json => {
+                emit(&m);
+                ExitCode::SUCCESS
+            }
+            Ok(Some(HelperMsg::Status { jobs })) => {
+                if jobs.is_empty() {
+                    println!("No jobs.");
+                }
+                for j in jobs {
+                    let input = j.inputs.first().map(|p| p.0.display().to_string()).unwrap_or_default();
+                    let state = serde_json::to_value(j.state)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let pct = j.percent.map(|p| format!(" {p:.0}%")).unwrap_or_default();
+                    println!("{}  {state}{pct}  {input}", j.job_id);
+                }
+                ExitCode::SUCCESS
+            }
+            other => exit_err(format!("unexpected reply: {other:?}")),
+        }
+    })
+}
+
+/// `khepri cancel <id> | --all`.
+pub fn cancel(rep: Reporter, id: Option<JobId>, all: bool) -> ExitCode {
+    let rt = match runtime() {
+        Ok(rt) => rt,
+        Err(e) => return exit_err(e),
+    };
+    rt.block_on(async {
+        let mut c = match connect(false).await {
+            Ok(c) => c,
+            Err(_) => {
+                println!("No jobs (helper not running).");
+                return ExitCode::SUCCESS;
+            }
+        };
+        if let Err(e) = c.send(&ClientMsg::Cancel { job_id: id, all }).await {
+            return exit_err(e);
+        }
+        match c.recv().await {
+            Ok(Some(m @ HelperMsg::Cancelled { count })) => {
+                if rep.json {
+                    emit(&m);
+                } else {
+                    println!("Cancelled {count} job(s).");
+                }
+                if count == 0 && id.is_some() { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+            }
+            other => exit_err(format!("unexpected reply: {other:?}")),
+        }
+    })
+}
+
+pub fn invalid_id(s: &str) -> Failure {
+    Failure::new(ErrorCode::PathError, format!("not a job id: {s}"))
+}

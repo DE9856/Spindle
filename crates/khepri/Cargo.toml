@@ -17,6 +17,7 @@ anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ulid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -43,6 +44,10 @@ path = "../../tests/helper/main.rs"
 [[test]]
 name = "ipc"
 path = "../../tests/ipc/main.rs"
+
+[[test]]
+name = "cli"
+path = "../../tests/cli/main.rs"
 
 [lints]
 workspace = true
