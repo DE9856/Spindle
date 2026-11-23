@@ -5,16 +5,16 @@ Asked about the project's past? If the answer isn't below or in a topic file, se
 ## Overview
 Khepri: local, self-contained file converter + archive tool (replaces CloudConvert). Rust workspace, one binary `khepri` (CLI | `--helper` | `--worker`), Slint app, right-click menus for Explorer + GNOME Files. Targets Windows 11 + Fedora.
 Spec: `CLAUDE.md` (authoritative day-to-day) + `docs/Khepri — Design Doc.pdf` (full design, 35 pp).
-Status: Phase 1 + 2a done (Fedora); 2b (Windows build, Explorer menu, `khepriw.exe`) done on the laptop, CI being made green. App crate still a stub. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (local, private); `.project-memory/` is committed now and goes into `.gitignore` before the repo is made public.
+Status: Phase 1 + 2 done (2a Fedora, 2b Windows + Explorer menu + `khepriw.exe`; all 3 CI jobs green 2026-11-23). Next: Phase 3. App crate still a stub. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (local, private); `.project-memory/` is committed now and goes into `.gitignore` before the repo is made public.
 
 ## Current work
-- Goal: Phase 2b on the Windows laptop (2a Linux done).
-- Plan: `PLAN.md` phase 2, steps 1-11 + 13 done; 12 done locally, CI pending.
+- Goal: close out Phase 2, then plan Phase 3 (GPU encoders, fallbacks, pools, GIF).
+- Plan: `PLAN.md` phase 2 all 13 steps done; Phase 3 plan not written yet.
 - Done: Phase 1 + perf; 2a; 2b on the laptop: full Windows build green (06e7e9c), Explorer menu checklist passed + `khepriw.exe` launcher (1385467, pushed 2026-11-23). Test menu uninstalled.
-- In progress: first CI run 45192322178: windows-core green; windows-full built all C libs, 1 CLI timing test failed; fedora failed (no libavdevice). Fixes pushed (d915981); second run 45204182011: fedora only cargo deny (0BSD), windows-full 1 race in `status`; both fixed locally, awaiting push.
+- In progress: none. CI green: run 45214902586 (bef181f).
 - Next (read `windows.md` first):
-  1. Second CI run green -> tick step 12, close phase 2.
-  2. Fedora: rerun `scripts/build-ffmpeg`, then the full test suite after today's changes.
+  1. Fedora: rerun `scripts/build-ffmpeg`, then the full test suite after today's changes.
+  2. Write the Phase 3 plan in `PLAN.md`.
 - Blockers / open questions: committed `__pycache__` .pyc files to drop; idle RSS 31 MB vs 30 (PSS 14); real `.heic`; repo name; rare `.part` leak in cancel tests under load (unconfirmed fixed); optional Defender exclusion for `.khepri-target`; Fedora: rerun `scripts/build-ffmpeg` (now builds avdevice/avfilter/swscale; old builds linked the system GPL ones).
 - Updated: 2026-11-23 by Claude.
 
