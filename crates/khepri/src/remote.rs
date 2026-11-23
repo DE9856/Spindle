@@ -190,21 +190,23 @@ pub fn status(rep: Reporter) -> ExitCode {
         Err(e) => return exit_err(e),
     };
     rt.block_on(async {
-        let mut c = match connect(false, ClientKind::Cli).await {
-            Ok(c) => c,
-            Err(_) => {
-                if rep.json {
-                    emit(&HelperMsg::Status { jobs: Vec::new() });
-                } else {
-                    println!("No jobs (helper not running).");
-                }
-                return ExitCode::SUCCESS;
+        let not_running = || {
+            if rep.json {
+                emit(&HelperMsg::Status { jobs: Vec::new() });
+            } else {
+                println!("No jobs (helper not running).");
             }
+            ExitCode::SUCCESS
         };
-        if let Err(e) = c.send(&ClientMsg::Status).await {
-            return exit_err(e);
+        let Ok(mut c) = connect(false, ClientKind::Cli).await else {
+            return not_running();
+        };
+        // A helper exiting on idle can accept the connection and then close it unanswered.
+        if c.send(&ClientMsg::Status).await.is_err() {
+            return not_running();
         }
         match c.recv().await {
+            Ok(None) | Err(_) => not_running(),
             Ok(Some(m @ HelperMsg::Status { .. })) if rep.json => {
                 emit(&m);
                 ExitCode::SUCCESS
@@ -236,17 +238,19 @@ pub fn cancel(rep: Reporter, id: Option<JobId>, all: bool) -> ExitCode {
         Err(e) => return exit_err(e),
     };
     rt.block_on(async {
-        let mut c = match connect(false, ClientKind::Cli).await {
-            Ok(c) => c,
-            Err(_) => {
-                println!("No jobs (helper not running).");
-                return ExitCode::SUCCESS;
-            }
+        let not_running = || {
+            println!("No jobs (helper not running).");
+            ExitCode::SUCCESS
         };
-        if let Err(e) = c.send(&ClientMsg::Cancel { job_id: id, all }).await {
-            return exit_err(e);
+        let Ok(mut c) = connect(false, ClientKind::Cli).await else {
+            return not_running();
+        };
+        // As in `status`: a helper exiting on idle may close the connection unanswered.
+        if c.send(&ClientMsg::Cancel { job_id: id, all }).await.is_err() {
+            return not_running();
         }
         match c.recv().await {
+            Ok(None) | Err(_) => not_running(),
             Ok(Some(m @ HelperMsg::Cancelled { count })) => {
                 if rep.json {
                     emit(&m);

@@ -16,6 +16,7 @@ allow = [
     "MPL-2.0",
     "CC0-1.0",
     "BSL-1.0",
+    "0BSD",
 ]
 confidence-threshold = 0.9
 # Phase 5: Slint is tri-licensed (GPL-3.0 OR royalty-free OR commercial); add its
