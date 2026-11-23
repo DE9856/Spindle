@@ -131,4 +131,9 @@ unsafe extern "C" {
     pub fn archive_entry_set_perm(e: *mut archive_entry, p: la_mode_t);
     pub fn archive_entry_set_size(e: *mut archive_entry, s: la_int64_t);
     pub fn archive_entry_set_mtime(e: *mut archive_entry, t: time_t, ns: c_long);
+    // Wide (UTF-16 on Windows) forms: libarchive keeps names as WCS there.
+    #[cfg(windows)]
+    pub fn archive_entry_pathname_w(e: *mut archive_entry) -> *const u16;
+    #[cfg(windows)]
+    pub fn archive_entry_symlink_w(e: *mut archive_entry) -> *const u16;
 }

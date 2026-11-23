@@ -875,16 +875,18 @@ impl Helper {
         };
         if let Some(a) = ended {
             self.stop(&mut child, stdin.take()).await;
-            // A worker that stops cleanly on cancel (extraction keeps finished files) says so
-            // in a last `failed{cancelled}` with what it kept: prefer that over our own.
+            // Read what the worker wrote before it stopped: a `partial` we hadn't read yet
+            // (cancel raced it) still has to be cleaned up, and a worker that stops cleanly on
+            // cancel (extraction keeps finished files) ends with `failed{cancelled}` saying
+            // what it kept: prefer that over our own.
             let mut graceful = None;
-            if matches!(a, Attempt::Cancelled) {
-                while let Ok(Ok(Some(line))) =
-                    tokio::time::timeout(Duration::from_millis(500), lines.next_line()).await
-                {
-                    if let Ok(m @ HelperMsg::Failed { .. }) = from_line::<HelperMsg>(&line) {
-                        graceful = Some(m);
-                    }
+            while let Ok(Ok(Some(line))) =
+                tokio::time::timeout(Duration::from_millis(500), lines.next_line()).await
+            {
+                match from_line::<HelperMsg>(&line) {
+                    Ok(HelperMsg::Partial { path, .. }) => partials.push(path.0),
+                    Ok(m @ HelperMsg::Failed { .. }) if matches!(a, Attempt::Cancelled) => graceful = Some(m),
+                    _ => {}
                 }
             }
             cleanup(&partials).await;
@@ -984,14 +986,20 @@ fn batch_notices(batch: &Mutex<Batch>, inputs: &[WirePath], msg: &HelperMsg) -> 
 
 fn remove_paths(paths: &[PathBuf]) {
     for p in paths {
-        match std::fs::symlink_metadata(p) {
-            Ok(m) if m.is_dir() => {
-                let _ = std::fs::remove_dir_all(p);
+        // Windows: a file the stopped worker (or an antivirus scan) still holds can't be
+        // deleted for a few ms after the process is gone: retry briefly.
+        for attempt in 0..if cfg!(windows) { 20 } else { 1 } {
+            let r = match std::fs::symlink_metadata(p) {
+                Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
+                Ok(_) => std::fs::remove_file(p),
+                Err(_) => Ok(()),
+            };
+            if r.is_ok() {
+                break;
             }
-            Ok(_) => {
-                let _ = std::fs::remove_file(p);
+            if attempt < 19 {
+                std::thread::sleep(Duration::from_millis(25));
             }
-            Err(_) => {}
         }
     }
 }

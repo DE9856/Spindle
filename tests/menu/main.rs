@@ -1,6 +1,9 @@
 //! `khepri menu install|uninstall` and the GNOME Files extension it installs, driven by the
 //! real Nautilus GI bindings (skipped when nautilus-python isn't installed). The click test
 //! runs a real `khepri enqueue` against a private helper (socket + state dir).
+//!
+//! Linux only: on Windows `menu install` writes the user's real HKCU registry (no fake home).
+#![cfg(target_os = "linux")]
 
 #[path = "../common/mod.rs"]
 mod common;

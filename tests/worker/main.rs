@@ -89,7 +89,11 @@ fn extract_and_compress() {
     assert_eq!(r.code, Some(0), "{}", r.stderr);
     assert!(r.of("partial")[0]["path"].as_str().unwrap().ends_with("sample.part"));
     let out = r.last()["output"].as_str().unwrap().to_owned();
-    assert!(out.ends_with("/sample") && Path::new(&out).join("sample/numbers.csv").is_file(), "{out}");
+    assert!(
+        Path::new(&out).file_name() == Some("sample".as_ref())
+            && Path::new(&out).join("sample/numbers.csv").is_file(),
+        "{out}"
+    );
 
     let r = worker(job("compress", &[Path::new(&out)], Some("tar.zst"), json!({})), &[]);
     assert_eq!(r.code, Some(0), "{}", r.stderr);
@@ -167,7 +171,9 @@ fn broken_workers_are_distinguishable() {
     let r = worker(j.clone(), &[("KHEPRI_WORKER_TEST", "exit3")]);
     assert_eq!(r.code, Some(3));
     let r = worker(j.clone(), &[("KHEPRI_WORKER_TEST", "abort")]);
-    assert_eq!(r.code, None, "killed by a signal");
+    // Unix: killed by SIGABRT (no code). Windows: abort() is a fail-fast exit, 0xC0000409.
+    let aborted = if cfg!(windows) { Some(0xC000_0409_u32 as i32) } else { None };
+    assert_eq!(r.code, aborted, "abort");
 
     // Hang: silent forever; the helper will kill it after 60 s. Here: kill after 1 s.
     let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))

@@ -53,6 +53,22 @@ impl Platform for Os {
 
     fn detach(cmd: &mut Command) {
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        // CreateProcess passes on *every* inheritable handle, so the helper would keep our
+        // stdout/stderr pipes open (null stdio doesn't stop that) and `khepri ... | tee`
+        // would wait until the helper exits. Stop our std handles being inherited; later
+        // `Stdio::inherit()` children are unaffected (std duplicates the handle for them).
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        for h in [
+            std::io::stdin().as_raw_handle(),
+            std::io::stdout().as_raw_handle(),
+            std::io::stderr().as_raw_handle(),
+        ] {
+            if !h.is_null() {
+                // SAFETY: a std handle of this process (or invalid, then the call just fails).
+                unsafe { SetHandleInformation(h as _, HANDLE_FLAG_INHERIT, 0) };
+            }
+        }
     }
 
     /// The helper has no console: a console-subsystem child would otherwise open a window.

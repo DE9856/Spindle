@@ -165,7 +165,7 @@ fn list(dir: &Path) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
         for e in fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
-            let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
             let m = fs::symlink_metadata(&p).unwrap();
             if m.file_type().is_symlink() {
                 out.push(format!("{rel} -> {}", fs::read_link(&p).unwrap().display()));
@@ -240,7 +240,7 @@ fn round_trip_every_created_format() {
             fs::read(top.join("sub/b.bin")).unwrap()
         );
         assert_eq!(fs::read_to_string(r.dest().join("Photos/हिंदी 😀.txt")).unwrap(), "नमस्ते", "{kind:?}");
-        assert!(x.files >= 4, "{kind:?}: {x:?}");
+        assert!(x.files >= if cfg!(unix) { 4 } else { 3 }, "{kind:?}: {x:?}");
         #[cfg(unix)]
         if *kind != ArchiveKind::SevenZ {
             use std::os::unix::fs::PermissionsExt;

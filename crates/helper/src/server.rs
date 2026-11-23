@@ -28,17 +28,24 @@ pub struct ServerConfig {
     pub idle: Duration,
 }
 
-fn name(endpoint: &Path) -> io::Result<interprocess::local_socket::Name<'_>> {
-    endpoint.to_fs_name::<GenericFilePath>()
+pub(crate) fn name(endpoint: &Path) -> io::Result<interprocess::local_socket::Name<'static>> {
+    khepri_platform::ipc_name(endpoint).to_fs_name::<GenericFilePath>()
 }
 
 /// Bind the endpoint. `Ok(None)`: another helper already answers there.
 async fn bind(endpoint: &Path) -> io::Result<Option<interprocess::local_socket::tokio::Listener>> {
     match ListenerOptions::new().name(name(endpoint)?).create_tokio() {
         Ok(l) => Ok(Some(l)),
-        Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+        // Windows: a pipe name another process already serves gives "access denied".
+        Err(e)
+            if e.kind() == io::ErrorKind::AddrInUse
+                || (cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied) =>
+        {
             if Stream::connect(name(endpoint)?).await.is_ok() {
                 return Ok(None); // alive: single instance
+            }
+            if cfg!(windows) {
+                return Err(e); // pipes vanish with their server: nothing stale to take over
             }
             // Stale socket left by a crashed helper: take the name over.
             ListenerOptions::new().name(name(endpoint)?).try_overwrite(true).create_tokio().map(Some)

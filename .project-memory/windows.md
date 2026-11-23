@@ -1,23 +1,30 @@
-# Windows session handoff (updated 2026-11-21)
-Phase 2b (PLAN steps 11-13) was written on Fedora and never compiled for Windows. Start here on the Windows laptop.
+# Windows session handoff (updated 2026-11-23)
+Phase 2b (PLAN steps 11-13). 2026-11-23: core/platform/helper compile, clippy-clean, tests pass on Windows; toasts wired.
+- Build env: prepend `$env:USERPROFILE\.cargo\bin` to PATH; `CARGO_TARGET_DIR=C:\Users\Deepesh\.khepri-target` (out of OneDrive).
+- Also build a crate alone (`cargo build -p khepri-platform`): feature unification hid a missing windows-sys feature.
+- Toast shows on screen (confirmed 2026-11-23).
 
 ## What exists (all unverified on Windows)
 - `crates/platform/src/windows.rs`: `Platform` impl (pipe `\\.\pipe\khepri-<user>`, DETACHED_PROCESS / CREATE_NO_WINDOW, GlobalMemoryStatusEx, SHGetKnownFolderPath Downloads, APPDATA/LOCALAPPDATA dirs, Zone.Identifier copy) + `registry` module (HKCU set/delete/get, SHChangeNotify).
 - `crates/platform/src/explorer.rs`: menu keys as data (unit tests run on Linux too); `menu.rs` Windows branch writes them, records tops in `HKCU\Software\Khepri\MenuKeys`.
-- `crates/platform/src/notify.rs`: Windows still a no-op; notify-rust is in the Windows deps (toasts, PowerShell AUMID until the MSI adds a shortcut). Wire `notify`/`notify_now` to `notify_rust::Notification` there.
+- `crates/platform/src/notify.rs`: Windows toasts (notify-rust, PowerShell AUMID until the MSI adds a shortcut with Khepri's AUMID); body click / "Open folder" -> `SHOpenFolderAndSelectItems` (<= 3 folders). Clicks work only while the helper lives.
 - Worker stop on Windows = stdin EOF (`stop_on_eof`), no signal.
 - CI: `windows-core` (blocking), `windows-full` (continue-on-error; needs `VIPS_VERSION` + `VIPS_SHA256` in `ci.yml`).
 
 ## Setup on the laptop (user installs; give commands only)
 - Rust: rustup (MSVC toolchain) + Visual Studio Build Tools ("Desktop development with C++").
 - First check, no C libs needed: `cargo clippy -p khepri-core -p khepri-platform -p khepri-helper --all-targets -- -D warnings` then `cargo test -p khepri-core -p khepri-platform -p khepri-helper`.
-- Full build: vcpkg `libarchive[bzip2,lz4,lzma,zstd,crypto] mp3lame opus libvorbis` (x64-windows); libvips `vips-dev-w64-web` zip (check it has no libimagequant/GPL parts); FFmpeg 8.1.3 via MSYS2 + MSVC dev shell: `KHEPRI_MSVC=1 scripts/build-ffmpeg` (CONFIGURE_EXTRA with vcpkg include/lib, see `ci.yml`). Env: `FFMPEG_LIBS_DIR`, `FFMPEG_LINK_MODE=dynamic`, `LIBARCHIVE_LIB_DIR`, `RUSTFLAGS=-L native=C:\vips\lib`, DLL dirs on PATH.
+- Full build: vcpkg `libarchive[bzip2,lz4,lzma,zstd,crypto] mp3lame opus libvorbis` (x64-windows); libvips `vips-dev-x64-web-8.18.7.zip` -> `C:\vips` (checked: LGPL; libimagequant = BSD-2 v2.4.1 fork; ships its own `libarchive-13.dll`, watch PATH order vs vcpkg); vcpkg = classic clone at `C:\vcpkg` (VS 18's bundled vcpkg is manifest-only); FFmpeg 8.1.3 via MSYS2 + MSVC dev shell: `KHEPRI_MSVC=1 scripts/build-ffmpeg` (CONFIGURE_EXTRA with vcpkg include/lib, see `ci.yml`). Env: `FFMPEG_LIBS_DIR`, `FFMPEG_LINK_MODE=dynamic`, `FFMPEG_BINDING_PATH=<repo>/third_party/ffmpeg/binding-ffmpeg-8.1-msvc.rs` (Linux binding has wrong enum types for MSVC), `LIBARCHIVE_LIB_DIR`, `RUSTFLAGS=-L native=C:\vips\lib`, DLL dirs on PATH.
+- FFmpeg MSVC build works (2026-11-23); build-ffmpeg aliases vcpkg `libmp3lame.lib` -> `mp3lame.lib` and (MSVC only) also builds near-empty avdevice/avfilter/swscale, because rusty_ffmpeg's FFMPEG_LIBS_DIR mode links all 7 libs. Run via a .cmd: vcvars64 + `MSYS2_PATH_TYPE=inherit` + `C:\msys64\usr\bin\bash -lc` (use `/c/...` paths, Git Bash `/tmp` differs). LLVM installed (only to regenerate the MSVC binding).
 
 ## Manual checklist
 - `khepri menu install`: entries under "Show more options" for png/jpg/mp3/mp4/zip/folders; `menu uninstall` removes all.
+- Toast body click / "Open folder" opens Explorer with outputs selected (untested).
 - Multi-select 3 files -> Convert: one notification; Compress: one archive (helper gathering, 400 ms).
 - Console window flash on menu click: likely (console-subsystem exe). Fix options: GUI-subsystem launcher `khepriw.exe` (needs khepri lib split) or `conhost --headless`.
 - Two helpers can't run at once on the pipe (`tests/ipc` one_helper_per_socket); stale pipe handling.
+- Ctrl+C on `khepri convert` in a console cancels its jobs, exit 130 (automated test is Unix-only: uses `kill`).
+- Tests on Windows map `KHEPRI_SOCKET` file paths to `\\.\pipe\khepri-path-<hash>` (`platform::ipc_name`); `tests/menu` is Linux-only (would write real HKCU).
 - Reserved names (`CON.mp4` -> `CON_.mp4`), long paths (>260), case-insensitive collisions, Unicode names.
 - Downloaded zip -> extracted files keep Mark of the Web (Properties shows "Unblock").
 - Tests with Linux assumptions (chmod, /proc, `sock.exists()`, nautilus) may need `cfg(unix)` gates.

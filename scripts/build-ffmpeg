@@ -58,8 +58,24 @@ BSFS="aac_adtstoasc h264_mp4toannexb hevc_mp4toannexb extract_extradata vp9_supe
 
 if [ -n "${KHEPRI_MSVC:-}" ]; then
     PLATFORM_FLAGS="--toolchain=msvc --target-os=win64 --arch=x86_64"
+    # vcpkg names the LAME import library libmp3lame.lib, but configure links -lmp3lame
+    # (= mp3lame.lib). Alias it in our own dir; the import lib still names libmp3lame.dll.
+    ALIAS="$BASE/msvc-lib-alias"
+    rm -rf "$ALIAS"; mkdir -p "$ALIAS"
+    for flag in ${CONFIGURE_EXTRA:-}; do
+        case "$flag" in --extra-ldflags=-LIBPATH:*) dir="${flag#--extra-ldflags=-LIBPATH:}" ;; *) continue ;; esac
+        if [ -f "$dir/libmp3lame.lib" ] && [ ! -f "$dir/mp3lame.lib" ]; then
+            cp "$dir/libmp3lame.lib" "$ALIAS/mp3lame.lib"
+        fi
+    done
+    PLATFORM_FLAGS="$PLATFORM_FLAGS --extra-ldflags=-LIBPATH:$(cygpath -m "$ALIAS")"
+    # rusty_ffmpeg's FFMPEG_LIBS_DIR mode links all 7 libs and MSVC needs every .lib to exist
+    # (Linux pkg-config + --as-needed drops the unused ones). With --disable-everything these
+    # three are near-empty; nothing in Khepri calls them.
+    OPTIONAL_LIBS="--enable-avdevice --enable-avfilter --enable-swscale"
 else
     PLATFORM_FLAGS="--extra-ldflags=-Wl,-rpath,$PREFIX/lib"
+    OPTIONAL_LIBS="--disable-avdevice --disable-avfilter --disable-swscale"
 fi
 
 cd "$SRC"
@@ -70,7 +86,7 @@ cd "$SRC"
     --disable-programs --disable-doc \
     --disable-autodetect --disable-network \
     --disable-everything \
-    --disable-avdevice --disable-avfilter --disable-swscale \
+    $OPTIONAL_LIBS \
     --enable-swresample \
     --enable-protocol=file \
     --enable-libmp3lame --enable-libopus --enable-libvorbis \

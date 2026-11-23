@@ -135,6 +135,28 @@ pub fn ipc_endpoint() -> std::io::Result<PathBuf> {
     Os::ipc_endpoint()
 }
 
+/// The name to listen/connect on for `endpoint`. Windows only takes `\\.\pipe\...` names, so
+/// any other path (tests set `KHEPRI_SOCKET` to a temp file) becomes a pipe named after a
+/// hash of the path: still one helper per distinct path. Elsewhere the path itself.
+pub fn ipc_name(endpoint: &Path) -> PathBuf {
+    const PIPE_PREFIX: &str = r"\\.\pipe\";
+    let is_pipe = endpoint
+        .as_os_str()
+        .to_string_lossy()
+        .get(..PIPE_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(PIPE_PREFIX) || p.eq_ignore_ascii_case("//./pipe/"));
+    if !cfg!(windows) || is_pipe {
+        return endpoint.to_path_buf();
+    }
+    // FNV-1a 64 over the path's bytes.
+    let hash = endpoint
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    PathBuf::from(format!(r"{PIPE_PREFIX}khepri-path-{hash:016x}"))
+}
+
 /// Make `cmd` run detached: own process group, no terminal I/O or console window, so
 /// closing the terminal (or the client exiting) doesn't take the helper down.
 pub fn detach(cmd: &mut Command) {

@@ -29,7 +29,8 @@ fn children_peak_rss_mb() -> u64 {
     r.maxrss_kb as u64 / 1024
 }
 
-/// Peak memory any single job may use.
+/// Peak memory any single job may use (measured on Linux).
+#[cfg(target_os = "linux")]
 const MEMORY_CAP_MB: u64 = 400;
 
 #[derive(Debug, Clone, Copy)]

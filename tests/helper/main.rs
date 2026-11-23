@@ -255,7 +255,8 @@ async fn cancelling_a_deep_queue_reports_at_once_and_never_runs() {
     assert_eq!(h.cancel(None, true), 5, "the rest");
     let rest = finish(&mut rx, &ids[..5], Duration::from_secs(10)).await;
     assert!(rest.values().all(|m| code(m) == "cancelled"), "{rest:?}");
-    assert!(!tree(tmp.path()).iter().any(|p| p.ends_with(".jpg") || p.ends_with(".part")));
+    let left = tree(tmp.path());
+    assert!(!left.iter().any(|p| p.ends_with(".jpg") || p.ends_with(".part")), "{left:?}");
     // No duplicate final events for any job.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut extra = 0;

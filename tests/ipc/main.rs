@@ -128,9 +128,10 @@ async fn one_helper_per_socket_and_stale_sockets_are_reclaimed() {
         .unwrap();
     assert!(b.success(), "second helper exits cleanly");
     assert!(a.child.try_wait().unwrap().is_none(), "first keeps running");
-    // Crash the first: its socket file stays behind.
+    // Crash the first: its socket file stays behind (Unix; a Windows pipe goes with its server).
     a.child.kill().unwrap();
     a.child.wait().unwrap();
+    #[cfg(unix)]
     assert!(sock.exists(), "stale socket left by a crash");
     let _c = start_helper(&sock, &[]);
     let mut client = connect(&sock).await;
@@ -255,6 +256,8 @@ async fn history_command_shows_helper_jobs() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "No history yet.");
 }
 
+// Unix only: on Windows any path maps to a valid pipe name (`platform::ipc_name`).
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_helper_that_cannot_start_is_reported_at_once() {
     // Longer than a Unix socket path may be (108 bytes): the helper exits with an error.

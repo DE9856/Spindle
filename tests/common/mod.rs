@@ -71,7 +71,7 @@ pub fn tree(dir: &Path) -> Vec<String> {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd {
             let p = e.unwrap().path();
-            let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
             let m = std::fs::symlink_metadata(&p).unwrap();
             if m.is_dir() {
                 out.push(format!("{rel}/"));

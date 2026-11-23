@@ -6,7 +6,7 @@ mod common;
 
 use common::{fixtures, tree};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 struct Session {
@@ -42,11 +42,22 @@ impl Session {
         name
     }
     /// Wait for the helper to exit (idle) so the temp dirs can go.
+    /// Asks `khepri status` (works on both OSes: a Windows pipe has no file to poll).
     fn wait_idle(&self) {
-        let sock = self.dir.path().join("k.sock");
         let deadline = Instant::now() + Duration::from_secs(5);
-        while sock.exists() && Instant::now() < deadline {
+        while Instant::now() < deadline && !text(&self.run(&["status"])).0.contains("helper not running") {
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    /// Start the helper now (a job-less `--helper` launch), so timings exclude cold start.
+    fn warm(&self) {
+        // It exits by itself when idle (KHEPRI_IDLE_MS); reap it then.
+        let mut helper = self.cmd(&["--helper"]).spawn().unwrap();
+        std::thread::spawn(move || helper.wait());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while text(&self.run(&["status"])).0.contains("helper not running") {
+            assert!(Instant::now() < deadline, "helper did not start");
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -73,6 +84,9 @@ fn convert_prints_relative_paths_and_exit_codes() {
 fn enqueue_returns_at_once_then_status_and_cancel() {
     let s = Session::new(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
     let png = s.copy("images/photo.png");
+    // What's checked is not waiting for the job; a cold helper start under a loaded test run
+    // can alone take > 1 s on Windows (measured ~200 ms when idle).
+    s.warm();
     let start = Instant::now();
     let o = s.run(&["enqueue", "--to", "jpg", &png]);
     assert!(o.status.success(), "{}", text(&o).1);
@@ -90,11 +104,14 @@ fn enqueue_returns_at_once_then_status_and_cancel() {
     s.wait_idle();
 }
 
+// Unix only: sends SIGINT with `kill`. Windows Ctrl+C: manual check (`.project-memory/windows.md`).
+#[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_our_jobs_and_exits_130() {
     let s = Session::new(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
     let png = s.copy("images/photo.png");
-    let child = s.cmd(&["convert", "--to", "jpg", &png]).stderr(Stdio::piped()).spawn().unwrap();
+    let child =
+        s.cmd(&["convert", "--to", "jpg", &png]).stderr(std::process::Stdio::piped()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !tree(s.work.path()).iter().any(|p| p.ends_with(".part")) {
         assert!(Instant::now() < deadline, "job never started");
@@ -169,6 +186,7 @@ fn convert_contents_of_folders() {
     std::fs::write(w.join("Pics/fake.png"), b"not a png").unwrap();
     let o = s.run(&["convert", "--to", "webp", "--contents", "image", "--recursive", "Pics"]);
     let (out, err) = text(&o);
+    let out = out.replace('\\', "/"); // labels use the OS separator
     assert_eq!(o.status.code(), Some(1), "fake.png fails: {out} {err}");
     assert!(out.contains("Pics/a.png -> Pics (WEBP)/a.webp"), "labels name each file: {out}");
     assert!(out.contains("Pics/deep/b.png -> Pics (WEBP)/deep/b.webp"), "{out}");

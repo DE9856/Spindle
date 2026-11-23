@@ -15,6 +15,10 @@ fn main() {
             println!("cargo:rustc-link-search=native={dir}");
         }
         println!("cargo:rustc-link-lib=dylib=archive");
+        // rs-vips 0.7 links only libvips on Windows (glib/gobject only on other OSes); the
+        // libvips web build ships their import libs next to libvips.lib (RUSTFLAGS -L C:\vips\lib).
+        println!("cargo:rustc-link-lib=dylib=libglib-2.0");
+        println!("cargo:rustc-link-lib=dylib=libgobject-2.0");
     } else if let Err(e) = pkg_config::Config::new().atleast_version("3.6").probe("libarchive") {
         panic!("libarchive >= 3.6 not found via pkg-config: {e}");
     }

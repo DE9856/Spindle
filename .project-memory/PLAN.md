@@ -1,5 +1,5 @@
 # Plan: Phase 2 — helper + IPC + GNOME menu (Windows in 2b)
-Created 2026-11-21 · Updated 2026-11-21 · Status: confirmed by user 2026-11-21
+Created 2026-11-21 · Updated 2026-11-23 · Status: confirmed by user 2026-11-21
 
 ## Steps (2a: Linux / GNOME)
 - [x] 1. Worker mode `khepri --worker`: one `JobSpec` JSON on stdin -> NDJSON `progress`/`done`/`failed` on stdout, heartbeat <= 10 s, exit 0 = ok; reuses `jobs.rs`. Test env var to force a panic/hang. Done when CLI-free tests drive a worker end to end. (Done: `tests/worker`, 7 tests; new `partial{path}` event; hooks panic|abort|hang|exit3|slow + `KHEPRI_HEARTBEAT_MS`, debug only.)
@@ -14,8 +14,8 @@ Created 2026-11-21 · Updated 2026-11-21 · Status: confirmed by user 2026-11-21
 - [x] 10. Tests + perf: multi-client, cancel, idle exit, startup cleanup, worker crash/hang retry, timeouts, protocol garbage. Targets: menu < 100 ms, queued < 50 ms warm / < 300 ms cold, first progress < 1 s, idle helper < 30 MB. Done: `tests/perf` (release: cold 62 ms, warm 25 ms, first progress 41 ms, idle RSS 31 MB / PSS 14 MB: Fedora libvips maps 108 libs), IPC abuse test + 16 MB line cap, cancelled folder job test; helper runtime 2 threads.
 
 ## Steps (2b: Windows)
-- [ ] 11. Platform split behind one trait (`platform/{linux,windows}.rs`): IPC endpoint, spawn detached, notify, free space/memory, Downloads, Mark of the Web on extracted files. Written 2026-11-21: `Platform` trait, `linux.rs`/`windows.rs`, stop via stdin EOF (all OSes), `hide_window` for workers, `propagate_zone` after extract, notify-rust toasts on Windows (no "Open folder" yet). Linux verified; Windows NOT compiled yet (no target installed).
-- [ ] 12. Windows builds of libvips/libarchive/minimal FFmpeg (vcpkg or prebuilt), CI `windows-latest` job. Written: `windows-core` + `windows-full` jobs (full needs VIPS_VERSION/VIPS_SHA256 filled in), `KHEPRI_MSVC` mode in build-ffmpeg, rpath guarded on Windows. Not run yet.
+- [x] 11. Platform split behind one trait (`platform/{linux,windows}.rs`): IPC endpoint, spawn detached, notify, free space/memory, Downloads, Mark of the Web on extracted files. Written 2026-11-21: `Platform` trait, `linux.rs`/`windows.rs`, stop via stdin EOF (all OSes), `hide_window` for workers, `propagate_zone` after extract, notify-rust toasts on Windows (no "Open folder" yet). Linux verified; Windows: compiles, clippy + 60 tests pass (2026-11-23); toast confirmed on screen 2026-11-23.
+- [ ] 12. Windows builds of libvips/libarchive/minimal FFmpeg (vcpkg or prebuilt), CI `windows-latest` job. Written: `windows-core` + `windows-full` jobs (VIPS pinned to 8.18.7, 2026-11-23), `KHEPRI_MSVC` mode in build-ffmpeg, rpath guarded on Windows. Local Windows: vcpkg libs + MSVC FFmpeg built, MSVC binding added (2026-11-23); full build + fmt/clippy/164 tests green on the laptop (2026-11-23). CI not run yet.
 - [ ] 13. Explorer menu via HKCU registry (`khepri menu install`), named pipe `\\\\.\\pipe\\khepri-<user>`, reserved-name / long-path checks on real Windows. Tested on the Windows laptop. Written: `platform::explorer` layout (unit-tested), registry writer, pipe name; helper merges per-file menu requests (tested on Linux). Needs the laptop: menus, toasts, console flash on menu click (likely; fix = GUI-subsystem launcher), single instance on named pipes.
 
 ## Constraints and decisions (user-confirmed 2026-11-21)

@@ -1,7 +1,9 @@
 //! Desktop notifications (`CLAUDE.md` Output + files). Linux: the freedesktop Notifications
 //! D-Bus service (GNOME Shell) via notify-rust; "Open folder" asks the file manager over D-Bus
 //! (`org.freedesktop.FileManager1.ShowItems`) to open the folder with the outputs selected.
-//! No process is started. Windows: step 11 (no-op until then).
+//! No process is started. Windows: a toast (WinRT, via notify-rust); "Open folder" calls
+//! `SHOpenFolderAndSelectItems`. Toasts use PowerShell's app ID until the MSI installs a Start
+//! menu shortcut with Khepri's own AUMID (phase 7), so they are labelled "Windows PowerShell".
 
 use khepri_core::notice::Notice;
 
@@ -13,7 +15,11 @@ pub fn notify(n: Notice) {
         // The thread waits for a click until the notification is closed or the helper exits.
         let _ = std::thread::Builder::new().name("notify".into()).spawn(move || linux::show(&n));
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let _ = std::thread::Builder::new().name("notify".into()).spawn(move || windows::show(&n));
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = n;
 }
 
@@ -22,8 +28,98 @@ pub fn notify(n: Notice) {
 pub fn notify_now(n: &Notice) {
     #[cfg(target_os = "linux")]
     linux::send(n);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    windows::send(n);
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = n;
+}
+
+#[cfg(windows)]
+mod windows {
+    use khepri_core::notice::Notice;
+    use notify_rust::NotificationResponse;
+    use std::collections::BTreeMap;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    /// At most this many Explorer windows for one click (outputs in several folders).
+    const MAX_FOLDERS: usize = 3;
+
+    fn build(n: &Notice, actions: bool) -> notify_rust::Notification {
+        let mut x = notify_rust::Notification::new();
+        x.appname("Khepri").summary(&n.summary).body(&n.body);
+        if actions && !n.reveal.is_empty() {
+            x.action("open", if n.error { "Show file" } else { "Open folder" });
+        }
+        x
+    }
+
+    pub(super) fn send(n: &Notice) {
+        let _ = build(n, false).show();
+    }
+
+    /// Show, then wait for a click on the toast (body = `Default`) or its button. Activation
+    /// events only reach a live process: after the helper exits a click just closes the toast.
+    pub(super) fn show(n: &Notice) {
+        let Ok(handle) = build(n, true).show() else { return };
+        if n.reveal.is_empty() {
+            return;
+        }
+        let _ = handle.wait_for_response(|r: &NotificationResponse| {
+            if matches!(r, NotificationResponse::Default)
+                || matches!(r, NotificationResponse::Action(a) if a == "open")
+            {
+                let paths: Vec<&Path> = n.reveal.iter().map(|p| p.0.as_path()).collect();
+                reveal(&paths);
+            }
+        });
+    }
+
+    fn wide(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Open each folder in Explorer with its items selected.
+    fn reveal(paths: &[&Path]) {
+        use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+        use windows_sys::Win32::UI::Shell::{
+            ILCreateFromPathW, ILFindLastID, ILFree, SHOpenFolderAndSelectItems,
+        };
+
+        let mut by_dir: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
+        for p in paths {
+            if let Some(dir) = p.parent() {
+                by_dir.entry(dir).or_default().push(p);
+            }
+        }
+        // SAFETY: this thread is ours; balanced by CoUninitialize below when it succeeded.
+        let com = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) } >= 0;
+        for (dir, items) in by_dir.into_iter().take(MAX_FOLDERS) {
+            // SAFETY: NUL-terminated wide paths; every non-NULL PIDL is freed with ILFree.
+            unsafe {
+                let folder = ILCreateFromPathW(wide(dir).as_ptr());
+                if folder.is_null() {
+                    continue;
+                }
+                let full: Vec<_> = items
+                    .iter()
+                    .map(|p| ILCreateFromPathW(wide(p).as_ptr()))
+                    .filter(|i| !i.is_null())
+                    .collect();
+                // Children are relative to `folder`: the last ID of each absolute PIDL.
+                let children: Vec<*const _> = full.iter().map(|&i| ILFindLastID(i) as *const _).collect();
+                SHOpenFolderAndSelectItems(folder, children.len() as u32, children.as_ptr(), 0);
+                for i in full {
+                    ILFree(i);
+                }
+                ILFree(folder);
+            }
+        }
+        if com {
+            // SAFETY: matches the successful CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

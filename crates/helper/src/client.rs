@@ -2,7 +2,6 @@
 
 use crate::shared::Shared;
 use interprocess::local_socket::tokio::{Stream, prelude::*};
-use interprocess::local_socket::{GenericFilePath, ToFsName};
 use khepri_core::protocol::{ClientKind, ClientMsg, HelperMsg, PROTO_VERSION, from_line, to_line};
 use std::io;
 use std::path::Path;
@@ -22,7 +21,7 @@ pub struct Client {
 impl Client {
     /// Connect to a running helper and say hello.
     pub async fn connect(endpoint: &Path, kind: ClientKind) -> io::Result<Client> {
-        let stream = Stream::connect(endpoint.to_fs_name::<GenericFilePath>()?).await?;
+        let stream = Stream::connect(crate::server::name(endpoint)?).await?;
         let shared = Shared(std::sync::Arc::new(stream));
         let (recv, send) = (shared.clone(), shared);
         let mut c = Client { lines: BufReader::new(recv).lines(), send };
@@ -80,7 +79,7 @@ impl Client {
 
     /// Connect without the handshake (diagnostics and protocol tests).
     pub async fn connect_raw(endpoint: &Path) -> io::Result<Client> {
-        let stream = Stream::connect(endpoint.to_fs_name::<GenericFilePath>()?).await?;
+        let stream = Stream::connect(crate::server::name(endpoint)?).await?;
         let shared = Shared(std::sync::Arc::new(stream));
         Ok(Client { lines: BufReader::new(shared.clone()).lines(), send: shared })
     }

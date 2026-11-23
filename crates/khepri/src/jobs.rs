@@ -85,10 +85,15 @@ pub struct Opened {
 }
 
 pub fn open_input(path: &Path) -> Result<Opened, Failure> {
+    let folder = || Failure::new(ErrorCode::UnsupportedFormat, "folders are not supported here yet");
+    // Windows can't open a folder as a file (access denied): check first, like Linux sees it.
+    if path.is_dir() {
+        return Err(folder());
+    }
     let mut file = File::open(path).map_err(|e| Failure::new(io_code(&e), format!("open: {e}")))?;
     let meta = file.metadata()?;
     if meta.is_dir() {
-        return Err(Failure::new(ErrorCode::UnsupportedFormat, "folders are not supported here yet"));
+        return Err(folder());
     }
     let mut head = Vec::with_capacity(DETECT_HEAD_LEN);
     (&mut file).take(DETECT_HEAD_LEN as u64).read_to_end(&mut head)?;

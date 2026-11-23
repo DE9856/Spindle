@@ -135,6 +135,13 @@ pub struct Entry {
 /// UTF-8 name, else the raw bytes (UTF-8 if valid, which is the common case under the C
 /// locale; lossy otherwise).
 fn entry_string(utf8: *const c_char, raw: *const c_char) -> Option<String> {
+    // Windows: names a reader stored as raw bytes (ISO Rock Ridge/Joliet, tar without
+    // hdrcharset) get "converted" from the ANSI codepage, garbling UTF-8 names. Raw bytes
+    // that are valid UTF-8 are taken as-is (codepage text is almost never valid UTF-8).
+    #[cfg(windows)]
+    if let Some(s) = cstr_opt(raw).and_then(|b| std::str::from_utf8(b).ok()) {
+        return Some(s.to_owned());
+    }
     if let Some(b) = cstr_opt(utf8) {
         return Some(String::from_utf8_lossy(b).into_owned());
     }
@@ -496,10 +503,15 @@ impl Writer {
                 None => {}
             }
             // A name the locale can't represent leaves NULL here, and some writers would
-            // dereference it. Refuse instead of crashing.
-            if ffi::archive_entry_pathname(en).is_null()
-                || (link.is_some() && ffi::archive_entry_symlink(en).is_null())
-            {
+            // dereference it. Refuse instead of crashing. On Windows the narrow form is the
+            // ANSI codepage (NULL for Hindi, emoji...) but writers convert from the wide form.
+            #[cfg(windows)]
+            let (name_set, link_set) =
+                (!ffi::archive_entry_pathname_w(en).is_null(), !ffi::archive_entry_symlink_w(en).is_null());
+            #[cfg(not(windows))]
+            let (name_set, link_set) =
+                (!ffi::archive_entry_pathname(en).is_null(), !ffi::archive_entry_symlink(en).is_null());
+            if !name_set || (link.is_some() && !link_set) {
                 return Err(EngineError::new(
                     ErrorCode::PathError,
                     format!("can't encode name `{}`", String::from_utf8_lossy(e.path)),
