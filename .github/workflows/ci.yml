@@ -63,7 +63,7 @@ jobs:
           KHEPRI_REQUIRE_LGPL_FFMPEG: "1"
         # The fixture generator needs the system FFmpeg's encoders; it is a dev tool and is not
         # built or tested here (fixtures are committed).
-        run: cargo test --workspace --exclude khepri-fixtures
+        run: cargo test --workspace --exclude khepri-fixtures --no-fail-fast
 
       - uses: taiki-e/install-action@v2
         with:
@@ -176,4 +176,4 @@ jobs:
           # No rpath on Windows: DLLs are found through PATH here, next to khepri.exe in the MSI.
           $env:PATH = "$ff\bin;C:\vips\bin;C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           cargo build --workspace --exclude khepri-fixtures
-          cargo test --workspace --exclude khepri-fixtures
+          cargo test --workspace --exclude khepri-fixtures --no-fail-fast

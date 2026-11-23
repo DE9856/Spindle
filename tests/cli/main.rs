@@ -100,6 +100,12 @@ fn enqueue_returns_at_once_then_status_and_cancel() {
     // The helper may already have gone idle and exited (500 ms in tests).
     let st = text(&s.run(&["status"])).0;
     assert!(st.starts_with("No jobs"), "{st}");
+    // `cancelled` is reported at once; stopping the worker and deleting its `.part` follow
+    // (Windows has no SIGTERM: up to the 3 s grace, then kill).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while tree(s.work.path()) != ["photo.png"] && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(tree(s.work.path()), ["photo.png"], "cancelled: no output, no .part");
     s.wait_idle();
 }

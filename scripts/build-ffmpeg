@@ -69,14 +69,14 @@ if [ -n "${KHEPRI_MSVC:-}" ]; then
         fi
     done
     PLATFORM_FLAGS="$PLATFORM_FLAGS --extra-ldflags=-LIBPATH:$(cygpath -m "$ALIAS")"
-    # rusty_ffmpeg's FFMPEG_LIBS_DIR mode links all 7 libs and MSVC needs every .lib to exist
-    # (Linux pkg-config + --as-needed drops the unused ones). With --disable-everything these
-    # three are near-empty; nothing in Khepri calls them.
-    OPTIONAL_LIBS="--enable-avdevice --enable-avfilter --enable-swscale"
 else
     PLATFORM_FLAGS="--extra-ldflags=-Wl,-rpath,$PREFIX/lib"
-    OPTIONAL_LIBS="--disable-avdevice --disable-avfilter --disable-swscale"
 fi
+# rusty_ffmpeg links all 7 FFmpeg libs (pkg-config probes each; MSVC needs every .lib). If ours
+# lacked avdevice/avfilter/swscale, Linux would silently take the system's (GPL) ones, or fail
+# where there are none (CI). With --disable-everything they are near-empty and nothing in
+# Khepri calls them; --as-needed (Linux) and /OPT:REF (MSVC release) drop them again.
+OPTIONAL_LIBS="--enable-avdevice --enable-avfilter --enable-swscale"
 
 cd "$SRC"
 # shellcheck disable=SC2086 # PLATFORM_FLAGS is a list of flags

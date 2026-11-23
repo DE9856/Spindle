@@ -9,13 +9,13 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 
 ## Current work
 - Goal: Phase 2b on the Windows laptop (2a Linux done).
-- Plan: `PLAN.md` phase 2, steps 1-10 done; 11-13 written, never compiled for Windows.
-- Done: Phase 1 + perf (`perf.md`); 2a incl. folder jobs, settings, Downloads fallback, `tests/perf`. All committed 2026-11-21.
-- In progress: step 13 menu test: menu INSTALLED in real HKCU (staged exe `C:\Users\Deepesh\.khepri-menu-test\bin`), manual checklist PASSED by user (menus, one notification/archive per batch, no console flash via `khepriw.exe`, Open folder highlights). Final fmt/clippy/test run going; then commit, uninstall (`khepri menu uninstall`). Uncommitted: menu.rs verbatim-path fix, `crates/khepriw`, menu install -> khepriw; run clippy/tests before commit.
+- Plan: `PLAN.md` phase 2, steps 1-11 + 13 done; 12 done locally, CI pending.
+- Done: Phase 1 + perf; 2a; 2b on the laptop: full Windows build green (06e7e9c), Explorer menu checklist passed + `khepriw.exe` launcher (1385467, pushed 2026-11-23). Test menu uninstalled.
+- In progress: first CI run 45192322178: windows-core green; windows-full built all C libs, 1 CLI timing test failed; fedora failed (no libavdevice). Fixes written + green locally, awaiting user commit/push -> second CI run.
 - Next (read `windows.md` first):
-  1. Full Windows build with C libs (vcpkg, libvips 8.18.7, MSVC FFmpeg); then menu checklist (`windows.md`, incl. toast Open folder click).
-  2. First CI run (VIPS pinned in `ci.yml`).
-- Blockers / open questions: committed `__pycache__` .pyc files to drop; idle RSS 31 MB vs 30 (PSS 14); console flash on menu click; real `.heic`; repo name; Fedora: rusty_ffmpeg probably probes system (GPL) avdevice/avfilter/swscale, check `ldd`.
+  1. Second CI run green -> tick step 12, close phase 2.
+  2. Fedora: rerun `scripts/build-ffmpeg`, then the full test suite after today's changes.
+- Blockers / open questions: committed `__pycache__` .pyc files to drop; idle RSS 31 MB vs 30 (PSS 14); real `.heic`; repo name; rare `.part` leak in cancel tests under load (unconfirmed fixed); optional Defender exclusion for `.khepri-target`; Fedora: rerun `scripts/build-ffmpeg` (now builds avdevice/avfilter/swscale; old builds linked the system GPL ones).
 - Updated: 2026-11-23 by Claude.
 
 ## Rules & gotchas
