@@ -19,9 +19,9 @@ Phase 2b (PLAN steps 11-13). 2026-11-23: core/platform/helper compile, clippy-cl
 
 ## Manual checklist
 - `khepri menu install`: entries under "Show more options" for png/jpg/mp3/mp4/zip/folders; `menu uninstall` removes all.
-- Toast body click / "Open folder" opens Explorer with outputs selected (untested).
-- Multi-select 3 files -> Convert: one notification; Compress: one archive (helper gathering, 400 ms).
-- Console window flash on menu click: likely (console-subsystem exe). Fix options: GUI-subsystem launcher `khepriw.exe` (needs khepri lib split) or `conhost --headless`.
+- Toast "Open folder" opens Explorer with outputs selected: confirmed 2026-11-23.
+- Multi-select 3 files -> Convert: one notification; Compress: one archive: confirmed 2026-11-23.
+- Console flash on menu click: confirmed by user; fixed with `khepriw.exe` launcher (registry commands point at it). MSI must ship khepriw.exe next to khepri.exe.
 - Two helpers can't run at once on the pipe (`tests/ipc` one_helper_per_socket); stale pipe handling.
 - Ctrl+C on `khepri convert` in a console cancels its jobs, exit 130 (automated test is Unix-only: uses `kill`).
 - Tests on Windows map `KHEPRI_SOCKET` file paths to `\\.\pipe\khepri-path-<hash>` (`platform::ipc_name`); `tests/menu` is Linux-only (would write real HKCU).

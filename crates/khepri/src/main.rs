@@ -329,6 +329,12 @@ fn menu(action: &MenuAction) -> ExitCode {
     let result = match action {
         MenuAction::Install => std::env::current_exe()
             .and_then(|exe| exe.canonicalize())
+            // Windows: menu entries run the GUI-subsystem launcher next to us (no console
+            // window flashing on every click), when it's there.
+            .map(|exe| match exe.with_file_name("khepriw.exe") {
+                w if cfg!(windows) && w.is_file() => w,
+                _ => exe,
+            })
             .and_then(|exe| khepri_platform::menu::install(&exe, &dump_targets()))
             .map(|done| {
                 for f in &done.files {

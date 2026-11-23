@@ -11,7 +11,7 @@ Status: Phase 1 started; `crates/core` done, other crates are stubs. Build/test:
 - Goal: Phase 2b on the Windows laptop (2a Linux done).
 - Plan: `PLAN.md` phase 2, steps 1-10 done; 11-13 written, never compiled for Windows.
 - Done: Phase 1 + perf (`perf.md`); 2a incl. folder jobs, settings, Downloads fallback, `tests/perf`. All committed 2026-11-21.
-- In progress: step 12 local Windows build done (all green); user committing. Next: step 13 menu test (stage exe + DLLs in one folder, test files outside OneDrive, warn before HKCU install).
+- In progress: step 13 menu test: menu INSTALLED in real HKCU (staged exe `C:\Users\Deepesh\.khepri-menu-test\bin`), manual checklist PASSED by user (menus, one notification/archive per batch, no console flash via `khepriw.exe`, Open folder highlights). Final fmt/clippy/test run going; then commit, uninstall (`khepri menu uninstall`). Uncommitted: menu.rs verbatim-path fix, `crates/khepriw`, menu install -> khepriw; run clippy/tests before commit.
 - Next (read `windows.md` first):
   1. Full Windows build with C libs (vcpkg, libvips 8.18.7, MSVC FFmpeg); then menu checklist (`windows.md`, incl. toast Open folder click).
   2. First CI run (VIPS pinned in `ci.yml`).

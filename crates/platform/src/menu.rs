@@ -93,6 +93,14 @@ pub fn install(exe: &Path, dump: &str) -> io::Result<Installed> {
         let exe_str = exe.to_str().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "khepri's path is not valid Unicode")
         })?;
+        // `canonicalize` gives `\\?\C:\...`: Explorer commands want the plain form.
+        let plain;
+        let exe_str = if let Some(rest) = exe_str.strip_prefix(r"\\?\UNC\") {
+            plain = format!(r"\\{rest}");
+            plain.as_str()
+        } else {
+            exe_str.strip_prefix(r"\\?\").unwrap_or(exe_str)
+        };
         let dump: serde_json::Value = serde_json::from_str(dump).map_err(io::Error::other)?;
         // Formats may have changed since the last install: start from a clean slate.
         remove_recorded()?;
