@@ -1,4 +1,4 @@
-# Design rationale (updated 2026-11-21)
+# Design rationale (updated 2026-11-24)
 Source: `docs/Khepri — Design Doc.pdf` (2026-11-20). Only what `CLAUDE.md` doesn't already say.
 
 ## Goals / non-goals (v1)
@@ -39,3 +39,6 @@ Source: `docs/Khepri — Design Doc.pdf` (2026-11-20). Only what `CLAUDE.md` doe
 - Minor open items (moved from MEMORY.md 2026-11-24): idle RSS 31 MB vs 30 target; real `.heic` fixture; repo name; rare `.part` leak in cancel tests under load; Defender exclusion for `.khepri-target`?
 - Read `docs/*.pdf` with `pdftotext -layout` (moved from MEMORY.md 2026-11-24).
 - Open (2026-11-24): AVI target loses phone rotation (no flag in AVI); bake it in with a transpose re-encode? Rare; deferred.
+- AVI encodes use no B-frames (AVI has no pts; reorder delay became empty audio chunks + longer length with NVENC). (2026-11-24)
+- Open (2026-11-24): NVENC ~0.25 s CUDA start-up per job: CPU may beat GPU for clips of a few seconds; consider a duration threshold. Deferred.
+- GPU pool = 2 (QSV and NVENC both measured; 3rd job adds 2-3%). (2026-11-24)

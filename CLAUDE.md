@@ -29,7 +29,7 @@ packaging/{windows,fedora}             WiX MSI; RPM + AppImage
 - Helper: one per session, started on demand by any frontend, exits after 5 min idle (configurable), stays alive while app open. Emits progress events.
 - Worker: one job per process (`khepri --worker`, unsandboxed until phase 4). Crash = one failed job; helper retries once. CLI convert/extract/compress also go through the helper. Stop request = helper closes the worker's stdin (all OSes; `KHEPRI_STOP_ON_EOF`) + SIGTERM on Unix; kill after grace.
 - Menu requests (`hello` menu) for the same action within 1 s share one batch/notification; menu compress requests for the same target+folder are gathered 400 ms into one archive (Explorer runs one process per selected file).
-- Pools: images/audio = 1 per core; video GPU = 2-3; video CPU = 1; remux = 2; archives = 2; docs = 1 per warm Office instance. FIFO; shortest video first when batched.
+- Pools: images/audio = 1 per core; video GPU = 2 (measured QSV + NVENC); video CPU = 1; remux = 2; archives = 2; docs = 1 per warm Office instance. FIFO; shortest video first when batched.
 
 ## Protocol (types in `core`, serde)
 NDJSON over IPC; first msg `hello{proto:1, client:menu|app|cli}`.
@@ -65,7 +65,7 @@ Folder menu: Compress to (one archive) + Convert contents > All images/videos/au
 - Audio (FFmpeg libs): in MP3 WAV FLAC OGG M4A AAC OPUS WMA AIFF -> out MP3(LAME VBR q2) M4A(AAC 192k, fast coder) OPUS(128k) OGG(vorbis q5) FLAC WAV. Copy metadata. Remux when codec already fits.
 - Video (FFmpeg libs): in MP4 MKV MOV AVI WebM WMV FLV M4V TS 3GP + animated GIF/WebP -> out MP4 MKV MOV WebM AVI GIF + audio formats.
   ALWAYS probe first; remux (stream copy) if target container accepts codecs. Else encode H.264 on GPU, fallback OpenH264. WebM -> AV1 (GPU else SVT-AV1 preset 8). HEVC only if GPU encoder exists.
-  GIF: scale 480w, 12 fps, palettegen+paletteuse single pass; warn >30 s. GIF->MP4: H.264 yuv420p even dims.
+  GIF: scale 480w, 12 fps, palettegen+paletteuse single pass; warn >30 s. GIF->MP4: H.264 yuv420p even dims. AVI: no B-frames (no pts in AVI).
 - Docs built-in: CSV->XLSX, XLSX/XLS/ODS->CSV (one per sheet), MD->HTML (pulldown-cmark), MD/TXT->PDF (Typst).
   Office tier (only if detected): DOCX/ODT/RTF, XLSX/ODS, PPTX/ODP -> PDF + between formats. Windows: Office COM, else LibreOffice. Fedora: LibreOffice. Keep warm while helper alive. Macros off.
 - Archives (libarchive): extract ZIP(incl. AES) 7Z RAR4/5 TAR(.gz .bz2 .xz .zst) ISO CAB; create ZIP 7Z TAR.GZ TAR.ZST. No RAR create; no encrypted 7Z/RAR.
@@ -111,7 +111,7 @@ Stream entries to disk in chunks; never read a whole file into RAM.
 Screens: Convert (drop zone, per-file target dropdown), Queue (progress/cancel/retry/show in folder), History, Tools (panels: trim timeline, PDF page grid, archive peek, rename preview, file info), Settings (+ watch folders) (quality preset Fast/Balanced/Smallest, output rule, idle timeout, caps, menu toggle), About (engines, GPU encoders, Office engine, Slint attribution - required by licence). Follows system theme. Single instance. Closing app never cancels jobs.
 
 ## Dev
-- Windows dev (phase 2b): see `.project-memory/windows.md` (MSVC Rust, vcpkg, libvips web build, `KHEPRI_MSVC=1 scripts/build-ffmpeg`).
+- Windows dev: see `.project-memory/windows.md` (MSVC Rust, vcpkg, libvips web build, `KHEPRI_MSVC=1 scripts/build-ffmpeg`).
 - Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python nasm lame-devel opus-devel libvorbis-devel openh264-devel svt-av1-devel libdav1d-devel libvpl-devel libva-devel`, then `scripts/build-ffmpeg` (minimal LGPL FFmpeg, linked via `.cargo/config.toml` + rpath). RPM Fusion `ffmpeg-devel` only for `scripts/make-fixtures`.
 - CI (GitHub Actions): Fedora container (all); `windows-core` (core/platform/helper, no C libs); `windows-full` (vcpkg libarchive/lame/opus/vorbis, pinned libvips web build, FFmpeg via `KHEPRI_MSVC=1 scripts/build-ffmpeg`; green since 2026-11-23; required since 2026-11-24, vcpkg pinned via `VCPKG_COMMIT`). No cross-compiling. Windows: no rpath, DLLs next to `khepri.exe`.
 - Platform: one `Platform` trait, `platform/src/{linux,windows}.rs`; free functions in `platform/src/lib.rs` add env overrides (`KHEPRI_SOCKET/STATE_DIR/CONFIG_DIR/DOWNLOADS_DIR`).

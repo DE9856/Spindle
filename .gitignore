@@ -8,3 +8,7 @@
 /third_party/ffmpeg/msvc-lib-alias/
 /third_party/ffmpeg/deps/
 /scripts/gen-ffmpeg-binding/target/
+
+# Python bytecode (nautilus extension, tests/menu harness)
+__pycache__/
+*.pyc

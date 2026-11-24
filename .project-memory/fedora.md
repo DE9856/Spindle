@@ -1,5 +1,8 @@
 # Fedora laptop (updated 2026-11-24)
-RTX 3050 Laptop (NVENC H.264/HEVC, no AV1 encode), Fedora 44, 16 threads. Always `source ~/.cargo/env` first.
+RTX 3050 Laptop (NVENC H.264/HEVC, no AV1 encode), driver 620.70, Fedora 44, kernel 7.3, 16 threads, 14 GB RAM. Always `source ~/.cargo/env` first.
+- State 2026-11-24: all deps installed, minimal FFmpeg built, full suite green with NVENC, GNOME menu installed from `target/release/khepri` (reinstall after moving the binary).
+- Phase 4 (Linux half) prerequisites present: Landlock in LSM list, cgroup v2 with user delegation (cpu io memory pids), seccomp, systemd 259 (`systemd-run --user --scope`).
+- Test files for manual menu checks: `~/Videos/khepri-test/` (copies of fixtures + outputs).
 
 ## Phase 3 runbook (done 2026-11-24; kept as the Fedora setup reference; results in `perf.md` + history)
 1. `git pull`; `sudo dnf install libdav1d-devel` (new: AV1 software decode). Also needed (already there unless reinstalled): vips-devel libarchive-devel nasm lame-devel opus-devel libvorbis-devel openh264-devel svt-av1-devel libvpl-devel libva-devel nautilus-python.
@@ -14,7 +17,7 @@ RTX 3050 Laptop (NVENC H.264/HEVC, no AV1 encode), Fedora 44, 16 threads. Always
 7. GPU: `KHEPRI_STATE_DIR=/tmp/kst KHEPRI_SOCKET=/tmp/kst/sock target/debug/khepri info` -> expect h264_nvenc + hevc_nvenc ok, av1_nvenc unavailable; vaapi entries unavailable (no VAAPI on NVIDIA) unless nvidia-vaapi-driver.
    Convert (same env vars) `clip.webm` -> mov: expect `video: h264_nvenc` in the method; `clip.mp4` -> webm: expect `libsvtav1` (no AV1 on this GPU).
 8. Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase3`; record in `perf.md` next to the Windows numbers; check pool size 2 still right for NVENC (consumer limit 8 sessions).
-9. Then PLAN step 9 (close-out, both laptops) -> CLAUDE.md Current = phase 4, archive PLAN.md.
+9. Close-out done 2026-11-24 (Phase 4 current).
 
 ## Gotchas
 - Any manual `khepri` run: set KHEPRI_SOCKET + KHEPRI_STATE_DIR (else the real helper/history).

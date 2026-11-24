@@ -1,5 +1,22 @@
-# Performance review of Phase 1 (2026-11-21)
-Measured on the Fedora laptop (16 threads, on battery, `powersave`), release build. Options offered to user; none applied yet.
+# Performance (updated 2026-11-24)
+Benches: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase2|phase3`. Laptop on battery (`powersave`): warm up first.
+
+## Targets status (CLAUDE.md "Performance targets"; release builds)
+| Target | Fedora (2026-11-24) | Windows | Status |
+|---|---|---|---|
+| Menu < 100 ms | startup 20 ms, menu build 0.1 ms warm / 26 ms cache rebuild | - | met |
+| Queued < 50 warm / < 300 cold | 26.5 / 64.3 ms | debug: 75 / 177-255 ms | met |
+| First progress < 1 s | 24.7 ms | - | met |
+| 2 GB remux <= 1.2x file copy | 1 GB: 1.27 s vs ffmpeg 0.52 s (fsync ~0.5 s/GB) | - | open (fsync is a user choice) |
+| 1080p H.264 >= 4x GPU, >= 1x CPU | NVENC 11.55x, OpenH264 7.92x | QSV 8.8x, OpenH264 1.58x | met |
+| 12 MP JPEG -> WebP < 1 s | 0.60 s | - | met |
+| 100 photos < 20 s on 8 cores | 16 noisy photos 1.89 s (default -j) | - | met (extrapolated) |
+| 1 GB ZIP extract <= 1.5x 7-Zip | 0.24 vs 0.68 s (382 MB) | - | met |
+| DOCX -> PDF | - | - | phase 6 |
+| Idle helper < 30 MB | RSS 32.5 MB, PSS 16.7 MB (126 libs, Fedora libvips) | - | PSS met; RSS open (minimal libvips in packaging) |
+
+## Phase 1 review (2026-11-21)
+Measured on the Fedora laptop (16 threads, on battery, `powersave`), release build. Options below were offered; 1A-7A applied (see "After the perf pass").
 
 ## Startup (every CLI run, incl. menu `khepri targets`)
 - 90 ms, 59 MB RSS for `--version`; 291 shared libs. Plain Rust binary: ~0 ms, 2 MB.
@@ -40,12 +57,13 @@ Measured on the Fedora laptop (16 threads, on battery, `powersave`), release bui
 Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase3` (30 s 1080p30 H.264 source, synthetic detail ~8 Mbps, `reencode` -> MP4 via `khepri --worker`).
 - CPU OpenH264: 0.37x realtime with FFmpeg defaults (1 slice = 1 thread) -> 1.12x (10 s clip) / 1.58x (30 s) with `slices` = threads (min 4 MB rows each). Target >= 1x met.
 - GPU h264_qsv: 8.8x (30 s clip; 10 s clip only 3.4-4.1x: ~1.5-2 s fixed start-up per job = worker + QSV/D3D11 init). Target >= 4x met.
-- GPU parallel (pool size): 1 = 7.4x, 2 = 10.6x total, 3 = 11.0x total -> QSV pool stays 2 (3rd adds 3%). NVENC: measure on Fedora.
+- GPU parallel (pool size): 1 = 7.4x, 2 = 10.6x total, 3 = 11.0x total -> QSV pool stays 2 (3rd adds 3%). NVENC: see Fedora section.
 - Threaded swscale tried: no gain for 1 job (4.04 -> 4.15x), 3 parallel collapsed 10.8 -> 5.3x (oversubscription): reverted. Bottleneck is per-job start-up, not conversion.
-- Hardware decode not needed for the targets (decision in PLAN step 6); revisit only if NVENC misses.
+- Hardware decode not needed for the targets (decision in `history/plan-2026-11-24-phase3.md` step 6); revisit only if NVENC misses.
 
 ## Phase 3 video encode, Fedora (2026-11-24, RTX 3050 Laptop, 16 threads, release, same bench)
 - CPU OpenH264: 7.92x realtime (30 s 1080p; Windows 1.58x). GPU h264_nvenc: 11.55x. Targets met; no hw decode needed.
 - GPU parallel: 1 = 12.1x, 2 = 12.9x, 3 = 13.1x total (one NVENC engine on this chip) -> pool stays 2.
 - NVENC fixed start-up ~0.25 s/job (CUDA init): 2 s fixtures 246-317 ms vs OpenH264 28 ms; GPU matrix 42 s vs 7.6 s CPU. Open: CPU for very short clips?
 - `scripts/build-ffmpeg`: 1 min 55 s (16 threads).
+- Phase 2 targets rerun after Phase 3: cold 64 ms, warm 26.5 ms, first progress 25 ms; idle helper RSS 31 -> 32.5 MB, PSS 14 -> 16.7 MB, libs 118 -> 126 (OpenH264/SVT-AV1/dav1d/libvpl/libva).
