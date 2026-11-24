@@ -9,13 +9,13 @@ Status: Phase 1 + 2 done (2026-11-23). Phase 3 current. App crate still a stub. 
 
 ## Current work
 - Goal: Phase 3: video encoding (CPU done; next GPU probe + NVENC/QSV/VAAPI/AMF, pools).
-- Plan: `PLAN.md` Phase 3, steps 1-5 done (5 = bbf07a4), step 6 of 9 code done (+ step 0 on Fedora).
-- Done: steps 1-5 committed; fe90275 (ci.yml) pushed, CI run 45393971825 running; bbf07a4 not pushed (would cancel it).
-- In progress (uncommitted, green on Windows): step 6 GPU encode (`crates/engines/src/video.rs`, `jobs.rs` CPU retry, helper `gpu_encoder_for`, protocol `done.gpu_failed`, `tests/worker` test).
+- Plan: `PLAN.md` Phase 3, steps 1-7 done, step 8 of 9 done on Windows (Fedora part left), + step 0.
+- Done: 1-6 pushed (717a692). 7 + 8 green on Windows; bench met (`perf.md`).
+- In progress (uncommitted): steps 7 + 8 (pools/probe, dav1d, matrix checks, fixture code, slices, bench).
 - Next:
-  1. When run 45393971825 finishes: user commits step 6, pushes both; check windows-full.
-  2. Fedora: step 0; `khepri info` = h264/hevc_nvenc ok; convert clip.mp4 -> webm/mkv shows nvenc/openh264 as expected.
-  3. Step 7 pools (GPU encodes still run in the Remux pool).
+  1. User commits 7 + 8 and pushes; CI rebuilds FFmpeg with dav1d (both OSes), check all 3 jobs.
+  2. Fedora: `dnf install libdav1d-devel`; step 0 (`scripts/build-ffmpeg`, tests, `ldd`); `scripts/make-fixtures` (5 new video fixtures), commit them; matrix; NVENC `khepri info` + bench.
+  3. Step 9 close-out on both laptops.
 - Blockers / open questions: PLAN.md open questions; windows-full `continue-on-error` (make blocking?); `__pycache__` .pyc to drop; minor items in `design.md` Open questions.
 - Updated: 2026-11-24 by Claude.
 

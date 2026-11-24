@@ -228,7 +228,14 @@ fn out_tag(target: Format, id: ffi::AVCodecID) -> u32 {
     }
 }
 
-fn plan(input: &AVFormatContextInput, mux: &CStr, target: Format) -> Result<Vec<Action>, EngineError> {
+/// `reencode` (engine option): encode the video even where it could be copied (benchmarks;
+/// tools that change the picture).
+fn plan(
+    input: &AVFormatContextInput,
+    mux: &CStr,
+    target: Format,
+    reencode: bool,
+) -> Result<Vec<Action>, EngineError> {
     let mut actions = Vec::new();
     let mut any_video = false;
     for st in input.streams().iter() {
@@ -236,7 +243,7 @@ fn plan(input: &AVFormatContextInput, mux: &CStr, target: Format) -> Result<Vec<
         let raw: &ffi::AVStream = st;
         let par = st.codecpar();
         let k = kind(raw);
-        let mut copy = container_takes(mux, raw, target);
+        let mut copy = container_takes(mux, raw, target) && !(reencode && k == Kind::Video);
         if k == Kind::Audio && target == Format::Avi {
             copy &= avi_audio_ok(par.codec_id);
         }
@@ -402,6 +409,11 @@ fn open_encoder(
         (*c).sample_aspect_ratio = spec.sample_aspect_ratio;
         (*c).gop_size = (fps_f * 5.0).round().clamp(1.0, 600.0) as i32;
         (*c).thread_count = threads;
+        // OpenH264 only runs in parallel across slices (FFmpeg's default is one): one per
+        // thread, at least 4 macroblock rows each (measured 1080p: 0.37x -> see perf.md).
+        if ve.name == c"libopenh264" {
+            (*c).slices = threads.min((h / 16 / 4).max(1));
+        }
         if ve.bits_per_pixel > 0.0 {
             (*c).bit_rate = pick_bitrate(ve, w, h, fps_f, spec.source_bitrate);
         }
@@ -1014,16 +1026,13 @@ pub fn convert_animation(
     })
 }
 
-pub fn convert(
+/// Open a video source for conversion to `target`; also returns the target's muxer.
+fn open_source(
     input: Box<dyn Input>,
     detected: Detected,
     target: Format,
-    options: &Options,
-    output: Box<dyn Output>,
-    progress: &mut dyn Progress,
-) -> Result<Outcome, EngineError> {
+) -> Result<(AVFormatContextInput, &'static CStr), EngineError> {
     use khepri_core::Category;
-    let gpu = options.get("gpu_encoder").and_then(|v| v.as_str()).filter(|g| *g != "none");
     match detected.format.category() {
         Category::Video => {}
         Category::Audio => return Err(EngineError::new(ErrorCode::NoStream, "audio file has no video")),
@@ -1047,17 +1056,88 @@ pub fn convert(
     })?;
     let fmt = AVInputFormat::find(dmx)
         .ok_or_else(|| EngineError::new(ErrorCode::EngineMissing, "demuxer missing"))?;
-    let mut input = AVFormatContextInput::builder()
+    let input = AVFormatContextInput::builder()
         .format(&fmt)
         .io_context(AVIOContextContainer::Custom(input_io(input)?))
         .open()
         .map_err(err(ErrorCode::CorruptFile, "open"))?;
     require_streams(&input)?;
+    Ok((input, mux))
+}
+
+/// What converting to `target` will take, found without decoding (the helper picks the pool
+/// and orders a batch by it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// The video is re-encoded (else copied; audio may still be encoded).
+    pub encode_video: bool,
+    /// Seconds; `None` if the container doesn't say.
+    pub duration_s: Option<f64>,
+    /// Expected output size (CLAUDE.md: remux = input; encode = bitrate * duration + 10%).
+    pub out_bytes: u64,
+}
+
+fn reencode(options: &Options) -> bool {
+    options.get("reencode").and_then(|v| v.as_bool()) == Some(true)
+}
+
+/// Plan a conversion of a video file: same stream decisions as [`convert`].
+pub fn plan_conversion(
+    input: Box<dyn Input>,
+    detected: Detected,
+    target: Format,
+    options: &Options,
+    in_bytes: u64,
+) -> Result<Plan, EngineError> {
+    let (input, mux) = open_source(input, detected, target)?;
+    // SAFETY: plain field read on an open context.
+    let duration = unsafe { (*input.as_ptr()).duration };
+    let duration_s = (duration > 0).then(|| duration as f64 / ffi::AV_TIME_BASE as f64);
+    let pad = |n: u64| n.saturating_add(n / 10);
+    if target == Format::Gif {
+        return Ok(Plan { encode_video: true, duration_s, out_bytes: in_bytes.saturating_mul(3) });
+    }
+    let actions = plan(&input, mux, target, reencode(options))?;
+    let video =
+        input.streams().iter().zip(&actions).find(|(st, a)| kind(st) == Kind::Video && **a != Action::Drop);
+    let Some((st, Action::Encode)) = video else {
+        return Ok(Plan { encode_video: false, duration_s, out_bytes: pad(in_bytes) });
+    };
+    let Some(secs) = duration_s else {
+        return Ok(Plan { encode_video: true, duration_s, out_bytes: in_bytes.saturating_mul(3) });
+    };
+    let par = st.codecpar();
+    let fps = if rational_ok(st.avg_frame_rate) {
+        st.avg_frame_rate.num as f64 / st.avg_frame_rate.den as f64
+    } else {
+        30.0
+    };
+    // Constant-quality encoders (SVT-AV1) get the AV1 GPU rate as a stand-in.
+    let mut ve = video_encoder(target);
+    if ve.bits_per_pixel == 0.0 {
+        ve.bits_per_pixel = 0.05;
+    }
+    let video_bps = pick_bitrate(&ve, par.width.max(2), par.height.max(2), fps, par.bit_rate);
+    let audio_bps = 192_000;
+    let bytes = ((video_bps + audio_bps) as f64 * secs / 8.0) as u64;
+    Ok(Plan { encode_video: true, duration_s, out_bytes: pad(bytes) })
+}
+
+pub fn convert(
+    input: Box<dyn Input>,
+    detected: Detected,
+    target: Format,
+    options: &Options,
+    output: Box<dyn Output>,
+    progress: &mut dyn Progress,
+) -> Result<Outcome, EngineError> {
+    let gpu = options.get("gpu_encoder").and_then(|v| v.as_str()).filter(|g| *g != "none");
+    let (mut input, mux) = open_source(input, detected, target)?;
     if target == Format::Gif {
         return video_to_gif(input, output, progress);
     }
 
-    let actions = plan(&input, mux, target)?;
+    let actions = plan(&input, mux, target, reencode(options))?;
     // Never copy a stream we can't describe: if FFmpeg couldn't learn a video stream's size
     // or pixel format (no decoder for it), MP4/MOV headers would come out broken.
     for (st, a) in input.streams().iter().zip(&actions) {

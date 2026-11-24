@@ -64,7 +64,10 @@ fn option_path(job: &JobSpec, key: &str) -> Option<PathBuf> {
     job.options.get(key).and_then(|v| serde_json::from_value::<WirePath>(v.clone()).ok()).map(|p| p.0)
 }
 
-/// Settings the helper put into the job (extraction caps, Downloads fallback).
+/// Job options handed to the engines as they are.
+const ENGINE_OPTIONS: &[&str] = &["gpu_encoder", "reencode"];
+
+/// Settings the helper put into the job (extraction caps, Downloads fallback, engine options).
 fn job_env(job: &JobSpec) -> jobs::JobEnv {
     jobs::JobEnv {
         caps: job
@@ -73,7 +76,12 @@ fn job_env(job: &JobSpec) -> jobs::JobEnv {
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default(),
         fallback: option_path(job, "fallback"),
-        gpu_encoder: option_str(job, "gpu_encoder").map(str::to_owned),
+        engine: job
+            .options
+            .iter()
+            .filter(|(k, _)| ENGINE_OPTIONS.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     }
 }
 
@@ -128,6 +136,30 @@ fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result
     }
 }
 
+/// `options.probe_only`: plan the conversion, reply with one `needs` (or `failed`) line.
+/// Runs before the test hooks: they count real attempts.
+fn probe_only(job: &JobSpec, id: JobId) -> ExitCode {
+    let target = job.target.as_deref().unwrap_or("");
+    let result = Format::from_name(target)
+        .ok_or_else(|| Failure::new(ErrorCode::UnsupportedFormat, format!("unknown target `{target}`")))
+        .and_then(|to| jobs::plan(&single_input(job)?, to, &job_env(job)));
+    match result {
+        Ok(p) => {
+            emit(&HelperMsg::Needs {
+                job_id: id,
+                encode: p.encode_video,
+                duration_s: p.duration_s,
+                out_bytes: p.out_bytes,
+            });
+            ExitCode::SUCCESS
+        }
+        Err(f) => {
+            emit(&HelperMsg::failed(id, f.code, Some(f.detail)));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub fn run() -> ExitCode {
     let mut line = String::new();
     if let Err(e) = std::io::stdin().lock().read_line(&mut line) {
@@ -142,6 +174,9 @@ pub fn run() -> ExitCode {
         }
     };
     let id: JobId = wj.job_id;
+    if wj.job.options.get("probe_only").and_then(|v| v.as_bool()) == Some(true) {
+        return probe_only(&wj.job, id);
+    }
     // From the helper: stdin stays open while we run, and its EOF means "stop".
     if std::env::var_os("KHEPRI_STOP_ON_EOF").is_some() {
         khepri_platform::stop_on_eof();

@@ -30,7 +30,7 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False git gcc clang make nasm pkgconf curl tar xz
           dnf install -y lame-devel opus-devel libvorbis-devel vips-devel libarchive-devel
           # Video encoders (phase 3): openh264-devel is in the fedora-cisco-openh264 repo.
-          dnf install -y openh264-devel svt-av1-devel libvpl-devel libva-devel
+          dnf install -y openh264-devel svt-av1-devel libdav1d-devel libvpl-devel libva-devel
           # Menu tests drive the GNOME Files extension through the real Nautilus bindings.
           dnf install -y --setopt=install_weak_deps=False nautilus-python python3-gobject
 
@@ -114,13 +114,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:\vcpkg\installed
-          key: vcpkg-${{ runner.os }}-libarchive-lame-opus-vorbis-openh264-svtav1-vpl-amf-v2
+          key: vcpkg-${{ runner.os }}-libarchive-lame-opus-vorbis-openh264-svtav1-dav1d-vpl-amf-v3
 
-      - name: vcpkg (libarchive, lame, opus, vorbis, openh264, svt-av1, libvpl, amd-amf)
+      - name: vcpkg (libarchive, lame, opus, vorbis, openh264, svt-av1, dav1d, libvpl, amd-amf)
         run: >
           C:\vcpkg\vcpkg.exe install --triplet $env:VCPKG_TRIPLET
           "libarchive[bzip2,lz4,lzma,zstd,crypto]" mp3lame opus libvorbis
-          openh264 svt-av1 libvpl amd-amf
+          openh264 svt-av1 dav1d libvpl amd-amf
 
       - name: libvips (prebuilt web build, pinned by SHA-256)
         shell: pwsh

@@ -112,6 +112,48 @@ pub fn probe_av(path: &Path) -> Option<(bool, bool, f64)> {
     Some((v, a, d))
 }
 
+/// The main video stream (first one that isn't a cover image).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoInfo {
+    pub codec: String,
+    pub width: i32,
+    pub height: i32,
+    /// Display rotation in degrees from the display matrix (0 if none), rounded.
+    pub rotation: i32,
+}
+
+pub fn video_info(path: &Path) -> Option<VideoInfo> {
+    use rsmpeg::avformat::AVFormatContextInput;
+    use rsmpeg::ffi;
+    let c = CString::new(path.to_str()?).ok()?;
+    let ctx = AVFormatContextInput::open(&c).ok()?;
+    if unsafe { (*ctx.as_ptr()).nb_streams } == 0 {
+        return None;
+    }
+    let s = ctx.streams().iter().find(|s| {
+        s.codecpar().codec_type == ffi::AVMEDIA_TYPE_VIDEO
+            && s.disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as i32 == 0
+    })?;
+    let par = s.codecpar();
+    // SAFETY: side data of a valid parameter set; a display matrix is 9 i32s.
+    let rotation = unsafe {
+        let sd = ffi::av_packet_side_data_get(
+            par.coded_side_data,
+            par.nb_coded_side_data,
+            ffi::AV_PKT_DATA_DISPLAYMATRIX,
+        );
+        if sd.is_null() { 0.0 } else { ffi::av_display_rotation_get((*sd).data as *const i32) }
+    };
+    let rotation = if rotation.is_nan() { 0 } else { rotation.round() as i32 };
+    Some(VideoInfo {
+        // SAFETY: static string per codec id.
+        codec: unsafe { CStr::from_ptr(ffi::avcodec_get_name(par.codec_id)) }.to_string_lossy().into_owned(),
+        width: par.width,
+        height: par.height,
+        rotation,
+    })
+}
+
 pub fn codec_names(path: &Path) -> Vec<String> {
     use rsmpeg::avformat::AVFormatContextInput;
     use rsmpeg::ffi;

@@ -3,7 +3,7 @@ rem Local Windows build of the minimal LGPL FFmpeg (same as CI windows-full):
 rem MSVC dev environment + MSYS2 bash running scripts/build-ffmpeg with KHEPRI_MSVC=1.
 rem Needs: VS Build Tools (C++), MSYS2 at C:\msys64 (make nasm pkgconf diffutils tar xz curl),
 rem vcpkg at C:\vcpkg with: "libarchive[bzip2,lz4,lzma,zstd,crypto]" mp3lame opus libvorbis
-rem openh264 svt-av1 libvpl amd-amf (x64-windows).
+rem openh264 svt-av1 dav1d libvpl amd-amf (x64-windows).
 rem Usage: scripts\build-ffmpeg-msvc.cmd   (extra args, e.g. CONFIGURE_ONLY=1, go to bash env)
 setlocal
 rem VS 18 (2026) or 17 (2022), Community or Build Tools.

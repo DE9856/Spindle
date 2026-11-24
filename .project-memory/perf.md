@@ -35,3 +35,11 @@ Measured on the Fedora laptop (16 threads, on battery, `powersave`), release bui
 - 1 GB remux: 1.21 -> 1.27 s cold-cache (read-ahead saves 0.04-0.15 s cold; no gain warm). Rest is the user-chosen fsync (~0.5 s/GB).
 - Minimal LGPL FFmpeg (4B, `scripts/build-ffmpeg`): startup 70 -> 20 ms, RSS 52 -> 28 MB, 266 -> 118 libs (rest is Fedora's libvips: FITS, HDF5, OpenEXR, curl, X11...). AAC 1.66 s, Vorbis 2.32 s, remux 1.2 s (same or faster).
 - Next startup lever: minimal libvips for packaging. Menu target (<100 ms) already met.
+
+## Phase 3 video encode (2026-11-24, Windows laptop, Intel Arc iGPU, 18 threads, release)
+Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase3` (30 s 1080p30 H.264 source, synthetic detail ~8 Mbps, `reencode` -> MP4 via `khepri --worker`).
+- CPU OpenH264: 0.37x realtime with FFmpeg defaults (1 slice = 1 thread) -> 1.12x (10 s clip) / 1.58x (30 s) with `slices` = threads (min 4 MB rows each). Target >= 1x met.
+- GPU h264_qsv: 8.8x (30 s clip; 10 s clip only 3.4-4.1x: ~1.5-2 s fixed start-up per job = worker + QSV/D3D11 init). Target >= 4x met.
+- GPU parallel (pool size): 1 = 7.4x, 2 = 10.6x total, 3 = 11.0x total -> QSV pool stays 2 (3rd adds 3%). NVENC: measure on Fedora.
+- Threaded swscale tried: no gain for 1 job (4.04 -> 4.15x), 3 parallel collapsed 10.8 -> 5.3x (oversubscription): reverted. Bottleneck is per-job start-up, not conversion.
+- Hardware decode not needed for the targets (decision in PLAN step 6); revisit only if NVENC misses.

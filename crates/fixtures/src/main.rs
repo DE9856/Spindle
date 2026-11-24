@@ -151,6 +151,16 @@ struct Av<'a> {
     mux_options: &'a [(&'a CStr, &'a CStr)],
     /// Add a SubRip subtitle stream with two cues.
     subtitle: bool,
+    /// Frame size (default W x H).
+    size: Option<(i32, i32)>,
+    /// 10-bit 4:2:0 instead of 8-bit.
+    ten_bit: bool,
+    /// Variable frame rate: frames alternate 40 ms and 120 ms.
+    vfr: bool,
+    /// Display rotation in degrees (phone clips: the stream's display matrix).
+    rotation: Option<f64>,
+    /// Encoder options.
+    codec_options: &'a [(&'a CStr, &'a CStr)],
 }
 
 const W: i32 = 160;
@@ -203,23 +213,48 @@ fn av(spec: Av) -> Vec<u8> {
     let global = out.oformat().flags & ffi::AVFMT_GLOBALHEADER as i32 != 0;
     let mut next = 0;
 
+    let (vw, vh) = spec.size.unwrap_or((W, H));
+    let pix_fmt = if spec.ten_bit { ffi::AV_PIX_FMT_YUV420P10LE } else { ffi::AV_PIX_FMT_YUV420P };
     let mut venc = spec.video.map(|name| {
         let codec = AVCodec::find_encoder_by_name(name).unwrap_or_else(|| panic!("encoder {name:?}"));
         let mut v = AVCodecContext::new(&codec);
-        v.set_width(W);
-        v.set_height(H);
-        v.set_pix_fmt(ffi::AV_PIX_FMT_YUV420P);
-        v.set_time_base(ra(1, FPS));
+        v.set_width(vw);
+        v.set_height(vh);
+        v.set_pix_fmt(pix_fmt);
+        // VFR: millisecond timestamps.
+        v.set_time_base(if spec.vfr { ra(1, 1000) } else { ra(1, FPS) });
         v.set_framerate(ra(FPS, 1));
         v.set_gop_size(FPS);
         v.set_bit_rate(300_000);
         if global {
             v.set_flags(v.flags | ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32);
         }
-        v.open(None).unwrap();
+        let mut opts: Option<AVDictionary> = None;
+        for (k, val) in spec.codec_options {
+            opts = Some(match opts.take() {
+                None => AVDictionary::new(k, val, 0),
+                Some(d) => d.set(k, val, 0),
+            });
+        }
+        v.open(opts).unwrap();
         let mut st = out.new_stream();
         st.set_codecpar(v.extract_codecpar());
         st.set_time_base(v.time_base);
+        if let Some(deg) = spec.rotation {
+            // SAFETY: the side-data entry is allocated with a display matrix's size and filled
+            // by av_display_rotation_set.
+            unsafe {
+                let p = st.codecpar_mut().as_mut_ptr();
+                let sd = ffi::av_packet_side_data_new(
+                    &mut (*p).coded_side_data,
+                    &mut (*p).nb_coded_side_data,
+                    ffi::AV_PKT_DATA_DISPLAYMATRIX,
+                    9 * 4,
+                    0,
+                );
+                ffi::av_display_rotation_set((*sd).data as *mut i32, deg);
+            }
+        }
         next += 1;
         (v, next - 1)
     });
@@ -272,16 +307,22 @@ fn av(spec: Av) -> Vec<u8> {
     out.write_header(&mut opts).unwrap();
 
     if let Some((v, idx)) = venc.as_mut() {
-        let frames = spec.frames.unwrap_or((spec.seconds * FPS as f64) as i32);
+        let mut frames = spec.frames.unwrap_or((spec.seconds * FPS as f64) as i32);
+        if spec.vfr {
+            frames = (spec.seconds * 1000.0 / 80.0) as i32; // 40 + 120 ms per pair
+        }
+        let (cw, ch) = ((vw + 1) / 2, (vh + 1) / 2);
+        let mut pts = 0i64;
         for n in 0..frames {
             let mut f = AVFrame::new();
-            f.set_format(ffi::AV_PIX_FMT_YUV420P);
-            f.set_width(W);
-            f.set_height(H);
+            f.set_format(pix_fmt);
+            f.set_width(vw);
+            f.set_height(vh);
             f.alloc_buffer().unwrap();
-            // SAFETY: planes allocated for W x H yuv420p.
+            // SAFETY: planes allocated for vw x vh 4:2:0 (chroma rounded up), 1 or 2 bytes
+            // per sample.
             unsafe {
-                for (plane, (w, h)) in [(W, H), (W / 2, H / 2), (W / 2, H / 2)].into_iter().enumerate() {
+                for (plane, (w, h)) in [(vw, vh), (cw, ch), (cw, ch)].into_iter().enumerate() {
                     let ls = f.linesize[plane] as isize;
                     for y in 0..h {
                         for x in 0..w {
@@ -290,12 +331,18 @@ fn av(spec: Av) -> Vec<u8> {
                             } else {
                                 128u8.wrapping_add((n + x) as u8 / 3)
                             };
-                            *f.data[plane].offset(y as isize * ls + x as isize) = val;
+                            let row = f.data[plane].offset(y as isize * ls);
+                            if spec.ten_bit {
+                                *(row as *mut u16).offset(x as isize) = (val as u16) << 2;
+                            } else {
+                                *row.offset(x as isize) = val;
+                            }
                         }
                     }
                 }
             }
-            f.set_pts(n as i64);
+            f.set_pts(if spec.vfr { pts } else { n as i64 });
+            pts += if n % 2 == 0 { 40 } else { 120 };
             v.send_frame(Some(&f)).unwrap();
             drain(v, &mut out, *idx);
         }
@@ -431,6 +478,59 @@ fn video(dir: &Path) {
     );
     write(dir, "हिंदी clip 😀.mkv", &clip(c"matroska", c"libvpx-vp9", c"libopus"));
     write(dir, "h264-mp3.mkv", &clip(c"matroska", c"libopenh264", c"libmp3lame"));
+    // Phase 3 step 8: what real files bring. AV1 (decoded by dav1d), 10-bit HEVC (phones),
+    // a rotated phone clip (display matrix), odd dimensions (encoders need even), VFR.
+    write(dir, "av1.mkv", &clip(c"matroska", c"libsvtav1", c"libopus"));
+    let x265_quiet: &[(&CStr, &CStr)] = &[(c"x265-params", c"log-level=error")];
+    write(
+        dir,
+        "hevc-10bit.mp4",
+        &av(Av {
+            muxer: c"mp4",
+            video: Some(c"libx265"),
+            audio: Some(c"aac"),
+            seconds: 2.0,
+            ten_bit: true,
+            codec_options: x265_quiet,
+            ..Av::default()
+        }),
+    );
+    write(
+        dir,
+        "rotated.mov",
+        &av(Av {
+            muxer: c"mov",
+            video: Some(c"libopenh264"),
+            audio: Some(c"aac"),
+            seconds: 2.0,
+            rotation: Some(-90.0), // = shot in portrait, 90 degrees clockwise
+            ..Av::default()
+        }),
+    );
+    write(
+        dir,
+        "odd-dims.webm",
+        &av(Av {
+            muxer: c"webm",
+            video: Some(c"libvpx-vp9"),
+            audio: Some(c"libopus"),
+            seconds: 2.0,
+            size: Some((161, 121)),
+            ..Av::default()
+        }),
+    );
+    write(
+        dir,
+        "vfr.mkv",
+        &av(Av {
+            muxer: c"matroska",
+            video: Some(c"libopenh264"),
+            audio: Some(c"aac"),
+            seconds: 2.0,
+            vfr: true,
+            ..Av::default()
+        }),
+    );
     write(
         dir,
         "subtitles.mkv",

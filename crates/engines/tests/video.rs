@@ -225,3 +225,58 @@ fn animated_images_become_video() {
         }
     }
 }
+
+fn plan(name: &str, target: Format) -> khepri_engines::video::Plan {
+    let input = fixture(name);
+    let len = input.len() as u64;
+    let detected = detect(&input, Some(OsStr::new(name))).expect("input detected");
+    khepri_engines::video::plan_conversion(
+        Box::new(Cursor::new(input)),
+        detected,
+        target,
+        &Options::new(),
+        len,
+    )
+    .unwrap()
+}
+
+/// The helper queues by this plan (phase 3 step 7), so it must agree with what `convert`
+/// then does: same remux/encode decision, the length, a plausible output size.
+#[test]
+fn plan_matches_what_convert_does() {
+    for (name, target, encode) in [
+        ("clip.mkv", Format::Mp4, false),  // H.264 + AAC fit MP4
+        ("clip.webm", Format::Mp4, false), // MP4 takes VP9 + Opus
+        ("clip.webm", Format::Mov, true),  // MOV can't hold VP9
+        ("clip.mp4", Format::WebM, true),  // WebM: H.264 -> AV1
+        ("clip.wmv", Format::Avi, false),  // WMV2 copies into AVI; only audio is encoded
+        ("clip.mkv", Format::Gif, true),
+    ] {
+        let p = plan(name, target);
+        assert_eq!(p.encode_video, encode, "{name} -> {target:?}: {p:?}");
+        let d = p.duration_s.expect("duration known");
+        assert!(close(d), "{name}: {d}");
+        let len = fixture(name).len() as u64;
+        assert!(p.out_bytes > 0 && p.out_bytes < len * 40, "{name} -> {target:?}: {p:?} (input {len})");
+        if !encode && target != Format::Gif {
+            assert_eq!(p.out_bytes, len + len / 10, "remux: input + 10%");
+        }
+        let (_, method) = run(fixture(name), name, target).unwrap();
+        let encoded = method.contains("video: ") && !method.contains("video: copy") || target == Format::Gif;
+        assert_eq!(encoded, encode, "{name} -> {target:?}: plan {p:?}, convert said {method}");
+    }
+    let audio = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/audio/tone.mp3"),
+    )
+    .unwrap();
+    let detected = detect(&audio, None).unwrap();
+    let e = khepri_engines::video::plan_conversion(
+        Box::new(Cursor::new(audio)),
+        detected,
+        Format::Mp4,
+        &Options::new(),
+        1,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NoStream);
+}

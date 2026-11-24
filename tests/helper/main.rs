@@ -212,19 +212,78 @@ async fn disk_reservations_add_up_across_jobs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn shortest_video_first_in_a_batch() {
+async fn probe_moves_video_jobs_to_the_right_pool() {
     let tmp = tempfile::tempdir().unwrap();
-    let big = tmp.path().join("big.mkv");
-    let small = tmp.path().join("small.mkv");
-    std::fs::copy(fixtures().join("video/clip.webm"), &big).unwrap(); // ~54 KB
-    std::fs::copy(fixtures().join("video/clip.mkv"), &small).unwrap(); // ~39 KB
-    let mut cfg = config(&[]);
+    let enc = copies(tmp.path(), "video/clip.webm", 2); // VP9: MOV needs a re-encode
+    let remux = tmp.path().join("r.mkv");
+    std::fs::copy(fixtures().join("video/clip.mkv"), &remux).unwrap(); // H.264: MOV takes it
+    let mut cfg = config(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    cfg.pool_sizes.insert(Pool::VideoCpu, 1);
     cfg.pool_sizes.insert(Pool::Remux, 1);
     let h = Helper::new(cfg);
     let mut rx = h.subscribe();
-    let ids = h.enqueue(vec![convert(&[&big, &small], "mp4")]);
+    let ids = h.enqueue(vec![convert(&[&enc[0], &enc[1], &remux], "mov")]);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let st = h.status();
+        let running: Vec<JobId> =
+            st.iter().filter(|s| s.state == JobState::Running).map(|s| s.job_id).collect();
+        if running.len() == 2 {
+            assert!(running.contains(&ids[2]), "the remux runs beside an encode: {st:?}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "never 2 running: {st:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut methods = BTreeMap::new();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while methods.len() < 3 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await.expect("jobs finish").unwrap() {
+            HelperMsg::Done { job_id, method, .. } => {
+                methods.insert(job_id, method);
+            }
+            m @ HelperMsg::Failed { .. } => panic!("{m:?}"),
+            _ => {}
+        }
+    }
+    assert!(methods[&ids[0]].contains("libopenh264"), "{methods:?}");
+    assert!(methods[&ids[1]].contains("libopenh264"), "{methods:?}");
+    assert_eq!(methods[&ids[2]], "remux");
+}
+
+/// Shortest video first by the probed length, not file size: `short.ts` is half of
+/// `clip.ts` padded with MPEG-TS null packets, so it is bigger but plays ~1 s, not 2 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn shortest_video_by_duration_runs_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let full = std::fs::read(fixtures().join("video/clip.ts")).unwrap();
+    let mut short = full[..(full.len() / 2 / 188) * 188].to_vec();
+    let mut null = vec![0xFFu8; 188];
+    null[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+    while short.len() <= full.len() + 188 * 20 {
+        short.extend_from_slice(&null);
+    }
+    let (short_p, long_p, block) =
+        (tmp.path().join("short.ts"), tmp.path().join("long.ts"), tmp.path().join("b.mkv"));
+    std::fs::write(&short_p, &short).unwrap();
+    std::fs::write(&long_p, &full).unwrap();
+    std::fs::copy(fixtures().join("video/clip.mkv"), &block).unwrap();
+    assert!(short.len() > full.len());
+    let mut cfg = config(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    cfg.pool_sizes.insert(Pool::Remux, 1);
+    let h = Helper::new(cfg);
+    let mut rx = h.subscribe();
+    // A first request holds the only remux slot while the second one's probes finish.
+    let first = h.enqueue(vec![convert(&[&block], "mp4")]);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !h.status().iter().any(|s| s.job_id == first[0] && s.state == JobState::Running) {
+        assert!(Instant::now() < deadline, "blocker never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ids = h.enqueue(vec![convert(&[&long_p, &short_p], "mp4")]);
     let mut order = Vec::new();
-    while order.len() < 2 {
+    while order.len() < 3 {
         match rx.recv().await.unwrap() {
             HelperMsg::Done { output, .. } => {
                 order.push(output.0.file_name().unwrap().to_string_lossy().into_owned())
@@ -233,7 +292,7 @@ async fn shortest_video_first_in_a_batch() {
             _ => {}
         }
     }
-    assert_eq!(order, ["small.mp4", "big.mp4"], "ids {ids:?}");
+    assert_eq!(order, ["b.mp4", "short.mp4", "long.mp4"], "ids {ids:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

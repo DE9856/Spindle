@@ -157,8 +157,8 @@ pub struct JobEnv {
     pub caps: Caps,
     /// `Downloads/Khepri`: used when the folder next to the source can't be written.
     pub fallback: Option<PathBuf>,
-    /// The GPU encoder the helper picked for video encodes (FFmpeg name).
-    pub gpu_encoder: Option<String>,
+    /// Engine options from the job (`gpu_encoder` the helper picked, `reencode`).
+    pub engine: Options,
 }
 
 fn unwritable(e: &OutputError) -> bool {
@@ -221,10 +221,7 @@ pub fn convert(
     };
     let (limit, _reserved) = preflight(&dir, job)?;
     let limit = limit.unwrap_or(u64::MAX);
-    let mut options = Options::new();
-    if let Some(g) = &env.gpu_encoder {
-        options.insert("gpu_encoder".into(), g.clone().into());
-    }
+    let mut options = env.engine.clone();
     let (in_bytes, mtime, detected) = (input.meta.len(), input.meta.modified().ok(), input.detected);
     let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit)?);
     let outcome = match engines::convert(Box::new(input.file), detected, target, &options, writer, progress) {
@@ -254,6 +251,20 @@ pub fn convert(
         duration: start.elapsed(),
         gpu_failed: outcome.gpu_failed,
     })
+}
+
+/// What converting the video at `path` to `target` will take (`options.probe_only`): opens
+/// and probes the file, writes nothing.
+pub fn plan(path: &Path, target: Format, env: &JobEnv) -> Result<engines::video::Plan, Failure> {
+    let input = open_input(path)?;
+    if !can_convert(input.detected, target, capabilities()) {
+        return Err(Failure::new(
+            ErrorCode::UnsupportedFormat,
+            format!("{} -> {}", input.detected.format.ext(), target.ext()),
+        ));
+    }
+    let bytes = input.meta.len();
+    Ok(engines::video::plan_conversion(Box::new(input.file), input.detected, target, &env.engine, bytes)?)
 }
 
 /// How to place extracted files.

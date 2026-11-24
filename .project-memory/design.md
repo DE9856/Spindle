@@ -38,3 +38,4 @@ Source: `docs/Khepri — Design Doc.pdf` (2026-11-20). Only what `CLAUDE.md` doe
 - Before making the repo public: add `.project-memory/` to `.gitignore` and `git rm -r --cached` it.
 - Minor open items (moved from MEMORY.md 2026-11-24): idle RSS 31 MB vs 30 target; real `.heic` fixture; repo name; rare `.part` leak in cancel tests under load; Defender exclusion for `.khepri-target`?
 - Read `docs/*.pdf` with `pdftotext -layout` (moved from MEMORY.md 2026-11-24).
+- Open (2026-11-24): AVI target loses phone rotation (no flag in AVI); bake it in with a transpose re-encode? Rare; deferred.

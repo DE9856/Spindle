@@ -123,3 +123,184 @@ fn phase2_targets() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+// ------------------------------------------------------------------------------------------
+// Phase 3: video encode (1080p H.264 >= 4x realtime on the GPU, >= 1x on the CPU)
+// ------------------------------------------------------------------------------------------
+
+/// Long enough that per-job start-up (worker, GPU session) doesn't dominate.
+const BENCH_SECONDS: i32 = 30;
+const BENCH_FPS: i32 = 30;
+
+/// A 1080p30 H.264 clip (OpenH264, ~8 Mbps) with moving detail, made once per run.
+fn make_1080p(path: &Path) {
+    use rsmpeg::avcodec::{AVCodec, AVCodecContext};
+    use rsmpeg::avformat::AVFormatContextOutput;
+    use rsmpeg::avutil::{AVFrame, ra};
+    use rsmpeg::error::RsmpegError;
+    use rsmpeg::ffi;
+    use std::ffi::CString;
+    let (w, h) = (1920, 1080);
+    let name = CString::new(path.to_str().unwrap()).unwrap();
+    let mut out = AVFormatContextOutput::builder().format_name(c"matroska").filename(&name).build().unwrap();
+    let codec = AVCodec::find_encoder_by_name(c"libopenh264").expect("OpenH264");
+    let mut enc = AVCodecContext::new(&codec);
+    enc.set_width(w);
+    enc.set_height(h);
+    enc.set_pix_fmt(ffi::AV_PIX_FMT_YUV420P);
+    enc.set_time_base(ra(1, BENCH_FPS));
+    enc.set_framerate(ra(BENCH_FPS, 1));
+    enc.set_gop_size(BENCH_FPS * 2);
+    enc.set_bit_rate(8_000_000);
+    enc.set_flags(enc.flags | ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32);
+    // OpenH264 runs in parallel across slices only.
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16) as i32;
+    // SAFETY: plain fields on an unopened context.
+    unsafe {
+        (*enc.as_mut_ptr()).thread_count = threads;
+        (*enc.as_mut_ptr()).slices = threads;
+    }
+    enc.open(None).unwrap();
+    {
+        let mut st = out.new_stream();
+        st.set_codecpar(enc.extract_codecpar());
+        st.set_time_base(enc.time_base);
+    }
+    out.write_header(&mut None).unwrap();
+    let drain = |enc: &mut AVCodecContext, out: &mut AVFormatContextOutput| loop {
+        match enc.receive_packet() {
+            Ok(mut p) => {
+                p.rescale_ts(enc.time_base, out.streams()[0].time_base);
+                p.set_stream_index(0);
+                out.interleaved_write_frame(&mut p).unwrap();
+            }
+            Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => return,
+            Err(e) => panic!("{e}"),
+        }
+    };
+    for n in 0..BENCH_SECONDS * BENCH_FPS {
+        let mut f = AVFrame::new();
+        f.set_format(ffi::AV_PIX_FMT_YUV420P);
+        f.set_width(w);
+        f.set_height(h);
+        f.alloc_buffer().unwrap();
+        // SAFETY: planes allocated for w x h yuv420p.
+        unsafe {
+            for (plane, (pw, ph)) in [(w, h), (w / 2, h / 2), (w / 2, h / 2)].into_iter().enumerate() {
+                let ls = f.linesize[plane] as isize;
+                for y in 0..ph {
+                    let row = f.data[plane].offset(y as isize * ls);
+                    for x in 0..pw {
+                        // Moving diagonal bands plus a hash: neither flat nor pure noise.
+                        let hash = ((x * 7919) ^ (y * 104729) ^ (n * 31)) & 31;
+                        let v = if plane == 0 { (x + y + n * 6) / 3 + hash } else { 128 + ((x - n) & 15) };
+                        *row.offset(x as isize) = v as u8;
+                    }
+                }
+            }
+        }
+        f.set_pts(n as i64);
+        enc.send_frame(Some(&f)).unwrap();
+        drain(&mut enc, &mut out);
+    }
+    enc.send_frame(None).unwrap();
+    drain(&mut enc, &mut out);
+    out.write_trailer().unwrap();
+}
+
+/// `khepri --worker` re-encoding `src` to MP4 with `gpu_encoder` ("none" = OpenH264); returns
+/// the method it reports. The output is deleted.
+fn worker_encode(src: &Path, gpu_encoder: &str) -> String {
+    use std::io::Write;
+    let job = serde_json::json!({
+        "job_id": "01KGT3ST7WRKR0000000000ABC",
+        "op": "convert",
+        "inputs": [src],
+        "target": "mp4",
+        "options": { "reencode": true, "gpu_encoder": gpu_encoder },
+    });
+    let mut child =
+        Command::new(BIN).arg("--worker").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(format!("{job}\n").as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let done: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().last().unwrap()).unwrap();
+    std::fs::remove_file(done["output"].as_str().unwrap()).unwrap();
+    done["method"].as_str().unwrap().to_owned()
+}
+
+/// Encode `n` copies at once; returns the wall time.
+fn parallel(srcs: &[std::path::PathBuf], gpu_encoder: &str) -> Duration {
+    let t = Instant::now();
+    std::thread::scope(|s| {
+        for src in srcs {
+            s.spawn(move || worker_encode(src, gpu_encoder));
+        }
+    });
+    t.elapsed()
+}
+
+#[test]
+#[ignore = "perf: run in release with --ignored"]
+fn phase3_video_encode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let release = !cfg!(debug_assertions);
+    let src = d.join("src.mkv");
+    let t = Instant::now();
+    make_1080p(&src);
+    println!("1080p30 {BENCH_SECONDS} s source made in {:.1} s", t.elapsed().as_secs_f64());
+    let realtime = |d: Duration| BENCH_SECONDS as f64 / d.as_secs_f64();
+
+    let t = Instant::now();
+    let method = worker_encode(&src, "none");
+    let cpu = t.elapsed();
+    println!(
+        "CPU  1080p H.264 {:6.2} s = {:5.2}x realtime   target >= 1x   ({method})",
+        cpu.as_secs_f64(),
+        realtime(cpu)
+    );
+
+    // The GPU encoder `khepri info` reports (same probe + cache as the helper).
+    let info = cmd(d).args(["--json", "info"]).stdout(Stdio::piped()).output().unwrap();
+    let report: khepri_core::gpu::GpuReport = serde_json::from_slice(&info.stdout).unwrap();
+    let best = report.best(khepri_core::gpu::VideoCodec::H264).map(|e| e.encoder.clone());
+    let mut gpu = None;
+    if let Some(g) = &best {
+        let t = Instant::now();
+        let method = worker_encode(&src, g);
+        let one = t.elapsed();
+        assert!(method.contains(g.as_str()), "{method}");
+        println!(
+            "GPU  1080p H.264 {:6.2} s = {:5.2}x realtime   target >= 4x   ({method})",
+            one.as_secs_f64(),
+            realtime(one)
+        );
+        // Pool size (PLAN.md open question): total throughput with 1, 2, 3 at once.
+        let copies: Vec<_> = (0..3)
+            .map(|i| {
+                let p = d.join(format!("src{i}.mkv"));
+                std::fs::copy(&src, &p).unwrap();
+                p
+            })
+            .collect();
+        for n in 1..=3 {
+            let wall = parallel(&copies[..n], g);
+            println!(
+                "GPU  {n} at once   {:6.2} s wall = {:5.2}x realtime total",
+                wall.as_secs_f64(),
+                n as f64 * realtime(wall)
+            );
+        }
+        gpu = Some(one);
+    } else {
+        println!("GPU  no H.264 GPU encoder here ({:?})", report.error);
+    }
+    if release {
+        assert!(realtime(cpu) >= 1.0, "CPU {cpu:?}");
+        if let Some(g) = gpu {
+            assert!(realtime(g) >= 4.0, "GPU {g:?}");
+        }
+    }
+}

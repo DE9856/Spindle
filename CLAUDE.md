@@ -37,7 +37,7 @@ NDJSON over IPC; first msg `hello{proto:1, client:menu|app|cli}`.
 - Out: `accepted{job_ids[]}` · `progress{job_id,state,percent,speed,eta_s}` · `done{job_id,output,duration_ms,in_bytes,out_bytes,method,gpu_failed?}` · `failed{job_id,code,message,detail}` · `password_needed{job_id,input}`
 - States: queued > probing > running > finalizing > done|failed|cancelled. IDs: ULID. History: SQLite (`rusqlite` bundled).
 - Codes: unsupported_format corrupt_file no_stream engine_missing safety_refused password_required out_of_space timeout worker_crash cancelled io_error path_error (each -> one fixed user sentence).
-- Worker: job JSON on stdin, same progress/done/failed lines on stdout, exit 0 = ok. Other exit or 60 s silence = worker_crash.
+- Worker: job JSON on stdin, same progress/done/failed lines on stdout, exit 0 = ok. Other exit or 60 s silence = worker_crash. Video->video jobs are probed first (`options.probe_only` -> one `needs{job_id,encode,duration_s,out_bytes}` line); helper then queues them in VideoGpu/VideoCpu/Remux, shortest first (probe failure -> Remux, unprobed).
 
 ## Failure handling
 - Outcome is always full output or nothing. Cancel running job: stop, kill after 3 s, delete `.part` + scratch. Cancelled extraction keeps fully written files, deletes partial one, History says "N of M".
@@ -112,7 +112,7 @@ Screens: Convert (drop zone, per-file target dropdown), Queue (progress/cancel/r
 
 ## Dev
 - Windows dev (phase 2b): see `.project-memory/windows.md` (MSVC Rust, vcpkg, libvips web build, `KHEPRI_MSVC=1 scripts/build-ffmpeg`).
-- Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python nasm lame-devel opus-devel libvorbis-devel openh264-devel svt-av1-devel libvpl-devel libva-devel`, then `scripts/build-ffmpeg` (minimal LGPL FFmpeg, linked via `.cargo/config.toml` + rpath). RPM Fusion `ffmpeg-devel` only for `scripts/make-fixtures`.
+- Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python nasm lame-devel opus-devel libvorbis-devel openh264-devel svt-av1-devel libdav1d-devel libvpl-devel libva-devel`, then `scripts/build-ffmpeg` (minimal LGPL FFmpeg, linked via `.cargo/config.toml` + rpath). RPM Fusion `ffmpeg-devel` only for `scripts/make-fixtures`.
 - CI (GitHub Actions): Fedora container (all); `windows-core` (core/platform/helper, no C libs); `windows-full` (vcpkg libarchive/lame/opus/vorbis, pinned libvips web build, FFmpeg via `KHEPRI_MSVC=1 scripts/build-ffmpeg`; green since 2026-11-23). No cross-compiling. Windows: no rpath, DLLs next to `khepri.exe`.
 - Platform: one `Platform` trait, `platform/src/{linux,windows}.rs`; free functions in `platform/src/lib.rs` add env overrides (`KHEPRI_SOCKET/STATE_DIR/CONFIG_DIR/DOWNLOADS_DIR`).
 - Release: MSI + portable zip (Windows); RPM + AppImage (build AppImage on older glibc base).

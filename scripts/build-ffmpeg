@@ -7,12 +7,13 @@
 # fat FFmpeg, which has the same library names).
 #
 # Needs: gcc, make, nasm, pkg-config, lame-devel, opus-devel, libvorbis-devel, openh264-devel,
-# svt-av1-devel, libvpl-devel, libva-devel.
+# svt-av1-devel, libdav1d-devel, libvpl-devel, libva-devel.
 # Windows (CI): run from an MSYS2 shell inside a Visual Studio developer environment with
-# KHEPRI_MSVC=1; lame/opus/vorbis/openh264/svt-av1/libvpl/amd-amf come from vcpkg
+# KHEPRI_MSVC=1; lame/opus/vorbis/openh264/svt-av1/dav1d/libvpl/amd-amf come from vcpkg
 # (PKG_CONFIG_PATH points at its .pc files).
 # NVIDIA's NVENC/NVDEC headers (nv-codec-headers: MIT, header-only, the driver is loaded at run
 # time) are downloaded and installed into third_party/ffmpeg/deps by this script on all OSes.
+# AV1 decoding: dav1d (BSD-2); FFmpeg's native av1 decoder only works with hardware decoding.
 # Video encoders (phase 3): OpenH264 (BSD-2), SVT-AV1 (BSD-3-Clause-Clear), FFmpeg's own GIF,
 # and the GPU encoders NVENC / QSV (libvpl, MIT) / VAAPI (libva, MIT) / AMF (headers, MIT).
 # GPU drivers load at run time: a machine without one just lacks that encoder (GPU probe).
@@ -79,7 +80,7 @@ AUDIO_DECODERS="mp3 mp3float mp2 mp2float aac aac_latm alac flac vorbis opus
 # Video decoders. Remux needs them too: opening a file test-decodes a frame to learn the
 # pixel format etc., and MP4/MOV must store it (VP9 without its decoder gave a broken MP4).
 # HEVC is also what libheif's FFmpeg plug-in uses for HEIC photos.
-VIDEO_DECODERS="h264 hevc vp8 vp9 av1 mpeg4 h263 h263p flv mpeg1video mpeg2video
+VIDEO_DECODERS="h264 hevc vp8 vp9 libdav1d av1 mpeg4 h263 h263p flv mpeg1video mpeg2video
   msmpeg4v1 msmpeg4v2 msmpeg4v3 wmv1 wmv2 wmv3 vc1 mjpeg prores theora gif"
 # CPU encoders, then GPU ones (per OS below). Never x264/x265 (GPL).
 ENCODERS="aac flac pcm_s16le pcm_s24le libmp3lame libopus libvorbis libopenh264 libsvtav1 gif"
@@ -138,7 +139,7 @@ cd "$SRC"
     --enable-swresample \
     --enable-protocol=file \
     --enable-libmp3lame --enable-libopus --enable-libvorbis \
-    --enable-libopenh264 --enable-libsvtav1 \
+    --enable-libopenh264 --enable-libsvtav1 --enable-libdav1d \
     --enable-ffnvcodec --enable-nvenc --enable-nvdec --enable-cuda --enable-libvpl \
     $GPU_FLAGS \
     --enable-demuxer="$(join $DEMUXERS)" \
@@ -161,6 +162,7 @@ grep -q '^#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h || {
 # configure silently drops a component whose dependency check failed (e.g. headers too old);
 # the GPU probe would then never find it. Every requested encoder must really be enabled.
 missing=""
+grep -q "^#define CONFIG_LIBDAV1D_DECODER 1" config_components.h || missing="$missing libdav1d(decoder)"
 for e in $ENCODERS $GPU_ENCODERS; do
     grep -q "^#define CONFIG_$(echo "$e" | tr '[:lower:]' '[:upper:]')_ENCODER 1" config_components.h ||
         missing="$missing $e"
@@ -171,7 +173,7 @@ if [ -n "$missing" ]; then
 fi
 [ -n "$CONFIGURE_ONLY" ] && { echo "configure OK (CONFIGURE_ONLY set, not building)"; exit 0; }
 
-make -j"$(nproc)"
+make -j"${JOBS:-$(nproc)}" # JOBS=4: less memory
 rm -rf "$PREFIX"
 make install
 echo "installed to $PREFIX"

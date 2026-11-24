@@ -8,7 +8,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{Outcome, fixtures, image_dims, khepri, khepri_env, probe_av, tree};
+use common::{Outcome, VideoInfo, fixtures, image_dims, khepri, khepri_env, probe_av, tree, video_info};
 use khepri_core::matrix::Capabilities;
 use khepri_core::{Category, Detected, Format, convert_targets, detect};
 use std::ffi::OsStr;
@@ -184,6 +184,26 @@ fn check(c: &Case) -> Result<String, String> {
             }
             if (sd - od).abs() > 0.1 {
                 return Err(format!("duration {sd:.2} -> {od:.2}"));
+            }
+            // Video -> video: a copied stream keeps its codec and size; an encoded one is
+            // H.264 (AV1 for WebM) at the source size rounded down to even. Both keep the
+            // phone rotation flag, except in AVI, which has none (known limitation: the clip
+            // plays sideways; baking the rotation in would need a re-encode).
+            if c.target.category() == Category::Video
+                && c.detected.format.category() == Category::Video
+                && let (Some(s), Some(o)) = (video_info(&src), video_info(&output))
+            {
+                let encoded = method.contains("video: ") && !method.contains("video: copy");
+                let rotation = if c.target == Format::Avi { 0 } else { s.rotation };
+                let want = if !encoded {
+                    VideoInfo { rotation, ..s.clone() }
+                } else {
+                    let codec = if c.target == Format::WebM { "av1" } else { "h264" };
+                    VideoInfo { codec: codec.into(), width: s.width & !1, height: s.height & !1, rotation }
+                };
+                if o != want {
+                    return Err(format!("video {s:?} -> {o:?}, want {want:?} ({method})"));
+                }
             }
         }
         _ => {}

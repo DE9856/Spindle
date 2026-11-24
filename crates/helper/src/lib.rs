@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
+use tokio::sync::{Notify as Wake, OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -37,10 +37,12 @@ use tokio_util::sync::CancellationToken;
 pub enum Pool {
     /// Images, audio: one per core.
     PerCore,
-    /// Video stream copy: disk-bound.
+    /// Video stream copy: disk-bound. Also where a video job goes when its probe failed.
     Remux,
-    /// Video encode on CPU (GIF; encoders in phase 3).
+    /// Video encode on CPU (OpenH264/SVT-AV1, GIF, animated images -> video).
     VideoCpu,
+    /// Video encode on a GPU encoder (sessions are limited per GPU).
+    VideoGpu,
     /// Extract / compress.
     Archive,
     /// Documents (Office instance count, phase 6).
@@ -136,6 +138,7 @@ impl Config {
             (Pool::PerCore, cores),
             (Pool::Remux, 2),
             (Pool::VideoCpu, 1),
+            (Pool::VideoGpu, 2),
             (Pool::Archive, 2),
             (Pool::Docs, 1),
         ]);
@@ -269,9 +272,29 @@ struct Queued {
     pool: Pool,
     bytes: u64,
     cancel: CancellationToken,
+    /// Expected output size from the worker's probe (replaces the input-size guess).
+    need: Option<u64>,
+    /// Queue order: (request, video length in ms, input bytes, arrival). Requests run in
+    /// order; within one, shortest video first (CLAUDE.md), else as listed.
+    key: (u64, u64, u64, u64),
 }
 
-type PoolQueue = (Pool, mpsc::UnboundedReceiver<Queued>);
+/// One pool's waiting jobs, taken smallest key first.
+#[derive(Default)]
+struct PoolQueue {
+    items: Mutex<BTreeMap<(u64, u64, u64, u64), Queued>>,
+    wake: Wake,
+}
+
+/// Probes running at once (each is a short worker run that only opens the file).
+const PROBES: usize = 4;
+/// A probe taking longer than this is abandoned; the job runs unprobed (in `Remux`).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Video -> video conversions (not GIF) are probed first: remux or encode decides the pool.
+fn needs_probe(spec: &JobSpec, pool: Pool) -> bool {
+    spec.op == Op::Convert && pool == Pool::Remux
+}
 
 struct Inner {
     cfg: Config,
@@ -280,10 +303,14 @@ struct Inner {
     events: broadcast::Sender<HelperMsg>,
     jobs: Mutex<BTreeMap<JobId, Entry>>,
     ledger: Mutex<Reservations>,
-    /// One FIFO per pool, drained in order by that pool's dispatcher task.
-    queues: BTreeMap<Pool, mpsc::UnboundedSender<Queued>>,
-    /// Receivers until the dispatchers start (first `enqueue`, inside the runtime).
-    pending: Mutex<Option<Vec<PoolQueue>>>,
+    /// One ordered queue per pool, drained by that pool's dispatcher task.
+    queues: BTreeMap<Pool, Arc<PoolQueue>>,
+    /// Dispatchers run (started by the first job, inside the runtime).
+    started: std::sync::atomic::AtomicBool,
+    /// Request and arrival counters for queue keys.
+    requests: std::sync::atomic::AtomicU64,
+    arrivals: std::sync::atomic::AtomicU64,
+    probes: Arc<Semaphore>,
     history: Option<history::History>,
     /// The last menu batch, which the next menu request for the same action may join.
     last_menu: Mutex<Option<MenuBatch>>,
@@ -330,13 +357,7 @@ impl Helper {
         let pools = cfg.pool_sizes.iter().map(|(p, n)| (*p, Arc::new(Semaphore::new((*n).max(1))))).collect();
         let global = Arc::new(Semaphore::new(cfg.max_parallel.max(1)));
         let (events, _) = broadcast::channel(4096);
-        let mut queues = BTreeMap::new();
-        let mut pending = Vec::new();
-        for pool in cfg.pool_sizes.keys() {
-            let (tx, rx) = mpsc::unbounded_channel();
-            queues.insert(*pool, tx);
-            pending.push((*pool, rx));
-        }
+        let queues = cfg.pool_sizes.keys().map(|p| (*p, Arc::new(PoolQueue::default()))).collect();
         let history = cfg.history.as_deref().and_then(|p| match history::History::open(p) {
             Ok(h) => Some(h),
             Err(e) => {
@@ -358,7 +379,10 @@ impl Helper {
                 jobs: Mutex::new(BTreeMap::new()),
                 ledger: Mutex::new(Reservations::new()),
                 queues,
-                pending: Mutex::new(Some(pending)),
+                started: std::sync::atomic::AtomicBool::new(false),
+                requests: std::sync::atomic::AtomicU64::new(0),
+                arrivals: std::sync::atomic::AtomicU64::new(0),
+                probes: Arc::new(Semaphore::new(PROBES)),
                 history,
                 last_menu: Mutex::new(None),
                 gathering: Mutex::new(BTreeMap::new()),
@@ -367,27 +391,38 @@ impl Helper {
         }
     }
 
-    /// Start one dispatcher per pool (once). Each takes its queue strictly in order, waits for
-    /// a pool slot and a memory slot, then starts the job: FIFO regardless of task scheduling.
+    /// Start one dispatcher per pool (once). Each waits for a pool slot, takes the job with the
+    /// smallest key (request order; shortest video first), waits for a memory slot, then
+    /// starts it: queue order regardless of task scheduling.
     fn start_dispatchers(&self) {
-        let Some(pending) = lock(&self.inner.pending).take() else { return };
-        for (pool, mut rx) in pending {
-            let me = self.clone();
+        if self.inner.started.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        for (pool, queue) in &self.inner.queues {
+            let (me, pool, queue) = (self.clone(), *pool, queue.clone());
             tokio::spawn(async move {
                 let sem = me.inner.pools[&pool].clone();
-                while let Some(q) = rx.recv().await {
-                    if q.cancel.is_cancelled() || !lock(&me.inner.jobs).contains_key(&q.id) {
-                        continue; // cancelled while queued: already reported by `cancel`
-                    }
+                loop {
+                    // A free slot first, then the best job waiting at that moment: jobs
+                    // that arrive while the pool is busy still get sorted in.
+                    let Ok(slot) = sem.clone().acquire_owned().await else { return };
+                    let q = loop {
+                        let next = lock(&queue.items).pop_first();
+                        match next {
+                            Some((_, q))
+                                if q.cancel.is_cancelled() || !lock(&me.inner.jobs).contains_key(&q.id) =>
+                            {
+                                continue; // cancelled while queued: already reported by `cancel`
+                            }
+                            Some((_, q)) => break q,
+                            None => queue.wake.notified().await,
+                        }
+                    };
                     let global = me.inner.global.clone();
                     let permits = tokio::select! {
                         biased;
                         _ = q.cancel.cancelled() => None,
-                        p = async {
-                            let a = sem.clone().acquire_owned().await.ok()?;
-                            let b = global.acquire_owned().await.ok()?;
-                            Some((a, b))
-                        } => p,
+                        p = global.acquire_owned() => p.ok().map(|b| (slot, b)),
                     };
                     let job = me.clone();
                     match permits {
@@ -436,7 +471,7 @@ impl Helper {
             return Ok(self.gather_compress(specs, notify));
         }
         let (specs, roots) = self.expand_folders(specs)?;
-        let mut batch: Vec<(JobId, JobSpec, Pool, u64)> = specs
+        let batch: Vec<(JobId, JobSpec, Pool, u64)> = specs
             .into_iter()
             .flat_map(split)
             .map(|s| {
@@ -448,12 +483,6 @@ impl Helper {
         // Ids in request order (clients map them to their inputs) ...
         let ids: Vec<JobId> = batch.iter().map(|(id, ..)| *id).collect();
         let inputs: Vec<WirePath> = batch.iter().filter_map(|(_, s, ..)| s.inputs.first().cloned()).collect();
-        // ... but dispatch shortest video first; everything else keeps its order (stable
-        // sort, and other pools don't compete with video pools anyway).
-        batch.sort_by_key(|(_, _, pool, bytes)| match pool {
-            Pool::Remux | Pool::VideoCpu => *bytes,
-            _ => 0,
-        });
         if let Some(h) = &self.inner.history {
             for (id, spec, ..) in &batch {
                 h.queued(*id, spec);
@@ -491,9 +520,19 @@ impl Helper {
         }
         self.emit(HelperMsg::Accepted { job_ids: ids.clone(), tag: None, inputs: inputs.clone() });
         self.start_dispatchers();
+        let request = self.inner.requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         for (id, spec, pool, bytes) in batch {
             let cancel = lock(&self.inner.jobs)[&id].cancel.clone();
-            let _ = self.inner.queues[&pool].send(Queued { id, spec, pool, bytes, cancel });
+            let video = matches!(pool, Pool::Remux | Pool::VideoCpu | Pool::VideoGpu);
+            // Videos: shortest first, by input size until the probe knows the length.
+            let key = (request, 0, if video { bytes } else { 0 }, 0);
+            let q = Queued { id, spec, pool, bytes, cancel, need: None, key };
+            if needs_probe(&q.spec, pool) {
+                let me = self.clone();
+                tokio::spawn(async move { me.probe_then_queue(q).await });
+            } else {
+                self.push(q);
+            }
         }
         if group.is_none() {
             for r in &roots {
@@ -625,8 +664,106 @@ impl Helper {
         }
         let pool = pool_for(&spec);
         let bytes = input_bytes(&spec);
+        let request = self.inner.requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.start_dispatchers();
-        let _ = self.inner.queues[&pool].send(Queued { id, spec, pool, bytes, cancel });
+        self.push(Queued { id, spec, pool, bytes, cancel, need: None, key: (request, 0, 0, 0) });
+    }
+
+    /// Put `q` in its pool's queue (`key.3` = arrival order is filled in here).
+    fn push(&self, mut q: Queued) {
+        q.key.3 = self.inner.arrivals.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let queue = &self.inner.queues[&q.pool];
+        lock(&queue.items).insert(q.key, q);
+        queue.wake.notify_one();
+    }
+
+    /// Probe a video job (short worker run), then queue it where it belongs: GPU or CPU
+    /// encode, or remux, ordered by its length. A probe that crashes or hangs leaves it in
+    /// `Remux` with the GPU decided at run time (as before probing existed).
+    async fn probe_then_queue(&self, mut q: Queued) {
+        let permit = tokio::select! {
+            biased;
+            _ = q.cancel.cancelled() => return, // still queued: `cancel` reported it
+            p = self.inner.probes.clone().acquire_owned() => p.ok(),
+        };
+        if !lock(&self.inner.jobs).contains_key(&q.id) {
+            return;
+        }
+        self.set_state(q.id, JobState::Probing, None);
+        self.emit(HelperMsg::Progress {
+            job_id: q.id,
+            state: JobState::Probing,
+            percent: None,
+            speed: None,
+            eta_s: None,
+        });
+        let probed = tokio::select! {
+            biased;
+            _ = q.cancel.cancelled() => {
+                self.finish(HelperMsg::failed(q.id, ErrorCode::Cancelled, Some("cancelled".into())));
+                return;
+            }
+            r = self.probe(&q) => r,
+        };
+        drop(permit);
+        match probed {
+            Some(HelperMsg::Needs { encode, duration_s, out_bytes, .. }) => {
+                q.need = Some(out_bytes);
+                q.key.1 = duration_s.map_or(u64::MAX, |s| (s * 1000.0) as u64);
+                q.pool = if !encode {
+                    Pool::Remux
+                } else if let Some(g) = self.gpu_encoder_for(q.spec.target.as_deref()).await {
+                    q.spec.options.insert("gpu_encoder".into(), g.into());
+                    Pool::VideoGpu
+                } else {
+                    q.spec.options.insert("gpu_encoder".into(), "none".into());
+                    Pool::VideoCpu
+                };
+            }
+            Some(m @ HelperMsg::Failed { .. }) => return self.finish(m),
+            _ => {} // no answer: run it unprobed
+        }
+        // Waiting for a slot again. A cancel from here on is handled like a queued job's.
+        self.set_state(q.id, JobState::Queued, None);
+        if q.cancel.is_cancelled() {
+            return self.finish(HelperMsg::failed(q.id, ErrorCode::Cancelled, Some("cancelled".into())));
+        }
+        self.push(q);
+    }
+
+    /// One `probe_only` worker run: its `needs` or `failed` line, `None` if it gave neither.
+    async fn probe(&self, q: &Queued) -> Option<HelperMsg> {
+        let cfg = &self.inner.cfg;
+        let mut spec = q.spec.clone();
+        spec.options.insert("probe_only".into(), true.into());
+        let mut std_cmd = std::process::Command::new(&cfg.worker_exe);
+        std_cmd
+            .arg("--worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .envs(cfg.worker_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        khepri_platform::hide_window(&mut std_cmd);
+        let mut cmd = Command::from(std_cmd);
+        cmd.kill_on_drop(true);
+        let mut child = cmd.spawn().ok()?;
+        let line = to_line(&WorkerJob { job_id: q.id, job: spec });
+        child.stdin.take()?.write_all(line.as_bytes()).await.ok()?;
+        let mut lines = BufReader::new(child.stdout.take()?).lines();
+        let answer = tokio::time::timeout(PROBE_TIMEOUT, async {
+            while let Ok(Some(l)) = lines.next_line().await {
+                match from_line::<HelperMsg>(&l) {
+                    Ok(m @ (HelperMsg::Needs { .. } | HelperMsg::Failed { .. })) => return Some(m),
+                    _ => continue,
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+        let _ = child.kill().await;
+        answer
     }
 
     /// Replace folder jobs (`convert` with `options.contents`) by one job per file.
@@ -789,20 +926,20 @@ impl Helper {
         let c = &self.inner.cfg;
         let gb = bytes as f64 / 1e9;
         match pool {
-            Pool::Remux | Pool::VideoCpu => c.video_base + c.video_per_gb.mul_f64(gb),
+            Pool::Remux | Pool::VideoCpu | Pool::VideoGpu => c.video_base + c.video_per_gb.mul_f64(gb),
             Pool::Archive => c.other_timeout + c.archive_per_gb.mul_f64(gb),
             _ => c.other_timeout,
         }
     }
 
     async fn run_job(&self, q: Queued, _permits: (OwnedSemaphorePermit, OwnedSemaphorePermit)) {
-        let Queued { id, spec, pool, bytes, cancel } = q;
+        let Queued { id, spec, pool, bytes, cancel, need, .. } = q;
         let failed = |code: ErrorCode, detail: String| HelperMsg::failed(id, code, Some(detail));
         if cancel.is_cancelled() {
             return; // cancelled during the hand-off; `cancel` already reported it
         }
         // 2. Disk space for this job, on top of what running jobs reserved.
-        let need = estimate(&spec, bytes);
+        let need = need.unwrap_or_else(|| estimate(&spec, bytes));
         let dir = output_dir(&spec);
         let free = self.inner.cfg.fake_free_space.or_else(|| khepri_platform::free_space(&dir));
         if let Some(free) = free

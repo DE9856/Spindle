@@ -239,6 +239,18 @@ pub enum HelperMsg {
         job_id: JobId,
         path: WirePath,
     },
+    /// Worker -> helper only, reply to a convert job with `options.probe_only`: what the
+    /// video conversion needs, so the helper queues it in the right pool (GPU/CPU encode or
+    /// remux) and runs the shortest video first.
+    Needs {
+        job_id: JobId,
+        /// The video stream is re-encoded (else stream-copied).
+        encode: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_s: Option<f64>,
+        /// Expected output size, for the free-space reservation.
+        out_bytes: u64,
+    },
     /// Reply to `targets`.
     Targets {
         targets: Vec<Format>,
@@ -365,6 +377,7 @@ mod tests {
         round_trip(&HelperMsg::Error { message: "bad".into() });
         round_trip(&HelperMsg::Cancelled { count: 3 });
         round_trip(&HelperMsg::Partial { job_id: id, path: PathBuf::from("/x/a.jpg.part").into() });
+        round_trip(&HelperMsg::Needs { job_id: id, encode: true, duration_s: Some(1.5), out_bytes: 9 });
         let wj = WorkerJob {
             job_id: id,
             job: JobSpec {
