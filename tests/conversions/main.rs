@@ -1,6 +1,6 @@
 //! Every matrix pair via the CLI: each fixture × every target `khepri` offers for it.
 //!
-//! Checks per pair: the expected outcome (phase 1: some pairs are still `engine_missing`),
+//! Checks per pair: the expected outcome (some pairs are still `engine_missing` until their phase),
 //! output detected as the target by content, dims / duration / streams by re-probe, source
 //! untouched, mtime copied, no `.part` left. Extra files dropped into `tests/fixtures/` (e.g.
 //! a real iPhone .heic) are picked up automatically.
@@ -21,8 +21,6 @@ enum Expect {
     Ok,
     /// Phase 1: no encoder / engine yet; this exact code is the only acceptable failure.
     Missing,
-    /// Container decides (video remux): success or `engine_missing`.
-    OkOrMissing,
     /// Nothing to convert: must fail cleanly with `no_stream`.
     NoStream,
 }
@@ -35,13 +33,13 @@ fn expect(d: Detected, target: Format) -> Expect {
         (Image, Image) => Expect::Ok,
         (Audio, Audio) | (Video, Audio) => Expect::Ok,
         (Video, _) if target == Format::Gif => Expect::Missing,
-        (Video, Video) => Expect::OkOrMissing,
+        (Video, Video) => Expect::Ok,     // remux, else encode (phase 3)
         (Document, _) => Expect::Missing, // document engine: phase 6
         _ => Expect::Ok,
     }
 }
 
-/// Pairs that must remux in phase 1 (container takes the codecs as they are).
+/// Pairs that must remux (container takes the codecs as they are): never re-encoded.
 const MUST_REMUX: &[(&str, Format)] = &[
     ("clip.mp4", Format::Mkv),
     ("clip.mp4", Format::Mov),
@@ -112,9 +110,12 @@ fn check(c: &Case) -> Result<String, String> {
     if khepri_engines::built(c.detected, c.target) != (expect(c.detected, c.target) != Expect::Missing) {
         return Err(format!("engines::built disagrees for {:?} -> {:?}", c.detected, c.target));
     }
+    if must_remux && !matches!(&result, Outcome::Done { method, .. } if method == "remux") {
+        return Err(format!("must remux, got {result:?}"));
+    }
     let (output, method) = match (result, want) {
-        (Outcome::Done { output, method }, Expect::Ok | Expect::OkOrMissing) => (output, method),
-        (Outcome::Failed { code, .. }, Expect::Missing | Expect::OkOrMissing) if code == "engine_missing" => {
+        (Outcome::Done { output, method }, Expect::Ok) => (output, method),
+        (Outcome::Failed { code, .. }, Expect::Missing) if code == "engine_missing" => {
             if tree(tmp.path()).len() != 1 {
                 return Err(format!("failed but left files: {:?}", tree(tmp.path())));
             }
@@ -216,7 +217,7 @@ fn every_matrix_pair() {
         }
     }
     println!(
-        "{} pairs: {ok} converted, {missing} refused as expected (phase 1 or no stream), {} failed",
+        "{} pairs: {ok} converted, {missing} refused as expected (later phase or no stream), {} failed",
         cases.len(),
         failures.len()
     );

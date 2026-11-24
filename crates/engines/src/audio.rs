@@ -31,9 +31,9 @@ const TRUNCATION_TOLERANCE_S: f64 = 1.0;
 // ------------------------------------------------------------------------------------------
 
 /// Encoder settings for one audio target.
-struct Target {
+pub(crate) struct Target {
     muxer: &'static CStr,
-    encoder: &'static CStr,
+    pub(crate) encoder: &'static CStr,
     /// Codec IDs the container accepts as-is (remux).
     copyable: &'static [ffi::AVCodecID],
     bit_rate: i64,
@@ -46,7 +46,7 @@ struct Target {
     options: &'static [(&'static CStr, &'static CStr)],
 }
 
-fn target(f: Format, hi_res: bool) -> Option<Target> {
+pub(crate) fn target(f: Format, hi_res: bool) -> Option<Target> {
     use ffi::*;
     const LAMBDA: i32 = FF_QP2LAMBDA as i32;
     const PCM: &[AVCodecID] = &[
@@ -311,16 +311,25 @@ fn remux(
 
 /// Decoder -> resampler (format, rate, channel mix) -> FIFO (encoder frame size) -> encoder.
 /// (No libavfilter: it alone pulled 267 shared libraries and ~68 ms into every start.)
-struct Pipeline {
-    dec: AVCodecContext,
+/// Also drives audio tracks inside video conversions (`video.rs`), with `out_index` and
+/// `keep_start` set.
+pub(crate) struct Pipeline {
+    pub(crate) dec: AVCodecContext,
     swr: SwrContext,
     fifo: AVAudioFifo,
-    enc: AVCodecContext,
+    pub(crate) enc: AVCodecContext,
     /// Samples per encoder frame (0 = any size).
     frame_size: i32,
-    in_samples: i64,
+    pub(crate) in_samples: i64,
     out_samples: i64,
-    decoded_any: bool,
+    pub(crate) decoded_any: bool,
+    /// Output stream this pipeline writes to.
+    pub(crate) out_index: usize,
+    /// Start the output at the first decoded frame's time (keeps A/V sync in videos whose
+    /// streams don't start at 0); audio-only output starts at 0.
+    pub(crate) keep_start: bool,
+    /// First frame's pts in encoder time base, once seen.
+    start: Option<i64>,
 }
 
 /// A copy of `l`, or the default layout for its channel count when the order is unknown.
@@ -337,7 +346,7 @@ fn usable_layout(l: &ffi::AVChannelLayout) -> AVChannelLayout {
 const ANY_FRAME: i32 = 4096;
 
 impl Pipeline {
-    fn new(dec: AVCodecContext, enc: AVCodecContext) -> Result<Self, EngineError> {
+    pub(crate) fn new(dec: AVCodecContext, enc: AVCodecContext) -> Result<Self, EngineError> {
         let e = |what| err(ErrorCode::EngineMissing, what);
         let in_layout = usable_layout(&dec.ch_layout);
         let mut swr = SwrContext::new(
@@ -353,11 +362,23 @@ impl Pipeline {
         let variable = enc.codec().capabilities & ffi::AV_CODEC_CAP_VARIABLE_FRAME_SIZE as i32 != 0;
         let frame_size = if enc.frame_size > 0 && !variable { enc.frame_size } else { 0 };
         let fifo = AVAudioFifo::new(enc.sample_fmt, enc.ch_layout.nb_channels, frame_size.max(ANY_FRAME));
-        Ok(Pipeline { dec, swr, fifo, enc, frame_size, in_samples: 0, out_samples: 0, decoded_any: false })
+        Ok(Pipeline {
+            dec,
+            swr,
+            fifo,
+            enc,
+            frame_size,
+            in_samples: 0,
+            out_samples: 0,
+            decoded_any: false,
+            out_index: 0,
+            keep_start: false,
+            start: None,
+        })
     }
 
     /// Resample `input` (None = flush the resampler's delay) into the FIFO.
-    fn resample(&mut self, input: Option<&AVFrame>) -> Result<(), EngineError> {
+    pub(crate) fn resample(&mut self, input: Option<&AVFrame>) -> Result<(), EngineError> {
         let mut out = AVFrame::new();
         out.set_format(self.enc.sample_fmt);
         out.set_sample_rate(self.enc.sample_rate);
@@ -373,7 +394,7 @@ impl Pipeline {
     }
 
     /// Encode full frames from the FIFO; with `last`, also the remainder.
-    fn drain_fifo(
+    pub(crate) fn drain_fifo(
         &mut self,
         last: bool,
         out: &mut AVFormatContextOutput,
@@ -409,14 +430,14 @@ impl Pipeline {
                 }
                 self.fifo.read(f.data.as_ptr(), n).map_err(err(ErrorCode::IoError, "audio fifo"))?;
             }
-            f.set_pts(self.out_samples);
+            f.set_pts(self.start.unwrap_or(0) + self.out_samples);
             self.out_samples += alloc as i64;
             self.enc.send_frame(Some(&f)).map_err(err(ErrorCode::IoError, "encode"))?;
             self.write_packets(out, out_tb, w)?;
         }
     }
 
-    fn write_packets(
+    pub(crate) fn write_packets(
         &mut self,
         out: &mut AVFormatContextOutput,
         out_tb: ffi::AVRational,
@@ -429,14 +450,14 @@ impl Pipeline {
                 Err(e) => return Err(EngineError::new(ErrorCode::IoError, format!("encode: {e}"))),
             };
             pkt.rescale_ts(self.enc.time_base, out_tb);
-            pkt.set_stream_index(0);
+            pkt.set_stream_index(self.out_index as i32);
             out.interleaved_write_frame(&mut pkt)
                 .map_err(|e| EngineError::new(w.code_or(ErrorCode::IoError), format!("write: {e}")))?;
         }
     }
 
     /// Decoded frames -> resampler -> FIFO -> encoder.
-    fn drain_decoder(
+    pub(crate) fn drain_decoder(
         &mut self,
         out: &mut AVFormatContextOutput,
         out_tb: ffi::AVRational,
@@ -451,6 +472,15 @@ impl Pipeline {
                 Err(_) => return Ok(()),
             };
             self.decoded_any = true;
+            if self.keep_start && self.start.is_none() {
+                let ts = frame.best_effort_timestamp;
+                // SAFETY: plain rescale of an integer between two valid time bases.
+                self.start = Some(if ts == ffi::AV_NOPTS_VALUE {
+                    0
+                } else {
+                    unsafe { ffi::av_rescale_q(ts, self.dec.pkt_timebase, self.enc.time_base) }
+                });
+            }
             self.in_samples += frame.nb_samples as i64;
             // Same labelling as the resampler's input (an unspecified order such as a plain
             // WAV's "2 channels" becomes the default layout), or swr reports "Input changed".
@@ -480,26 +510,36 @@ fn is_hi_res(par: &ffi::AVCodecParameters) -> bool {
     lossless && par.bits_per_raw_sample.max(par.bits_per_coded_sample) > 16
 }
 
-fn encode(
-    mut src: Source,
-    t: &Target,
-    hi_res: bool,
-    output: Box<dyn Output>,
-    prog: &mut Progressor,
-) -> Result<String, EngineError> {
-    // Decoder
-    let par = src.ctx.streams()[src.index].codecpar().clone();
+/// Open a decoder for one audio stream.
+pub(crate) fn open_decoder(
+    par: &ffi::AVCodecParameters,
+    time_base: ffi::AVRational,
+) -> Result<AVCodecContext, EngineError> {
     let dec_codec = AVCodec::find_decoder(par.codec_id).ok_or_else(|| {
         EngineError::new(ErrorCode::EngineMissing, format!("no decoder for codec {}", par.codec_id))
     })?;
     let mut dec = AVCodecContext::new(&dec_codec);
-    dec.apply_codecpar(&par).map_err(err(ErrorCode::CorruptFile, "decoder params"))?;
-    dec.set_pkt_timebase(src.time_base);
+    // SAFETY: `par` is a valid, initialised parameter set (copied by FFmpeg).
+    let ret = unsafe { ffi::avcodec_parameters_to_context(dec.as_mut_ptr(), par) };
+    if ret < 0 {
+        return Err(EngineError::new(ErrorCode::CorruptFile, format!("decoder params: error {ret}")));
+    }
+    dec.set_pkt_timebase(time_base);
     dec.open(None).map_err(err(ErrorCode::CorruptFile, "open decoder"))?;
     if dec.sample_rate <= 0 || dec.ch_layout.nb_channels <= 0 {
         return Err(EngineError::new(ErrorCode::CorruptFile, "no sample rate / channels"));
     }
+    Ok(dec)
+}
 
+/// Open the encoder for `t`, matched to the decoder's rate and channels.
+/// `global_header`: the muxer wants codec headers in extradata (MP4, MKV, ...).
+pub(crate) fn open_encoder(
+    t: &Target,
+    dec: &AVCodecContext,
+    hi_res: bool,
+    global_header: bool,
+) -> Result<AVCodecContext, EngineError> {
     // Encoder: by name only (see module docs).
     let enc_codec = AVCodec::find_encoder_by_name(t.encoder).ok_or_else(|| {
         EngineError::new(
@@ -542,9 +582,7 @@ fn encode(
             (*c).bits_per_raw_sample = 24;
         }
     }
-
-    let (mut out, write_errors) = open_output(t.muxer, output)?;
-    if out.oformat().flags & ffi::AVFMT_GLOBALHEADER as i32 != 0 {
+    if global_header {
         enc.set_flags(enc.flags | ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32);
     }
     let mut enc_opts: Option<AVDictionary> = None;
@@ -557,6 +595,21 @@ fn encode(
     let unused = enc.open(enc_opts).map_err(err(ErrorCode::EngineMissing, "open encoder"))?;
     // An option the encoder didn't take would silently fall back to defaults.
     debug_assert!(unused.is_none(), "encoder ignored options: {:?}", t.options);
+    Ok(enc)
+}
+
+fn encode(
+    mut src: Source,
+    t: &Target,
+    hi_res: bool,
+    output: Box<dyn Output>,
+    prog: &mut Progressor,
+) -> Result<String, EngineError> {
+    let par = src.ctx.streams()[src.index].codecpar().clone();
+    let dec = open_decoder(&par, src.time_base)?;
+    let (mut out, write_errors) = open_output(t.muxer, output)?;
+    let global_header = out.oformat().flags & ffi::AVFMT_GLOBALHEADER as i32 != 0;
+    let enc = open_encoder(t, &dec, hi_res, global_header)?;
     {
         let mut st = out.new_stream();
         st.set_codecpar(enc.extract_codecpar());

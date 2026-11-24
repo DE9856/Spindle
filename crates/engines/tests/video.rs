@@ -1,6 +1,6 @@
-//! Video remux engine, on the committed fixtures (`tests/fixtures/video/`, made by
-//! `scripts/make-fixtures`): no encoders are needed at test time, so this runs against the
-//! minimal LGPL FFmpeg too. Outputs are verified by re-probing (codecs, duration ±0.1 s).
+//! Video engine (remux + CPU encode), on the committed fixtures (`tests/fixtures/video/`,
+//! made by `scripts/make-fixtures`), against the minimal LGPL FFmpeg (OpenH264, SVT-AV1).
+//! Outputs are verified by re-probing (codecs, dims, duration ±0.15 s).
 
 use khepri_core::{ErrorCode, Format, detect};
 use khepri_engines::{EngineError, Options, convert};
@@ -81,12 +81,16 @@ fn avi_takes_classic_audio_only() {
     assert_eq!(codecs, ["h264", "mp3"]);
     assert!(close(d), "{d}");
 
-    let e = run(fixture("clip.mkv"), "clip.mkv", Format::Avi).unwrap_err();
-    assert_eq!(e.code, ErrorCode::EngineMissing, "AAC in AVI needs re-encoding: {e}");
+    // AAC in AVI: video copied, audio re-encoded to MP3.
+    let (out, method) = run(fixture("clip.mkv"), "clip.mkv", Format::Avi).unwrap();
+    assert_eq!(method, "encode (video: copy, audio: libmp3lame)");
+    let (codecs, d) = probe(&out);
+    assert_eq!(codecs, ["h264", "mp3"]);
+    assert!(close(d), "{d}");
 }
 
 #[test]
-fn webm_takes_vp9_opus_but_not_h264() {
+fn webm_takes_vp9_opus_and_encodes_the_rest_to_av1_opus() {
     let (out, method) = run(fixture("clip.webm"), "v.webm", Format::Mkv).unwrap();
     assert_eq!(method, "remux");
     let (out, method) = run(out, "v.mkv", Format::WebM).unwrap();
@@ -94,8 +98,48 @@ fn webm_takes_vp9_opus_but_not_h264() {
     assert_eq!(detect(&out, None).unwrap().format, Format::WebM);
     assert_eq!(probe(&out).0, ["vp9", "opus"]);
 
-    let e = run(fixture("clip.mp4"), "clip.mp4", Format::WebM).unwrap_err();
-    assert_eq!(e.code, ErrorCode::EngineMissing, "H.264 into WebM needs re-encoding: {e}");
+    let (out, method) = run(fixture("clip.mp4"), "clip.mp4", Format::WebM).unwrap();
+    assert_eq!(method, "encode (video: libsvtav1, audio: libopus)");
+    assert_eq!(detect(&out, None).unwrap().format, Format::WebM);
+    let (codecs, d) = probe(&out);
+    assert_eq!(codecs, ["av1", "opus"]);
+    assert!(close(d), "{d}");
+}
+
+/// (width, height) of the first video stream.
+fn dims(bytes: &[u8]) -> (i32, i32) {
+    let mut f = tempfile::NamedTempFile::new().unwrap();
+    f.write_all(bytes).unwrap();
+    let path = CString::new(f.path().to_str().unwrap()).unwrap();
+    let ctx = AVFormatContextInput::open(&path).expect("output opens");
+    let st = ctx.streams().iter().find(|s| s.codecpar().codec_type == ffi::AVMEDIA_TYPE_VIDEO).unwrap();
+    (st.codecpar().width, st.codecpar().height)
+}
+
+#[test]
+fn codecs_the_container_cant_take_are_encoded_to_h264() {
+    // WMV (wmv2 + wmav2 -> both encoded), FLV (flv1 + mp3 -> video encoded, audio copied;
+    // FLV stores audio first): no MP4 remux for these videos.
+    for (file, mut want) in [("clip.wmv", vec!["h264", "aac"]), ("clip.flv", vec!["h264", "mp3"])] {
+        let src = fixture(file);
+        let (out, method) = run(src.clone(), file, Format::Mp4).unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert!(method.contains("video: libopenh264"), "{file}: {method}");
+        assert_eq!(detect(&out, None).unwrap().format, Format::Mp4);
+        let (mut codecs, d) = probe(&out);
+        codecs.sort();
+        want.sort();
+        assert_eq!(codecs, want, "{file}");
+        assert!(close(d), "{file}: {d}");
+        assert_eq!(dims(&out), dims(&src), "{file}");
+    }
+    // MOV and MKV targets too (AVI takes WMV2 as is; AVI encodes run in tests/conversions).
+    for target in [Format::Mov, Format::Mkv] {
+        let (out, method) = run(fixture("clip.wmv"), "clip.wmv", target).unwrap();
+        assert!(method.contains("libopenh264"), "{target:?}: {method}");
+        assert_eq!(detect(&out, None).unwrap().format, target);
+        assert_eq!(probe(&out).0[0], "h264", "{target:?}");
+        assert!(close(probe(&out).1), "{target:?}");
+    }
 }
 
 #[test]

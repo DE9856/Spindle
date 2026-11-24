@@ -141,8 +141,8 @@ pub struct Outcome {
 
 /// True if this build has an engine that can produce `target` from `input` (a pair from the
 /// target matrix). The matrix is the full plan; menus and `targets` offer only built pairs,
-/// so nothing offered fails with `engine_missing` by design. Video remux pairs count as built
-/// (they still fail when the container can't take the codecs, until encoders land in phase 3).
+/// so nothing offered fails with `engine_missing` by design. Video pairs remux when the
+/// container takes the codecs, else encode (OpenH264 / SVT-AV1).
 /// Keep in step with `convert` below; `tests/conversions` checks the two agree.
 pub fn built(input: Detected, target: Format) -> bool {
     use khepri_core::Category::*;

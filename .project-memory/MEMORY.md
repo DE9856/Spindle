@@ -11,10 +11,10 @@ Status: Phase 1 + 2 done (2026-11-23). Phase 3 current. App crate still a stub. 
 - Goal: Phase 3: video encoding (OpenH264/SVT-AV1 CPU, GPU probe + NVENC/QSV/VAAPI/AMF, pools, GIF both ways).
 - Plan: `PLAN.md` Phase 3, step 1 of 9 (+ step 0 on Fedora).
 - Done: Phase 1 + 2 (CI green, run 45214902586, bef181f). Phase 3 plan written 2026-11-24.
-- In progress: step 1 done on Windows (FFmpeg + encoders built, tests green); uncommitted: `scripts/build-ffmpeg`, `scripts/build-ffmpeg-msvc.cmd`, ci.yml, .gitignore, CLAUDE.md.
+- In progress: steps 1-2 green on Windows (uncommitted: build scripts, ci.yml, `crates/engines/src/{video,audio}.rs`, tests). Windows env: `. scripts\win-env.ps1`.
 - Next:
   1. User commits + pushes; check CI (fedora dnf openh264-devel etc., windows-full vcpkg rebuild ~50 min).
-  2. Then step 2 (CPU encode pipeline in `crates/engines/src/video.rs`).
+  2. Step 3 tests (WebM matrix already green), then step 4 GIF.
   3. On the Fedora box: step 0 (rerun `scripts/build-ffmpeg` + full tests).
 - Blockers / open questions: PLAN.md open questions; windows-full still `continue-on-error` in ci.yml (make blocking?); committed `__pycache__` .pyc to drop; minor items in `design.md` Open questions.
 - Updated: 2026-11-24 by Claude.
