@@ -75,6 +75,8 @@ pub struct Done {
     pub in_bytes: u64,
     pub out_bytes: u64,
     pub duration: Duration,
+    /// A GPU encoder that failed during this job (the output was made on the CPU).
+    pub gpu_failed: Option<String>,
 }
 
 /// An input opened and detected by content.
@@ -155,6 +157,8 @@ pub struct JobEnv {
     pub caps: Caps,
     /// `Downloads/Khepri`: used when the folder next to the source can't be written.
     pub fallback: Option<PathBuf>,
+    /// The GPU encoder the helper picked for video encodes (FFmpeg name).
+    pub gpu_encoder: Option<String>,
 }
 
 fn unwritable(e: &OutputError) -> bool {
@@ -216,17 +220,39 @@ pub fn convert(
         None => create_in(parent_dir(path), env, make)?,
     };
     let (limit, _reserved) = preflight(&dir, job)?;
-    let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit.unwrap_or(u64::MAX))?);
-    let outcome =
-        engines::convert(Box::new(input.file), input.detected, target, &Options::new(), writer, progress)?;
+    let limit = limit.unwrap_or(u64::MAX);
+    let mut options = Options::new();
+    if let Some(g) = &env.gpu_encoder {
+        options.insert("gpu_encoder".into(), g.clone().into());
+    }
+    let (in_bytes, mtime, detected) = (input.meta.len(), input.meta.modified().ok(), input.detected);
+    let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit)?);
+    let outcome = match engines::convert(Box::new(input.file), detected, target, &options, writer, progress) {
+        Ok(o) => o,
+        // The GPU encoder failed part-way (CLAUDE.md: retry once on the CPU): start over
+        // with an empty output and no GPU.
+        Err(e) if e.gpu_failed.is_some() => {
+            let failed = e.gpu_failed.clone();
+            out.file().set_len(0)?;
+            options.insert("gpu_encoder".into(), "none".into());
+            let input = open_input(path)?;
+            let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit)?);
+            let mut o = engines::convert(Box::new(input.file), detected, target, &options, writer, progress)?;
+            o.method = format!("{} (GPU failed mid-way: {})", o.method, e.detail);
+            o.gpu_failed = failed;
+            o
+        }
+        Err(e) => return Err(e.into()),
+    };
     let out_bytes = out.file().metadata()?.len();
-    let output = out.commit(input.meta.modified().ok())?;
+    let output = out.commit(mtime)?;
     Ok(Done {
         output,
         method: outcome.method,
-        in_bytes: input.meta.len(),
+        in_bytes,
         out_bytes,
         duration: start.elapsed(),
+        gpu_failed: outcome.gpu_failed,
     })
 }
 
@@ -320,7 +346,14 @@ pub fn extract(
     };
     let output = place(staging, mode, raw, dir)?;
     khepri_platform::propagate_zone(path, &output);
-    Ok(Done { output, method, in_bytes: input.meta.len(), out_bytes: bytes, duration: start.elapsed() })
+    Ok(Done {
+        output,
+        method,
+        in_bytes: input.meta.len(),
+        out_bytes: bytes,
+        duration: start.elapsed(),
+        gpu_failed: None,
+    })
 }
 
 /// Move extracted files into place: a single top folder (or a bare compressed file) directly
@@ -375,7 +408,14 @@ pub fn compress(
     let outcome = engines::compress(paths, kind, writer, progress)?;
     let out_bytes = out.file().metadata()?.len();
     let output = out.commit(None)?;
-    Ok(Done { output, method: outcome.method, in_bytes, out_bytes, duration: start.elapsed() })
+    Ok(Done {
+        output,
+        method: outcome.method,
+        in_bytes,
+        out_bytes,
+        duration: start.elapsed(),
+        gpu_failed: None,
+    })
 }
 
 #[cfg(test)]

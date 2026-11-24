@@ -87,6 +87,11 @@ pub struct Config {
     /// Menu "Compress to" requests are held this long after the last one for the same
     /// target and folder, then packed into one archive.
     pub menu_gather: Duration,
+    /// Use GPU encoders for video encodes: the first video job runs the probe (or reads its
+    /// cache, [`gpu::report`]). Off in [`Config::new`]; the binary turns it on.
+    pub gpu: bool,
+    /// The probe cache (`<state>/gpu.json`).
+    pub gpu_cache: Option<PathBuf>,
 }
 
 /// Notification output.
@@ -154,6 +159,8 @@ impl Config {
             fallback_dir: None,
             menu_join: Duration::from_secs(1),
             menu_gather: Duration::from_millis(400),
+            gpu: false,
+            gpu_cache: None,
         }
     }
 }
@@ -282,6 +289,8 @@ struct Inner {
     last_menu: Mutex<Option<MenuBatch>>,
     /// Menu compress jobs still collecting inputs, by (target, folder).
     gathering: Mutex<BTreeMap<(String, PathBuf), Gathering>>,
+    /// GPU encoders, probed when the first video job needs them.
+    gpu: tokio::sync::OnceCell<Mutex<khepri_core::gpu::GpuReport>>,
 }
 
 struct MenuBatch {
@@ -353,6 +362,7 @@ impl Helper {
                 history,
                 last_menu: Mutex::new(None),
                 gathering: Mutex::new(BTreeMap::new()),
+                gpu: tokio::sync::OnceCell::new(),
             }),
         }
     }
@@ -712,7 +722,44 @@ impl Helper {
         }
     }
 
+    /// The GPU encoder for a video encode to `target`: H.264 (AV1 for WebM) from the probe.
+    /// `None` for other targets, when GPUs are off, or nothing works.
+    async fn gpu_encoder_for(&self, target: Option<&str>) -> Option<String> {
+        use khepri_core::gpu::VideoCodec;
+        let cfg = &self.inner.cfg;
+        let target = Format::from_name(target?)?;
+        if !cfg.gpu || target.category() != Category::Video || target == Format::Gif {
+            return None;
+        }
+        let codec = if target == Format::WebM { VideoCodec::Av1 } else { VideoCodec::H264 };
+        let report = self
+            .inner
+            .gpu
+            .get_or_init(|| async {
+                let (exe, cache) = (cfg.worker_exe.clone(), cfg.gpu_cache.clone());
+                let r = tokio::task::spawn_blocking(move || gpu::report(&exe, cache.as_deref(), false))
+                    .await
+                    .unwrap_or_else(|e| khepri_core::gpu::GpuReport {
+                        fingerprint: String::new(),
+                        encoders: Vec::new(),
+                        error: Some(format!("probe task: {e}")),
+                    });
+                if let Some(e) = &r.error {
+                    eprintln!("khepri helper: GPU probe failed ({e}); encoding on the CPU");
+                }
+                Mutex::new(r)
+            })
+            .await;
+        lock(report).best(codec).map(|e| e.encoder.clone())
+    }
+
     fn finish(&self, msg: HelperMsg) {
+        if let HelperMsg::Done { gpu_failed: Some(g), .. } = &msg
+            && let Some(report) = self.inner.gpu.get()
+        {
+            eprintln!("khepri helper: GPU encoder {g} failed in a job; not used until the next probe");
+            lock(report).mark_failed(g, "failed during a job");
+        }
         let id = match &msg {
             HelperMsg::Done { job_id, .. } | HelperMsg::Failed { job_id, .. } => *job_id,
             _ => unreachable!("finish takes done/failed"),
@@ -776,6 +823,12 @@ impl Helper {
         if let Some(fb) = &cfg.fallback_dir {
             spec.options
                 .insert("fallback".into(), serde_json::to_value(WirePath(fb.clone())).unwrap_or_default());
+        }
+        if spec.op == Op::Convert
+            && !spec.options.contains_key("gpu_encoder")
+            && let Some(g) = self.gpu_encoder_for(spec.target.as_deref()).await
+        {
+            spec.options.insert("gpu_encoder".into(), g.into());
         }
         let wj = WorkerJob { job_id: id, job: spec };
         let mut last_crash = String::new();

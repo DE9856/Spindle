@@ -604,7 +604,7 @@ fn pack(
     }
     w.close().map_err(|e| EngineError::new(write_errors.code_or(e.code), e.detail))?;
     progress.percent(100.0);
-    Ok(crate::Outcome { method })
+    Ok(crate::Outcome { method, gpu_failed: None })
 }
 
 #[cfg(test)]

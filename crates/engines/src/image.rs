@@ -316,5 +316,5 @@ pub fn convert(
         _ => vips_save(&img, target, output).map(|()| "libvips"),
     }?;
     progress.percent(100.0);
-    Ok(Outcome { method: method.to_owned() })
+    Ok(Outcome { method: method.to_owned(), gpu_failed: None })
 }

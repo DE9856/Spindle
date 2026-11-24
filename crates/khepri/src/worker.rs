@@ -73,6 +73,7 @@ fn job_env(job: &JobSpec) -> jobs::JobEnv {
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default(),
         fallback: option_path(job, "fallback"),
+        gpu_encoder: option_str(job, "gpu_encoder").map(str::to_owned),
     }
 }
 

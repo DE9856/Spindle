@@ -42,11 +42,14 @@ pub type Options = serde_json::Map<String, serde_json::Value>;
 pub struct EngineError {
     pub code: ErrorCode,
     pub detail: String,
+    /// The GPU encoder (FFmpeg name) whose failure this is: the caller runs the job again on
+    /// the CPU and the helper stops using that encoder (CLAUDE.md Failure handling).
+    pub gpu_failed: Option<String>,
 }
 
 impl EngineError {
     pub fn new(code: ErrorCode, detail: impl Into<String>) -> Self {
-        EngineError { code, detail: detail.into() }
+        EngineError { code, detail: detail.into(), gpu_failed: None }
     }
 
     fn missing(engine: &str) -> Self {
@@ -138,6 +141,8 @@ impl<F: FnMut(f32)> Progress for F {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub method: String,
+    /// A GPU encoder that failed to start; the job was encoded on the CPU instead.
+    pub gpu_failed: Option<String>,
 }
 
 /// True if this build has an engine that can produce `target` from `input` (a pair from the

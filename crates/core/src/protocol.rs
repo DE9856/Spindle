@@ -215,6 +215,10 @@ pub enum HelperMsg {
         out_bytes: u64,
         /// How it was done, e.g. `remux`, `encode:nvenc`, `libvips`.
         method: String,
+        /// A GPU encoder that failed during the job (output made on the CPU); the helper
+        /// stops offering it until the next probe.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gpu_failed: Option<String>,
     },
     Failed {
         job_id: JobId,
@@ -350,6 +354,7 @@ mod tests {
             in_bytes: 100,
             out_bytes: 50,
             method: "libvips".into(),
+            gpu_failed: Some("h264_qsv".into()),
         });
         round_trip(&HelperMsg::failed(id, ErrorCode::SafetyRefused, Some("ratio 900x".into())));
         round_trip(&HelperMsg::PasswordNeeded { job_id: id, input: PathBuf::from("/x/a.zip").into() });

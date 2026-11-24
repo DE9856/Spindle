@@ -34,14 +34,14 @@ packaging/{windows,fedora}             WiX MSI; RPM + AppImage
 ## Protocol (types in `core`, serde)
 NDJSON over IPC; first msg `hello{proto:1, client:menu|app|cli}`.
 - In: `enqueue{jobs[{op:convert|extract|compress|tool, inputs[], target, options{}, tool?, params?}]}` · `cancel{job_id|all}` · `subscribe` · `targets{mime|path}` · `status`
-- Out: `accepted{job_ids[]}` · `progress{job_id,state,percent,speed,eta_s}` · `done{job_id,output,duration_ms,in_bytes,out_bytes,method}` · `failed{job_id,code,message,detail}` · `password_needed{job_id,input}`
+- Out: `accepted{job_ids[]}` · `progress{job_id,state,percent,speed,eta_s}` · `done{job_id,output,duration_ms,in_bytes,out_bytes,method,gpu_failed?}` · `failed{job_id,code,message,detail}` · `password_needed{job_id,input}`
 - States: queued > probing > running > finalizing > done|failed|cancelled. IDs: ULID. History: SQLite (`rusqlite` bundled).
 - Codes: unsupported_format corrupt_file no_stream engine_missing safety_refused password_required out_of_space timeout worker_crash cancelled io_error path_error (each -> one fixed user sentence).
 - Worker: job JSON on stdin, same progress/done/failed lines on stdout, exit 0 = ok. Other exit or 60 s silence = worker_crash.
 
 ## Failure handling
 - Outcome is always full output or nothing. Cancel running job: stop, kill after 3 s, delete `.part` + scratch. Cancelled extraction keeps fully written files, deletes partial one, History says "N of M".
-- GPU encoder error -> retry once on CPU fallback, mark encoder unhealthy until next probe. Worker crash/hang -> retry once, then worker_crash.
+- GPU encoder error -> retry once on CPU fallback, mark encoder unhealthy until next probe (helper picks `options.gpu_encoder` from the cached probe, `<state>/gpu.json`; `done.gpu_failed` names a failed one). Worker crash/hang -> retry once, then worker_crash.
 - Timeouts: video 10 min + 2 min/GB; archives (extract/compress) 2 min + 1 min/GB; others 2 min. Helper crash -> running jobs marked failed, no auto-retry.
 - Helper startup deletes leftover `.part`/scratch tracked in history DB. One failed file never stops a batch.
 

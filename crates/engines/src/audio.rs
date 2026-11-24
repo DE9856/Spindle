@@ -678,7 +678,7 @@ pub fn convert(
         encode(src, &t, hi_res, output, &mut prog)?
     };
     progress_done(&mut prog);
-    Ok(Outcome { method })
+    Ok(Outcome { method, gpu_failed: None })
 }
 
 fn progress_done(p: &mut Progressor) {

@@ -9,20 +9,19 @@ Status: Phase 1 + 2 done (2026-11-23). Phase 3 current. App crate still a stub. 
 
 ## Current work
 - Goal: Phase 3: video encoding (CPU done; next GPU probe + NVENC/QSV/VAAPI/AMF, pools).
-- Plan: `PLAN.md` Phase 3, steps 1-4 done, step 5 of 9 code done (+ step 0 on Fedora).
-- Done: steps 1-4 (3a445fd, 5f780cb, 0071499). Step 5: `khepri info` (no files) = GPU encoders, verified on Windows.
-- In progress (uncommitted, compiled, clippy/fmt/tests green on Windows): ci.yml vcpkg fix; step 5 (`crates/{core,engines,helper}/src/gpu.rs`, platform fingerprint, `tests/cli` test). 0071499 not pushed.
+- Plan: `PLAN.md` Phase 3, steps 1-5 done (5 = bbf07a4), step 6 of 9 code done (+ step 0 on Fedora).
+- Done: steps 1-5 committed; fe90275 (ci.yml) pushed, CI run 45393971825 running; bbf07a4 not pushed (would cancel it).
+- In progress (uncommitted, green on Windows): step 6 GPU encode (`crates/engines/src/video.rs`, `jobs.rs` CPU retry, helper `gpu_encoder_for`, protocol `done.gpu_failed`, `tests/worker` test).
 - Next:
-  1. User: commit ci.yml alone + push; watch windows-full (~1 h vcpkg rebuild). Then commit step 5.
-  2. Fedora: step 0, then `khepri info` should show h264/hevc_nvenc ok, av1_nvenc not.
-  3. Step 6 GPU encode path (PLAN.md).
+  1. When run 45393971825 finishes: user commits step 6, pushes both; check windows-full.
+  2. Fedora: step 0; `khepri info` = h264/hevc_nvenc ok; convert clip.mp4 -> webm/mkv shows nvenc/openh264 as expected.
+  3. Step 7 pools (GPU encodes still run in the Remux pool).
 - Blockers / open questions: PLAN.md open questions; windows-full `continue-on-error` (make blocking?); `__pycache__` .pyc to drop; minor items in `design.md` Open questions.
 - Updated: 2026-11-24 by Claude.
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
 - Dev boxes: Fedora 44 (`source ~/.cargo/env`), Windows 11 laptop (user `!` commands run in Git Bash). `cargo-deny`/`cargo-audit` not installed.
-- Read `docs/*.pdf` with `pdftotext -layout`.
 - User does all git commits/GitHub work; Claude drafts one-line commit messages only.
 - Minimal LGPL FFmpeg: `scripts/build-ffmpeg` -> `third_party/ffmpeg/install` (picked up via `.cargo/config.toml` PKG_CONFIG_PATH + rpath; else system FFmpeg).
 - Any `khepri` run (tests AND manual checks) must set KHEPRI_SOCKET + KHEPRI_STATE_DIR, else it uses the user's real socket/history; debug + KHEPRI_STATE_DIR also isolates config, Downloads, notifications.

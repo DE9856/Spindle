@@ -52,6 +52,7 @@ impl Reporter {
                 in_bytes: d.in_bytes,
                 out_bytes: d.out_bytes,
                 method: d.method.clone(),
+                gpu_failed: d.gpu_failed.clone(),
             });
         } else {
             println!(

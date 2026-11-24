@@ -136,10 +136,17 @@ pub fn run(rep: Reporter, specs: Vec<JobSpec>, labels: Vec<PathBuf>, mode: Mode)
                     emit(&m);
                 }
             }
-            HelperMsg::Done { job_id, output, duration_ms, in_bytes, out_bytes, method } => {
+            HelperMsg::Done { job_id, output, duration_ms, in_bytes, out_bytes, method, gpu_failed } => {
                 if let Some(input) = left.remove(&job_id) {
                     let output = if rep.json { output.0 } else { display(&output.0) };
-                    let done = Done { output, method, in_bytes, out_bytes, duration: Duration::from_millis(duration_ms) };
+                    let done = Done {
+                        output,
+                        method,
+                        in_bytes,
+                        out_bytes,
+                        duration: Duration::from_millis(duration_ms),
+                        gpu_failed,
+                    };
                     rep.done(job_id, &input, &done);
                 }
             }

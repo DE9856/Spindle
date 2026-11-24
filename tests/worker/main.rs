@@ -81,6 +81,33 @@ fn convert_reports_progress_partial_and_done() {
     assert_eq!(tree(tmp.path()), ["photo.jpg", "photo.png"], "partial renamed into place");
 }
 
+/// GPU encoder failures fall back to the CPU (CLAUDE.md Failure handling). Forced with
+/// `KHEPRI_TEST_GPU_FAIL`, so it runs without a GPU: `open` -> CPU at once; `encode` (fails at
+/// frame 4) -> the job runs again on the CPU into the same, emptied `.part`. Both report
+/// `gpu_failed` so the helper stops using the encoder.
+#[test]
+fn gpu_failure_falls_back_to_cpu() {
+    for mode in ["open", "encode"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = copy("video/clip.webm", tmp.path());
+        // MOV can't hold the WebM's VP9: the video is encoded.
+        let j = job("convert", &[&src], Some("mov"), json!({ "gpu_encoder": "h264_nvenc" }));
+        let r = worker(j, &[("KHEPRI_TEST_GPU_FAIL", mode)]);
+        assert_eq!(r.code, Some(0), "{mode}: {}", r.stderr);
+        let done = r.last();
+        assert_eq!(done["gpu_failed"], "h264_nvenc", "{mode}: {done}");
+        let method = done["method"].as_str().unwrap();
+        assert!(method.contains("libopenh264") && method.contains("forced"), "{mode}: {method}");
+        assert_eq!(tree(tmp.path()), ["clip.mov", "clip.webm"], "{mode}");
+    }
+    // Without a failure the field is absent.
+    let tmp = tempfile::tempdir().unwrap();
+    let src = copy("video/clip.webm", tmp.path());
+    let r = worker(job("convert", &[&src], Some("mov"), json!({ "gpu_encoder": "none" })), &[]);
+    assert_eq!(r.code, Some(0), "{}", r.stderr);
+    assert!(r.last().get("gpu_failed").is_none(), "{}", r.last());
+}
+
 #[test]
 fn extract_and_compress() {
     let tmp = tempfile::tempdir().unwrap();

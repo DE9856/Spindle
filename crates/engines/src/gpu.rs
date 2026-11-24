@@ -39,7 +39,30 @@ pub fn probe() -> Vec<EncoderProbe> {
 }
 
 /// A VAAPI frame pool on the default render node, owned for the encoder's lifetime.
-struct HwFrames(*mut ffi::AVBufferRef);
+pub(crate) struct HwFrames(*mut ffi::AVBufferRef);
+
+// SAFETY: an AVBufferRef to a frames context may be used from any thread (FFmpeg refcounts
+// atomically); the encoder that uses it lives on the same job thread.
+unsafe impl Send for HwFrames {}
+
+impl HwFrames {
+    pub(crate) fn as_ptr(&self) -> *mut ffi::AVBufferRef {
+        self.0
+    }
+
+    /// `sw` (NV12, the pool's size) copied into a GPU frame from the pool.
+    pub(crate) fn upload(&self, sw: &AVFrame) -> Result<AVFrame, String> {
+        let mut f = AVFrame::new();
+        // SAFETY: valid frames context; the frame is filled from the pool.
+        let r = unsafe { ffi::av_hwframe_get_buffer(self.0, f.as_mut_ptr(), 0) };
+        if r < 0 {
+            return Err(format!("GPU frame ({})", RsmpegError::from(r)));
+        }
+        f.hwframe_transfer_data(sw).map_err(|e| format!("upload: {e}"))?;
+        f.set_pts(sw.pts);
+        Ok(f)
+    }
+}
 
 impl Drop for HwFrames {
     fn drop(&mut self) {
@@ -48,7 +71,8 @@ impl Drop for HwFrames {
     }
 }
 
-fn vaapi_frames() -> Result<HwFrames, String> {
+/// A VAAPI NV12 frame pool of `width` x `height`.
+pub(crate) fn vaapi_frames(width: i32, height: i32) -> Result<HwFrames, String> {
     // SAFETY: FFmpeg allocates the device and frame contexts; every reference we create is
     // released (the device's after the frames context took its own).
     unsafe {
@@ -71,8 +95,8 @@ fn vaapi_frames() -> Result<HwFrames, String> {
         let ctx = (*frames).data as *mut ffi::AVHWFramesContext;
         (*ctx).format = ffi::AV_PIX_FMT_VAAPI;
         (*ctx).sw_format = ffi::AV_PIX_FMT_NV12;
-        (*ctx).width = SIZE;
-        (*ctx).height = SIZE;
+        (*ctx).width = width;
+        (*ctx).height = height;
         (*ctx).initial_pool_size = 4;
         let frames = HwFrames(frames);
         let r = ffi::av_hwframe_ctx_init(frames.0);
@@ -100,7 +124,7 @@ fn test_frame() -> Result<AVFrame, String> {
 }
 
 fn test_encode(codec: &AVCodec, api: GpuApi) -> Result<(), String> {
-    let hw = if api == GpuApi::Vaapi { Some(vaapi_frames()?) } else { None };
+    let hw = if api == GpuApi::Vaapi { Some(vaapi_frames(SIZE, SIZE)?) } else { None };
     let mut enc = AVCodecContext::new(codec);
     // SAFETY: plain fields on an unopened context; the frames reference is the encoder's own.
     unsafe {
@@ -122,17 +146,7 @@ fn test_encode(codec: &AVCodec, api: GpuApi) -> Result<(), String> {
     let sw = test_frame()?;
     let frame = match &hw {
         None => sw,
-        Some(hw) => {
-            let mut f = AVFrame::new();
-            // SAFETY: valid frames context; the frame is filled from the pool.
-            let r = unsafe { ffi::av_hwframe_get_buffer(hw.0, f.as_mut_ptr(), 0) };
-            if r < 0 {
-                return Err(format!("GPU frame ({})", RsmpegError::from(r)));
-            }
-            f.hwframe_transfer_data(&sw).map_err(|e| format!("upload: {e}"))?;
-            f.set_pts(0);
-            f
-        }
+        Some(hw) => hw.upload(&sw)?,
     };
     enc.send_frame(Some(&frame)).map_err(|e| format!("encode: {e}"))?;
     enc.send_frame(None).map_err(|e| format!("flush: {e}"))?;

@@ -125,7 +125,7 @@ impl History {
     /// Record a `done` / `failed` event; the job's partial paths are no longer needed.
     pub fn finished(&self, msg: &HelperMsg) {
         let (id, state, output, method, code, detail, in_b, out_b, dur) = match msg {
-            HelperMsg::Done { job_id, output, method, in_bytes, out_bytes, duration_ms } => (
+            HelperMsg::Done { job_id, output, method, in_bytes, out_bytes, duration_ms, .. } => (
                 *job_id,
                 "done",
                 Some(path_json(output)),
@@ -245,7 +245,7 @@ mod tests {
         let h = History::open(&tmp.path().join("h/history.db")).unwrap();
         let (a, b) = (JobId::new(), JobId::new());
         h.queued(a, &spec("/x/a.png"));
-        h.queued(b, &spec("/x/नमस्ते.png"));
+        h.queued(b, &spec("/x/à¤¨à¤®à¤¸à¥à¤¤à¥‡.png"));
         h.running(a);
         h.partial(a, Path::new("/x/a.jpg.part"));
         h.partial(b, Path::new("/x/b.part"));
@@ -256,6 +256,7 @@ mod tests {
             in_bytes: 10,
             out_bytes: 7,
             method: "libvips".into(),
+            gpu_failed: None,
         });
         assert_eq!(h.state_of(b).as_deref(), Some("done"));
         // "Crash": a is still running; recovery returns only its leftover.
@@ -265,7 +266,7 @@ mod tests {
         let ra = rows.iter().find(|r| r.id == a.to_string()).unwrap();
         assert_eq!((ra.state.as_str(), ra.code.as_deref()), ("failed", Some("worker_crash")));
         let rb = rows.iter().find(|r| r.id == b.to_string()).unwrap();
-        assert_eq!(rb.inputs[0].0, PathBuf::from("/x/नमस्ते.png"));
+        assert_eq!(rb.inputs[0].0, PathBuf::from("/x/à¤¨à¤®à¤¸à¥à¤¤à¥‡.png"));
         assert_eq!(rb.output.as_ref().unwrap().0, PathBuf::from("/x/b.jpg"));
         assert!(h.recover().is_empty(), "second recovery finds nothing");
     }

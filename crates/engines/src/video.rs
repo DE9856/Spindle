@@ -3,7 +3,10 @@
 //! Per input stream:
 //! - video/audio the container takes as is -> stream copy (bit-exact, fast);
 //! - other video -> decode -> swscale (yuv420p, even size) -> encode: H.264 with OpenH264
-//!   (MP4/MKV/MOV/AVI), AV1 with SVT-AV1 preset 8 (WebM). GPU encoders: phase 3 step 6;
+//!   (MP4/MKV/MOV/AVI), AV1 with SVT-AV1 preset 8 (WebM). With `options.gpu_encoder` (the
+//!   helper's pick from the GPU probe) that encoder is used instead, fed NV12 from system
+//!   memory (VAAPI: uploaded to a frame pool). It failing to open -> CPU at once; failing
+//!   mid-way -> [`EngineError::gpu_failed`], and the caller runs the job again on the CPU;
 //! - other audio -> the audio engine's pipeline: AAC (MP4/MOV/MKV), Opus (WebM), MP3 (AVI);
 //! - subtitles, attachments, cover images -> copied when the container takes them, else
 //!   dropped (reported in `method`).
@@ -13,6 +16,7 @@
 
 use crate::audio;
 use crate::ff::{demuxer, err, init, input_io, open_output, require_streams};
+use crate::gpu::HwFrames;
 use crate::{EngineError, Input, Options, Outcome, Output, Progress, WriteErrors};
 use khepri_core::{Detected, ErrorCode, Format};
 use rsmpeg::avcodec::{
@@ -77,6 +81,64 @@ struct VideoEnc {
     options: &'static [(&'static CStr, &'static CStr)],
     /// Bitrate = width * height * fps * this; 0 = the encoder runs in constant quality.
     bits_per_pixel: f64,
+    gpu: Gpu,
+}
+
+/// Hardware encoders take NV12; VAAPI ones need it uploaded into a VAAPI frame pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gpu {
+    No,
+    SystemMemory,
+    Vaapi,
+}
+
+type EncOptions = &'static [(&'static CStr, &'static CStr)];
+
+/// GPU encoders by FFmpeg name (the probe's candidates) with their fast defaults: NVENC
+/// preset p4, QSV medium, AMF balanced, VAAPI driver defaults. Bitrate mode everywhere
+/// (constant-quality scales differ per vendor).
+fn gpu_encoder(name: &str) -> Option<VideoEnc> {
+    const H264: f64 = 0.08;
+    const HEVC: f64 = 0.06;
+    const AV1: f64 = 0.05;
+    const NV: EncOptions = &[(c"preset", c"p4")];
+    const QSV: EncOptions = &[(c"preset", c"medium")];
+    const AMF: EncOptions = &[(c"quality", c"balanced")];
+    let (name, options, bits_per_pixel, gpu): (&'static CStr, EncOptions, f64, Gpu) = match name {
+        "h264_nvenc" => (c"h264_nvenc", NV, H264, Gpu::SystemMemory),
+        "hevc_nvenc" => (c"hevc_nvenc", NV, HEVC, Gpu::SystemMemory),
+        "av1_nvenc" => (c"av1_nvenc", NV, AV1, Gpu::SystemMemory),
+        "h264_qsv" => (c"h264_qsv", QSV, H264, Gpu::SystemMemory),
+        "hevc_qsv" => (c"hevc_qsv", QSV, HEVC, Gpu::SystemMemory),
+        "av1_qsv" => (c"av1_qsv", QSV, AV1, Gpu::SystemMemory),
+        "h264_amf" => (c"h264_amf", AMF, H264, Gpu::SystemMemory),
+        "hevc_amf" => (c"hevc_amf", AMF, HEVC, Gpu::SystemMemory),
+        "av1_amf" => (c"av1_amf", AMF, AV1, Gpu::SystemMemory),
+        "h264_vaapi" => (c"h264_vaapi", &[], H264, Gpu::Vaapi),
+        "hevc_vaapi" => (c"hevc_vaapi", &[], HEVC, Gpu::Vaapi),
+        "av1_vaapi" => (c"av1_vaapi", &[], AV1, Gpu::Vaapi),
+        _ => return None,
+    };
+    Some(VideoEnc { name, options, bits_per_pixel, gpu })
+}
+
+/// Can `target` hold what GPU encoder `name` makes? WebM: AV1 only; AVI: H.264 only
+/// (players); MP4/MKV/MOV: H.264, HEVC, AV1.
+fn gpu_fits(name: &str, target: Format) -> bool {
+    use khepri_core::gpu::{CANDIDATES, VideoCodec};
+    let Some(&(_, codec, _)) = CANDIDATES.iter().find(|c| c.0 == name) else { return false };
+    match target {
+        Format::WebM => codec == VideoCodec::Av1,
+        Format::Avi => codec == VideoCodec::H264,
+        _ => true,
+    }
+}
+
+/// Debug builds: `KHEPRI_TEST_GPU_FAIL=open|encode` makes the requested GPU encoder fail to
+/// open, or (the CPU encoder standing in for it) fail at the fourth frame. Tests the CPU
+/// fallback on machines without a GPU.
+fn test_gpu_fail() -> Option<String> {
+    if cfg!(debug_assertions) { std::env::var("KHEPRI_TEST_GPU_FAIL").ok() } else { None }
 }
 
 /// CPU encoder for a target container.
@@ -87,6 +149,7 @@ fn video_encoder(target: Format) -> VideoEnc {
             name: c"libsvtav1",
             options: &[(c"preset", c"8"), (c"crf", c"35")],
             bits_per_pixel: 0.0,
+            gpu: Gpu::No,
         },
         // OpenH264: High profile (CABAC), bitrate mode, never drops frames.
         _ => VideoEnc {
@@ -94,6 +157,7 @@ fn video_encoder(target: Format) -> VideoEnc {
             options: &[(c"profile", c"high"), (c"rc_mode", c"bitrate"), (c"allow_skip_frames", c"0")],
             // ~5 Mbps at 1080p30, ~2.2 at 720p30.
             bits_per_pixel: 0.08,
+            gpu: Gpu::No,
         },
     }
 }
@@ -197,6 +261,14 @@ fn plan(input: &AVFormatContextInput, mux: &CStr, target: Format) -> Result<Vec<
 struct VideoLane {
     dec: AVCodecContext,
     enc: AVCodecContext,
+    /// Software format frames are converted to (yuv420p; NV12 for GPU encoders).
+    sw_fmt: ffi::AVPixelFormat,
+    /// VAAPI: the pool frames are uploaded into.
+    hw: Option<HwFrames>,
+    /// The GPU encoder in use (FFmpeg name): encode errors carry it.
+    gpu: Option<String>,
+    /// Tests: fail after this many frames (`KHEPRI_TEST_GPU_FAIL=encode`).
+    fail_after: Option<u32>,
     sws: Option<SwsContext>,
     out: usize,
     in_tb: ffi::AVRational,
@@ -287,14 +359,24 @@ impl EncodeSpec {
     }
 }
 
-/// Open the target's video encoder (yuv420p, even size). Returns it with its name.
+/// Open the target's CPU video encoder (yuv420p, even size). Returns it with its name.
 fn open_video_encoder(
     spec: &EncodeSpec,
     target: Format,
     global_header: bool,
 ) -> Result<(AVCodecContext, &'static CStr), EngineError> {
-    let fps_f = spec.fps.num as f64 / spec.fps.den as f64;
     let ve = video_encoder(target);
+    open_encoder(&ve, spec, global_header, None).map(|enc| (enc, ve.name))
+}
+
+/// Open `ve` (even size; yuv420p, NV12 for GPU encoders, VAAPI frames from `hw`).
+fn open_encoder(
+    ve: &VideoEnc,
+    spec: &EncodeSpec,
+    global_header: bool,
+    hw: Option<&HwFrames>,
+) -> Result<AVCodecContext, EngineError> {
+    let fps_f = spec.fps.num as f64 / spec.fps.den as f64;
     let enc_codec = AVCodec::find_encoder_by_name(ve.name).ok_or_else(|| {
         EngineError::new(ErrorCode::EngineMissing, format!("FFmpeg built without the {:?} encoder", ve.name))
     })?;
@@ -310,14 +392,18 @@ fn open_video_encoder(
         let c = enc.as_mut_ptr();
         (*c).width = w;
         (*c).height = h;
-        (*c).pix_fmt = ffi::AV_PIX_FMT_YUV420P;
+        (*c).pix_fmt = if ve.gpu == Gpu::No { ffi::AV_PIX_FMT_YUV420P } else { ffi::AV_PIX_FMT_NV12 };
+        if let Some(hw) = hw {
+            (*c).pix_fmt = ffi::AV_PIX_FMT_VAAPI;
+            (*c).hw_frames_ctx = ffi::av_buffer_ref(hw.as_ptr());
+        }
         (*c).time_base = spec.time_base;
         (*c).framerate = spec.fps;
         (*c).sample_aspect_ratio = spec.sample_aspect_ratio;
         (*c).gop_size = (fps_f * 5.0).round().clamp(1.0, 600.0) as i32;
         (*c).thread_count = threads;
         if ve.bits_per_pixel > 0.0 {
-            (*c).bit_rate = pick_bitrate(&ve, w, h, fps_f, spec.source_bitrate);
+            (*c).bit_rate = pick_bitrate(ve, w, h, fps_f, spec.source_bitrate);
         }
         // Output is limited-range YUV; keep the source's colour description when it is YUV.
         (*c).color_range = ffi::AVCOL_RANGE_MPEG;
@@ -339,20 +425,70 @@ fn open_video_encoder(
     }
     let unused = enc.open(opts).map_err(err(ErrorCode::EngineMissing, "open video encoder"))?;
     debug_assert!(unused.is_none(), "video encoder ignored options: {:?}", ve.options);
-    Ok((enc, ve.name))
+    Ok(enc)
 }
 
+/// A GPU encoder opened for one lane.
+struct GpuOpen {
+    enc: AVCodecContext,
+    name: &'static CStr,
+    hw: Option<HwFrames>,
+    fail_after: Option<u32>,
+}
+
+fn open_gpu_encoder(spec: &EncodeSpec, name: &str, global_header: bool) -> Result<GpuOpen, String> {
+    let test = test_gpu_fail();
+    if test.as_deref() == Some("open") {
+        return Err("test: forced open failure".into());
+    }
+    let ve = gpu_encoder(name).ok_or_else(|| format!("unknown GPU encoder {name}"))?;
+    if test.as_deref() == Some("encode") {
+        // The CPU H.264 encoder stands in, so this runs anywhere (MP4/MKV/MOV targets).
+        let enc =
+            open_encoder(&video_encoder(Format::Mp4), spec, global_header, None).map_err(|e| e.detail)?;
+        return Ok(GpuOpen { enc, name: ve.name, hw: None, fail_after: Some(3) });
+    }
+    let hw = match ve.gpu {
+        Gpu::Vaapi => Some(crate::gpu::vaapi_frames(spec.width & !1, spec.height & !1)?),
+        _ => None,
+    };
+    let enc = open_encoder(&ve, spec, global_header, hw.as_ref()).map_err(|e| e.detail)?;
+    Ok(GpuOpen { enc, name: ve.name, hw, fail_after: None })
+}
+
+/// A video lane's decoder and encoder: GPU encoder `gpu` if it opens, else the CPU one.
+/// Also returns the encoder's name (for `method`) and why the GPU encoder didn't open.
 fn open_video_lane(
     input: &AVFormatContextInput,
     index: usize,
     target: Format,
     global_header: bool,
-) -> Result<(VideoLane, AVCodecParameters, &'static CStr), EngineError> {
+    gpu: Option<&str>,
+) -> Result<(VideoLane, AVCodecParameters, &'static CStr, Option<String>), EngineError> {
     let st = &input.streams()[index];
     let par = st.codecpar();
     let (dec, fps) = open_video_decoder(input, index)?;
     let spec = EncodeSpec::from_decoder(&dec, st.time_base, fps, par.bit_rate);
-    let (enc, name) = open_video_encoder(&spec, target, global_header)?;
+    let mut gpu_error = None;
+    let mut opened = None;
+    if let Some(g) = gpu.filter(|g| gpu_fits(g, target)) {
+        match open_gpu_encoder(&spec, g, global_header) {
+            Ok(o) => opened = Some((o, g.to_owned())),
+            Err(e) => gpu_error = Some(e),
+        }
+    }
+    let (enc, name, hw, gpu_name, fail_after, sw_fmt) = match opened {
+        Some((o, g)) => {
+            // VAAPI encoders report their hardware format; frames are made in NV12 first.
+            let fmt = if o.hw.is_some() { ffi::AV_PIX_FMT_NV12 } else { o.enc.pix_fmt };
+            (o.enc, o.name, o.hw, Some(g), o.fail_after, fmt)
+        }
+        None => {
+            let (enc, name) = open_video_encoder(&spec, target, global_header)?;
+            let fmt = enc.pix_fmt;
+            (enc, name, None, None, None, fmt)
+        }
+    };
     let mut out_par = enc.extract_codecpar();
     copy_display_matrix(&par, &mut out_par);
     // One frame in input time base (rounded up so timestamps stay increasing).
@@ -361,6 +497,10 @@ fn open_video_lane(
     let lane = VideoLane {
         dec,
         enc,
+        sw_fmt,
+        hw,
+        gpu: gpu_name,
+        fail_after,
         sws: None,
         out: 0,
         in_tb: st.time_base,
@@ -368,7 +508,7 @@ fn open_video_lane(
         last_pts: None,
         decoded_any: false,
     };
-    Ok((lane, out_par, name))
+    Ok((lane, out_par, name, gpu_error))
 }
 
 /// Keep a phone clip's rotation: the display matrix travels as stream side data.
@@ -433,14 +573,33 @@ impl VideoLane {
             f.set_pts(pts);
             // SAFETY: plain field; let the encoder pick frame types.
             unsafe { (*f.as_mut_ptr()).pict_type = ffi::AV_PICTURE_TYPE_NONE };
-            self.enc.send_frame(Some(&f)).map_err(err(ErrorCode::IoError, "encode video"))?;
+            if let Some(hw) = &self.hw {
+                f = hw.upload(&f).map_err(|e| self.encode_error(e))?;
+            }
+            if let Some(n) = &mut self.fail_after {
+                if *n == 0 {
+                    return Err(self.encode_error("test: forced encode failure".into()));
+                }
+                *n -= 1;
+            }
+            self.enc.send_frame(Some(&f)).map_err(|e| self.encode_error(format!("encode video: {e}")))?;
             self.write_packets(out, out_tb, w)?;
         }
     }
 
-    /// The frame in the encoder's pixel format and size (as is when it already matches).
+    /// An encoder failure; on a GPU encoder it names it, so the job is redone on the CPU.
+    fn encode_error(&self, detail: String) -> EngineError {
+        let mut e = EngineError::new(ErrorCode::IoError, detail);
+        if let Some(g) = &self.gpu {
+            e.detail = format!("{g}: {}", e.detail);
+            e.gpu_failed = Some(g.clone());
+        }
+        e
+    }
+
+    /// The frame in the encoder's software format and size (as is when it already matches).
     fn convert(&mut self, frame: &AVFrame) -> Result<AVFrame, EngineError> {
-        let (w, h, fmt) = (self.enc.width, self.enc.height, self.enc.pix_fmt);
+        let (w, h, fmt) = (self.enc.width, self.enc.height, self.sw_fmt);
         if frame.width == w && frame.height == h && frame.format == fmt {
             return Ok(frame.clone());
         }
@@ -492,7 +651,7 @@ impl VideoLane {
             let mut pkt: AVPacket = match self.enc.receive_packet() {
                 Ok(p) => p,
                 Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => return Ok(()),
-                Err(e) => return Err(EngineError::new(ErrorCode::IoError, format!("encode video: {e}"))),
+                Err(e) => return Err(self.encode_error(format!("encode video: {e}"))),
             };
             pkt.rescale_ts(self.enc.time_base, out_tb);
             pkt.set_stream_index(self.out as i32);
@@ -754,7 +913,7 @@ fn video_to_gif(
     if total_s > GIF_WARN_S {
         method.push_str(&format!(" warning: {total_s:.0} s long, GIFs this long are big files"));
     }
-    Ok(Outcome { method })
+    Ok(Outcome { method, gpu_failed: None })
 }
 
 /// Animated GIF/WebP -> video (MP4/MKV/MOV: H.264, WebM: AV1). Frames come from libvips
@@ -849,18 +1008,22 @@ pub fn convert_animation(
         EngineError::new(write_errors.code_or(ErrorCode::IoError), format!("write trailer: {e}"))
     })?;
     progress.percent(100.0);
-    Ok(Outcome { method: format!("encode (video: {}, {n} frames)", name.to_string_lossy()) })
+    Ok(Outcome {
+        method: format!("encode (video: {}, {n} frames)", name.to_string_lossy()),
+        gpu_failed: None,
+    })
 }
 
 pub fn convert(
     input: Box<dyn Input>,
     detected: Detected,
     target: Format,
-    _options: &Options,
+    options: &Options,
     output: Box<dyn Output>,
     progress: &mut dyn Progress,
 ) -> Result<Outcome, EngineError> {
     use khepri_core::Category;
+    let gpu = options.get("gpu_encoder").and_then(|v| v.as_str()).filter(|g| *g != "none");
     match detected.format.category() {
         Category::Video => {}
         Category::Audio => return Err(EngineError::new(ErrorCode::NoStream, "audio file has no video")),
@@ -920,6 +1083,7 @@ pub fn convert(
     let mut dropped = (0usize, 0usize); // (subtitles, other)
     let mut main_video = None;
     let mut next_out = 0usize;
+    let mut gpu_failed = None;
     for (i, a) in actions.iter().enumerate() {
         let st = &input.streams()[i];
         let k = kind(st);
@@ -951,9 +1115,18 @@ pub fn convert(
                 (Lane::Copy { out: next_out, bsf }, par, tb)
             }
             (Action::Encode, Kind::Video) => {
-                let (mut lane, par, name) = open_video_lane(&input, i, target, global_header)?;
+                // Only the main video stream goes to the GPU.
+                let g = if main_video.is_none() { gpu } else { None };
+                let (mut lane, par, name, gpu_error) = open_video_lane(&input, i, target, global_header, g)?;
                 lane.out = next_out;
-                methods.push(format!("video: {}", name.to_string_lossy()));
+                let name = name.to_string_lossy();
+                match (gpu_error, g) {
+                    (Some(why), Some(g)) => {
+                        methods.push(format!("video: {name}, {g} failed: {why}"));
+                        gpu_failed = Some(g.to_owned());
+                    }
+                    _ => methods.push(format!("video: {name}")),
+                }
                 let tb = lane.enc.time_base;
                 (Lane::Video(Box::new(lane)), par, tb)
             }
@@ -1092,7 +1265,7 @@ pub fn convert(
                 if !v.decoded_any {
                     return Err(EngineError::new(ErrorCode::CorruptFile, "no video frame could be decoded"));
                 }
-                v.enc.send_frame(None).map_err(err(ErrorCode::IoError, "video encoder flush"))?;
+                v.enc.send_frame(None).map_err(|e| v.encode_error(format!("video encoder flush: {e}")))?;
                 v.write_packets(&mut out, out_tbs[o], &write_errors)?;
             }
             Lane::Audio(p) => {
@@ -1124,5 +1297,5 @@ pub fn convert(
         }
         method.push_str(&format!(" (dropped {} stream(s) the container can't hold)", parts.join(", ")));
     }
-    Ok(Outcome { method })
+    Ok(Outcome { method, gpu_failed })
 }

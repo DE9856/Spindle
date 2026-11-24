@@ -75,6 +75,14 @@ impl GpuReport {
     pub fn any_ok(&self) -> bool {
         self.encoders.iter().any(|e| e.ok)
     }
+
+    /// `encoder` failed in a real job: don't pick it again (until the next probe).
+    pub fn mark_failed(&mut self, encoder: &str, why: &str) {
+        for e in self.encoders.iter_mut().filter(|e| e.encoder == encoder) {
+            e.ok = false;
+            e.detail = Some(why.to_owned());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -102,6 +110,9 @@ mod tests {
         assert_eq!(r.best(VideoCodec::Av1).unwrap().encoder, "av1_qsv");
         assert!(r.best(VideoCodec::Hevc).is_none());
         assert!(r.any_ok());
+        let mut r = r;
+        r.mark_failed("h264_nvenc", "broke");
+        assert_eq!(r.best(VideoCodec::H264).unwrap().encoder, "h264_qsv", "next vendor after a failure");
     }
 
     #[test]
