@@ -43,3 +43,9 @@ Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phas
 - GPU parallel (pool size): 1 = 7.4x, 2 = 10.6x total, 3 = 11.0x total -> QSV pool stays 2 (3rd adds 3%). NVENC: measure on Fedora.
 - Threaded swscale tried: no gain for 1 job (4.04 -> 4.15x), 3 parallel collapsed 10.8 -> 5.3x (oversubscription): reverted. Bottleneck is per-job start-up, not conversion.
 - Hardware decode not needed for the targets (decision in PLAN step 6); revisit only if NVENC misses.
+
+## Phase 3 video encode, Fedora (2026-11-24, RTX 3050 Laptop, 16 threads, release, same bench)
+- CPU OpenH264: 7.92x realtime (30 s 1080p; Windows 1.58x). GPU h264_nvenc: 11.55x. Targets met; no hw decode needed.
+- GPU parallel: 1 = 12.1x, 2 = 12.9x, 3 = 13.1x total (one NVENC engine on this chip) -> pool stays 2.
+- NVENC fixed start-up ~0.25 s/job (CUDA init): 2 s fixtures 246-317 ms vs OpenH264 28 ms; GPU matrix 42 s vs 7.6 s CPU. Open: CPU for very short clips?
+- `scripts/build-ffmpeg`: 1 min 55 s (16 threads).

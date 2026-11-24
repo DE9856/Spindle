@@ -341,6 +341,9 @@ struct EncodeSpec {
     source_bitrate: i64,
     /// Source colour description (YUV sources only): colorspace, primaries, transfer.
     colour: Option<(ffi::AVColorSpace, ffi::AVColorPrimaries, ffi::AVColorTransferCharacteristic)>,
+    /// No B-frames (AVI): AVI has no pts, so a reorder delay becomes empty audio chunks at
+    /// the start and a longer declared length (NVENC: 2.02 s -> 2.17 s).
+    no_b_frames: bool,
 }
 
 impl EncodeSpec {
@@ -362,6 +365,7 @@ impl EncodeSpec {
             sample_aspect_ratio: dec.sample_aspect_ratio,
             source_bitrate: bitrate,
             colour: (!rgb).then_some((dec.colorspace, dec.color_primaries, dec.color_trc)),
+            no_b_frames: false,
         }
     }
 }
@@ -409,6 +413,9 @@ fn open_encoder(
         (*c).sample_aspect_ratio = spec.sample_aspect_ratio;
         (*c).gop_size = (fps_f * 5.0).round().clamp(1.0, 600.0) as i32;
         (*c).thread_count = threads;
+        if spec.no_b_frames {
+            (*c).max_b_frames = 0;
+        }
         // OpenH264 only runs in parallel across slices (FFmpeg's default is one): one per
         // thread, at least 4 macroblock rows each (measured 1080p: 0.37x -> see perf.md).
         if ve.name == c"libopenh264" {
@@ -480,7 +487,8 @@ fn open_video_lane(
     let st = &input.streams()[index];
     let par = st.codecpar();
     let (dec, fps) = open_video_decoder(input, index)?;
-    let spec = EncodeSpec::from_decoder(&dec, st.time_base, fps, par.bit_rate);
+    let mut spec = EncodeSpec::from_decoder(&dec, st.time_base, fps, par.bit_rate);
+    spec.no_b_frames = target == Format::Avi;
     let mut gpu_error = None;
     let mut opened = None;
     if let Some(g) = gpu.filter(|g| gpu_fits(g, target)) {
@@ -954,6 +962,7 @@ pub fn convert_animation(
         sample_aspect_ratio: ra(1, 1),
         source_bitrate: 0,
         colour: None,
+        no_b_frames: target == Format::Avi,
     };
     let (mut out, write_errors) = open_output(mux, output)?;
     let global_header = out.oformat().flags & ffi::AVFMT_GLOBALHEADER as i32 != 0;

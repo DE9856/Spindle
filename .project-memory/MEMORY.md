@@ -8,13 +8,16 @@ Spec: `CLAUDE.md` (authoritative day-to-day) + `docs/Khepri — Design Doc.pdf` 
 Status: Phase 1 + 2 done (2026-11-23). Phase 3 current. App crate still a stub. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (private); before going public see `design.md` Release checklist.
 
 ## Current work
-- Goal: Phase 3 video encoding: finish on Fedora (NVENC, new fixtures), then close out.
-- Plan: `PLAN.md` steps 1-7 done; 8 done on Windows (Fedora part left); then 9. Step 0 also on Fedora.
-- Done: steps 1-8 (Windows) committed + pushed, last 1efccb4; CI run 45420635571 rebuilds FFmpeg with dav1d (check all 3 jobs: `gh run view 45420635571`).
-- In progress: nothing uncommitted except this handoff (memory only).
-- Next (on the Fedora laptop): follow `fedora.md` runbook top to bottom (dav1d pkg, build-ffmpeg, ldd, tests, make-fixtures + commit, matrix findings, NVENC info/convert, bench), then PLAN step 9.
-- Blockers / open questions: GPU pool 2 to confirm with NVENC; AVI loses rotation (`design.md`); windows-full `continue-on-error` (make blocking?); `__pycache__` .pyc to drop.
-- Updated: 2026-11-24 by Claude (handoff to Fedora).
+- Goal: close out Phase 3 (video encoding), then Phase 4.
+- Plan: `PLAN.md` steps 0-8 done; 9 (close-out) partly done.
+- Done: Fedora runbook (`fedora.md`) 1-8 on 2026-11-24: FFmpeg rebuilt, tests green, NVENC ok, bench in `perf.md`.
+- In progress (uncommitted): 5 new fixtures in `tests/fixtures/video/`; AVI no-B-frames fix in `crates/engines/src/video.rs`; memory updates.
+- Next:
+  1. User commits + pushes; check CI on all 3 jobs (`gh run list`).
+  2. User right-clicks an MP4 and a GIF in GNOME Files: new video targets offered (`khepri menu install` + `nautilus -q` if stale).
+  3. Then PLAN step 9: CLAUDE.md Current -> phase 4, archive PLAN.md to `history/plan-<date>-phase3.md`.
+- Blockers / open questions: AVI loses rotation (`design.md`); windows-full `continue-on-error` (make blocking?); `__pycache__` .pyc to drop; NVENC 0.25 s start-up for short clips.
+- Updated: 2026-11-24 by Claude (Fedora).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.

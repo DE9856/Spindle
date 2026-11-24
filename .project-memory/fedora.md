@@ -1,9 +1,9 @@
 # Fedora laptop (updated 2026-11-24)
 RTX 3050 Laptop (NVENC H.264/HEVC, no AV1 encode), Fedora 44, 16 threads. Always `source ~/.cargo/env` first.
 
-## Phase 3 runbook (picks up after 1efccb4, written on Windows)
+## Phase 3 runbook (picks up after 1efccb4, written on Windows). Steps 1-8 done 2026-11-24; results in `perf.md` + history.
 1. `git pull`; `sudo dnf install libdav1d-devel` (new: AV1 software decode). Also needed (already there unless reinstalled): vips-devel libarchive-devel nasm lame-devel opus-devel libvorbis-devel openh264-devel svt-av1-devel libvpl-devel libva-devel nautilus-python.
-2. Step 0: `scripts/build-ffmpeg` (rebuilds from scratch; `JOBS=8 scripts/build-ffmpeg` if memory is short). It fails loudly if libdav1d or any encoder didn't enable.
+2. Step 0: `scripts/build-ffmpeg` (rebuilds from scratch; `JOBS=8 scripts/build-ffmpeg` if memory is short). It fails loudly if libdav1d or any encoder didn't enable. Takes ~2 min here (1 min 55 s, 16 threads, 2026-11-24).
 3. `ldd target/debug/khepri | grep -E 'av|sw'`: every FFmpeg lib must resolve to `third_party/ffmpeg/install/lib` (never `/usr/lib64`, which is RPM Fusion GPL).
 4. `cargo test --workspace`, clippy, fmt (commands in MEMORY Overview). Tests here run with the GPU on (helper probes NVENC once per test helper).
 5. `scripts/make-fixtures` (uses the system RPM Fusion FFmpeg, needs libx265 + libvpx there). New in `tests/fixtures/video/`: `av1.mkv`, `hevc-10bit.mp4`, `rotated.mov` (-90), `odd-dims.webm` (161x121), `vfr.mkv`. Check each < 1 MB, then commit `tests/fixtures/` (whole dir regenerates; check `git diff --stat` that only expected files changed).
