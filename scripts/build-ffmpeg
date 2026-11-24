@@ -6,9 +6,16 @@
 # scripts pick it up from there (with an rpath, so binaries never fall back to the system's
 # fat FFmpeg, which has the same library names).
 #
-# Needs: gcc, make, nasm, pkg-config, lame-devel, opus-devel, libvorbis-devel.
+# Needs: gcc, make, nasm, pkg-config, lame-devel, opus-devel, libvorbis-devel, openh264-devel,
+# svt-av1-devel, libvpl-devel, libva-devel.
 # Windows (CI): run from an MSYS2 shell inside a Visual Studio developer environment with
-# KHEPRI_MSVC=1; lame/opus/vorbis come from vcpkg (PKG_CONFIG_PATH points at its .pc files).
+# KHEPRI_MSVC=1; lame/opus/vorbis/openh264/svt-av1/libvpl/amd-amf come from vcpkg
+# (PKG_CONFIG_PATH points at its .pc files).
+# NVIDIA's NVENC/NVDEC headers (nv-codec-headers: MIT, header-only, the driver is loaded at run
+# time) are downloaded and installed into third_party/ffmpeg/deps by this script on all OSes.
+# Video encoders (phase 3): OpenH264 (BSD-2), SVT-AV1 (BSD-3-Clause-Clear), FFmpeg's own GIF,
+# and the GPU encoders NVENC / QSV (libvpl, MIT) / VAAPI (libva, MIT) / AMF (headers, MIT).
+# GPU drivers load at run time: a machine without one just lacks that encoder (GPU probe).
 # Run again after changing the component lists below (it rebuilds from scratch).
 set -eu
 
@@ -23,6 +30,12 @@ DL="$BASE/download"
 SRC="$BASE/src/ffmpeg-$VERSION"
 PREFIX="$BASE/install"
 CONFIGURE_ONLY="${CONFIGURE_ONLY:-}"
+DEPS="$BASE/deps"
+
+# nv-codec-headers 12.2: needs NVIDIA driver >= 550.54 (Linux) / 551.76 (Windows); 13.x would
+# need >= 570. Tarball of the git tag, SHA-256 taken 2026-11-24.
+NVH_VERSION=n12.2.72.0
+NVH_SHA256=dbeaec433d93b850714760282f1d0992b1254fc3b5a6cb7d76fc1340a1e47563
 
 mkdir -p "$DL" "$BASE/src"
 TARBALL="$DL/ffmpeg-$VERSION.tar.xz"
@@ -35,12 +48,29 @@ echo "$SHA256  $TARBALL" | sha256sum -c --quiet -
 rm -rf "$SRC"
 tar -C "$BASE/src" -xf "$TARBALL"
 
+NVH_TARBALL="$DL/nv-codec-headers-$NVH_VERSION.tar.gz"
+if [ ! -f "$NVH_TARBALL" ]; then
+    curl -sSfL "https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/$NVH_VERSION.tar.gz" \
+        -o "$NVH_TARBALL.tmp"
+    mv "$NVH_TARBALL.tmp" "$NVH_TARBALL"
+fi
+echo "$NVH_SHA256  $NVH_TARBALL" | sha256sum -c --quiet -
+rm -rf "$BASE/src/nv-codec-headers-$NVH_VERSION" "$DEPS"
+tar -C "$BASE/src" -xzf "$NVH_TARBALL"
+# The prefix lands verbatim in ffnvcodec.pc: MSVC's cl needs C:/... paths, not /c/...
+NVH_PREFIX="$DEPS"
+if [ -n "${KHEPRI_MSVC:-}" ]; then NVH_PREFIX="$(cygpath -m "$DEPS")"; fi
+make -C "$BASE/src/nv-codec-headers-$NVH_VERSION" PREFIX="$NVH_PREFIX" install >/dev/null
+PKG_CONFIG_PATH="$DEPS/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export PKG_CONFIG_PATH
+
 join() { echo "$*" | tr ' ' ','; }
 
-# Demuxers: one per detected input format (engines/src/ff.rs `demuxer`).
-DEMUXERS="mp3 wav flac ogg mov aac asf aiff matroska avi flv mpegts"
+# Demuxers: one per detected input format (engines/src/ff.rs `demuxer`). Animated GIF goes
+# through FFmpeg; animated WebP can't (FFmpeg 8.1's webp decoder has no animation): libvips.
+DEMUXERS="mp3 wav flac ogg mov aac asf aiff matroska avi flv mpegts gif"
 # Muxers: every audio/video target (+ adts for tests).
-MUXERS="mp3 ipod mp4 mov opus ogg flac wav matroska webm avi adts"
+MUXERS="mp3 ipod mp4 mov opus ogg flac wav matroska webm avi adts gif"
 # Audio decoders, incl. common tracks inside videos (AC-3, E-AC-3, DTS, MP2, AMR in 3GP).
 AUDIO_DECODERS="mp3 mp3float mp2 mp2float aac aac_latm alac flac vorbis opus
   wmav1 wmav2 wmapro ac3 eac3 dca truehd amrnb amrwb
@@ -50,11 +80,21 @@ AUDIO_DECODERS="mp3 mp3float mp2 mp2float aac aac_latm alac flac vorbis opus
 # pixel format etc., and MP4/MOV must store it (VP9 without its decoder gave a broken MP4).
 # HEVC is also what libheif's FFmpeg plug-in uses for HEIC photos.
 VIDEO_DECODERS="h264 hevc vp8 vp9 av1 mpeg4 h263 h263p flv mpeg1video mpeg2video
-  msmpeg4v1 msmpeg4v2 msmpeg4v3 wmv1 wmv2 wmv3 vc1 mjpeg prores theora"
-ENCODERS="aac flac pcm_s16le pcm_s24le libmp3lame libopus libvorbis"
+  msmpeg4v1 msmpeg4v2 msmpeg4v3 wmv1 wmv2 wmv3 vc1 mjpeg prores theora gif"
+# CPU encoders, then GPU ones (per OS below). Never x264/x265 (GPL).
+ENCODERS="aac flac pcm_s16le pcm_s24le libmp3lame libopus libvorbis libopenh264 libsvtav1 gif"
+GPU_ENCODERS="h264_nvenc hevc_nvenc av1_nvenc h264_qsv hevc_qsv av1_qsv"
 PARSERS="aac aac_latm ac3 dca flac mpegaudio opus vorbis h264 hevc vp8 vp9 av1 mpeg4video
-  mpegvideo h263 vc1 mjpeg"
+  mpegvideo h263 vc1 mjpeg gif"
 BSFS="aac_adtstoasc h264_mp4toannexb hevc_mp4toannexb extract_extradata vp9_superframe"
+# Filter graphs for encoding (engines/src/video.rs): scaling + pixel formats, GIF palette,
+# rotation (phone clips), audio resampling, CPU<->GPU frame transfer.
+FILTERS="buffer buffersink abuffer abuffersink format aformat null anull scale fps split
+  palettegen paletteuse transpose hflip vflip aresample setpts asetpts hwupload hwdownload
+  hwmap vpp_qsv"
+# Hardware decoding (software decoding when the GPU can't decode the stream).
+HW_CODECS="h264 hevc vp9 av1"
+hwaccels() { for c in $HW_CODECS; do for a in "$@"; do printf '%s_%s ' "$c" "$a"; done; done; }
 
 if [ -n "${KHEPRI_MSVC:-}" ]; then
     PLATFORM_FLAGS="--toolchain=msvc --target-os=win64 --arch=x86_64"
@@ -69,13 +109,21 @@ if [ -n "${KHEPRI_MSVC:-}" ]; then
         fi
     done
     PLATFORM_FLAGS="$PLATFORM_FLAGS --extra-ldflags=-LIBPATH:$(cygpath -m "$ALIAS")"
+    # D3D11 for decoding and QSV surfaces; AMF (AMD) only on Windows.
+    GPU_FLAGS="--enable-d3d11va --enable-amf"
+    GPU_ENCODERS="$GPU_ENCODERS h264_amf hevc_amf av1_amf"
+    HWACCELS="$(hwaccels d3d11va d3d11va2 nvdec)"
 else
     PLATFORM_FLAGS="--extra-ldflags=-Wl,-rpath,$PREFIX/lib"
+    # VAAPI covers Intel + AMD on Linux.
+    GPU_FLAGS="--enable-vaapi"
+    GPU_ENCODERS="$GPU_ENCODERS h264_vaapi hevc_vaapi av1_vaapi"
+    HWACCELS="$(hwaccels vaapi nvdec)"
+    FILTERS="$FILTERS scale_vaapi"
 fi
 # rusty_ffmpeg links all 7 FFmpeg libs (pkg-config probes each; MSVC needs every .lib). If ours
-# lacked avdevice/avfilter/swscale, Linux would silently take the system's (GPL) ones, or fail
-# where there are none (CI). With --disable-everything they are near-empty and nothing in
-# Khepri calls them; --as-needed (Linux) and /OPT:REF (MSVC release) drop them again.
+# lacked one, Linux would silently take the system's (GPL) one, or fail where there is none
+# (CI). avfilter + swscale are used for encoding; avdevice stays near-empty (no devices).
 OPTIONAL_LIBS="--enable-avdevice --enable-avfilter --enable-swscale"
 
 cd "$SRC"
@@ -90,10 +138,15 @@ cd "$SRC"
     --enable-swresample \
     --enable-protocol=file \
     --enable-libmp3lame --enable-libopus --enable-libvorbis \
+    --enable-libopenh264 --enable-libsvtav1 \
+    --enable-ffnvcodec --enable-nvenc --enable-nvdec --enable-cuda --enable-libvpl \
+    $GPU_FLAGS \
     --enable-demuxer="$(join $DEMUXERS)" \
     --enable-muxer="$(join $MUXERS)" \
     --enable-decoder="$(join $AUDIO_DECODERS $VIDEO_DECODERS)" \
-    --enable-encoder="$(join $ENCODERS)" \
+    --enable-encoder="$(join $ENCODERS $GPU_ENCODERS)" \
+    --enable-hwaccel="$(join $HWACCELS)" \
+    --enable-filter="$(join $FILTERS)" \
     --enable-parser="$(join $PARSERS)" \
     --enable-bsf="$(join $BSFS)" \
     $PLATFORM_FLAGS \
@@ -105,6 +158,17 @@ grep -q '^#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h || {
     grep FFMPEG_LICENSE config.h >&2
     exit 1
 }
+# configure silently drops a component whose dependency check failed (e.g. headers too old);
+# the GPU probe would then never find it. Every requested encoder must really be enabled.
+missing=""
+for e in $ENCODERS $GPU_ENCODERS; do
+    grep -q "^#define CONFIG_$(echo "$e" | tr '[:lower:]' '[:upper:]')_ENCODER 1" config_components.h ||
+        missing="$missing $e"
+done
+if [ -n "$missing" ]; then
+    echo "build-ffmpeg: encoders not enabled:$missing (see $SRC/ffbuild/config.log)" >&2
+    exit 1
+fi
 [ -n "$CONFIGURE_ONLY" ] && { echo "configure OK (CONFIGURE_ONLY set, not building)"; exit 0; }
 
 make -j"$(nproc)"

@@ -29,6 +29,8 @@ jobs:
         run: |
           dnf install -y --setopt=install_weak_deps=False git gcc clang make nasm pkgconf curl tar xz
           dnf install -y lame-devel opus-devel libvorbis-devel vips-devel libarchive-devel
+          # Video encoders (phase 3): openh264-devel is in the fedora-cisco-openh264 repo.
+          dnf install -y openh264-devel svt-av1-devel libvpl-devel libva-devel
           # Menu tests drive the GNOME Files extension through the real Nautilus bindings.
           dnf install -y --setopt=install_weak_deps=False nautilus-python python3-gobject
 
@@ -112,7 +114,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:\vcpkg\installed
-          key: vcpkg-${{ runner.os }}-libarchive-lame-opus-vorbis-v1
+          key: vcpkg-${{ runner.os }}-libarchive-lame-opus-vorbis-openh264-svtav1-vpl-amf-v2
 
       - name: vcpkg (libarchive, lame, opus, vorbis)
         run: >

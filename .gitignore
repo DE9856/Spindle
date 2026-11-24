@@ -6,4 +6,5 @@
 /third_party/ffmpeg/src/
 /third_party/ffmpeg/install/
 /third_party/ffmpeg/msvc-lib-alias/
+/third_party/ffmpeg/deps/
 /scripts/gen-ffmpeg-binding/target/

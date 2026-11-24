@@ -32,3 +32,8 @@ Source: `docs/Khepri — Design Doc.pdf` (2026-11-20). Only what `CLAUDE.md` doe
 
 ## Stretch goals
 - Local AI (whisper.cpp subtitles, bg removal, upscale, OCR); AppContainer for Windows workers; Win11 top-level menu via signed IExplorerCommand package.
+
+## Release checklist (moved from MEMORY.md 2026-11-24)
+- Own code `MIT OR Apache-2.0`: set `license` in every crate, add LICENSE-MIT + LICENSE-APACHE.
+- Before making the repo public: add `.project-memory/` to `.gitignore` and `git rm -r --cached` it.
+- Minor open items (moved from MEMORY.md 2026-11-24): idle RSS 31 MB vs 30 target; real `.heic` fixture; repo name; rare `.part` leak in cancel tests under load; Defender exclusion for `.khepri-target`?

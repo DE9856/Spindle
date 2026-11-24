@@ -112,7 +112,7 @@ Screens: Convert (drop zone, per-file target dropdown), Queue (progress/cancel/r
 
 ## Dev
 - Windows dev (phase 2b): see `.project-memory/windows.md` (MSVC Rust, vcpkg, libvips web build, `KHEPRI_MSVC=1 scripts/build-ffmpeg`).
-- Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python nasm lame-devel opus-devel libvorbis-devel`, then `scripts/build-ffmpeg` (minimal LGPL FFmpeg, linked via `.cargo/config.toml` + rpath). RPM Fusion `ffmpeg-devel` only for `scripts/make-fixtures`.
+- Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python nasm lame-devel opus-devel libvorbis-devel openh264-devel svt-av1-devel libvpl-devel libva-devel`, then `scripts/build-ffmpeg` (minimal LGPL FFmpeg, linked via `.cargo/config.toml` + rpath). RPM Fusion `ffmpeg-devel` only for `scripts/make-fixtures`.
 - CI (GitHub Actions): Fedora container (all); `windows-core` (core/platform/helper, no C libs); `windows-full` (vcpkg libarchive/lame/opus/vorbis, pinned libvips web build, FFmpeg via `KHEPRI_MSVC=1 scripts/build-ffmpeg`; green since 2026-11-23). No cross-compiling. Windows: no rpath, DLLs next to `khepri.exe`.
 - Platform: one `Platform` trait, `platform/src/{linux,windows}.rs`; free functions in `platform/src/lib.rs` add env overrides (`KHEPRI_SOCKET/STATE_DIR/CONFIG_DIR/DOWNLOADS_DIR`).
 - Release: MSI + portable zip (Windows); RPM + AppImage (build AppImage on older glibc base).
