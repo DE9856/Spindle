@@ -159,6 +159,38 @@ impl Platform for Os {
     }
 
     fn propagate_zone(_archive: &Path, _root: &Path) {}
+
+    fn gpu_fingerprint() -> String {
+        let read = |p: &Path| std::fs::read_to_string(p).map(|s| s.trim().to_owned()).unwrap_or_default();
+        let mut lines = Vec::new();
+        if let Ok(dir) = std::fs::read_dir("/sys/class/drm") {
+            for e in dir.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                // `card0`, not connectors like `card0-eDP-1`.
+                let n = name.strip_prefix("card").unwrap_or("");
+                if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                let dev = e.path().join("device");
+                let driver = std::fs::read_link(dev.join("driver"))
+                    .ok()
+                    .and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "{name} {}:{} {driver}",
+                    read(&dev.join("vendor")),
+                    read(&dev.join("device"))
+                ));
+            }
+        }
+        lines.sort();
+        lines.push(format!("nvidia {}", read(Path::new("/sys/module/nvidia/version"))));
+        lines.push(format!("kernel {}", read(Path::new("/proc/sys/kernel/osrelease"))));
+        lines.join(
+            "
+",
+        )
+    }
 }
 
 #[cfg(test)]
@@ -172,6 +204,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(p.parent().unwrap()).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "socket folder must be private");
+    }
+
+    #[test]
+    fn gpu_fingerprint_names_the_kernel() {
+        let f = super::Os::gpu_fingerprint();
+        assert!(f.lines().any(|l| l.starts_with("kernel ") && l.len() > 7), "{f}");
     }
 
     #[test]

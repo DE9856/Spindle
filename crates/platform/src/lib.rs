@@ -45,6 +45,9 @@ pub trait Platform {
     fn downloads_base() -> Option<PathBuf>;
     /// Mark of the Web: give every file under `root` the archive's zone (Windows).
     fn propagate_zone(archive: &Path, root: &Path);
+    /// The installed GPUs and their driver versions, one line each: when this changes, the
+    /// GPU encoder probe runs again.
+    fn gpu_fingerprint() -> String;
 }
 
 /// Naming rules of the filesystem on this OS.
@@ -204,6 +207,13 @@ pub fn stop_on_eof() {
 /// it if it hasn't exited after a grace period.
 pub fn request_stop(pid: u32) {
     Os::request_stop(pid)
+}
+
+/// GPUs + driver versions as text (Windows: display adapters' description and driver
+/// version from the registry; Linux: DRM cards' PCI ids and driver, NVIDIA driver version,
+/// kernel release). Only compared for equality.
+pub fn gpu_fingerprint() -> String {
+    Os::gpu_fingerprint()
 }
 
 /// Bytes available to this user on the volume holding `dir` (respects quotas / reserved

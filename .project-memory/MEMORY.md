@@ -8,15 +8,15 @@ Spec: `CLAUDE.md` (authoritative day-to-day) + `docs/Khepri — Design Doc.pdf` 
 Status: Phase 1 + 2 done (2026-11-23). Phase 3 current. App crate still a stub. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (private); before going public see `design.md` Release checklist.
 
 ## Current work
-- Goal: Phase 3: video encoding (OpenH264/SVT-AV1 CPU, GPU probe + NVENC/QSV/VAAPI/AMF, pools, GIF both ways).
-- Plan: `PLAN.md` Phase 3, steps 1-3 done, step 4 of 9 in progress (+ step 0 on Fedora).
-- Done: Phase 1 + 2 (CI green, run 45214902586, bef181f). Phase 3 plan written 2026-11-24.
-- In progress: step 4 (GIF both ways) green on Windows, uncommitted. Windows env: `. scripts\win-env.ps1`.
+- Goal: Phase 3: video encoding (CPU done; next GPU probe + NVENC/QSV/VAAPI/AMF, pools).
+- Plan: `PLAN.md` Phase 3, steps 1-4 done, step 5 of 9 code done (+ step 0 on Fedora).
+- Done: steps 1-4 (3a445fd, 5f780cb, 0071499). Step 5: `khepri info` (no files) = GPU encoders, verified on Windows.
+- In progress (uncommitted, compiled, clippy/fmt/tests green on Windows): ci.yml vcpkg fix; step 5 (`crates/{core,engines,helper}/src/gpu.rs`, platform fingerprint, `tests/cli` test). 0071499 not pushed.
 - Next:
-  1. User commits step 4; check CI run 45352084990 windows-full (steps 1-2).
-  2. Step 5: GPU probe (test-encode 1 frame per encoder, cache in `<state>/gpu.json`).
-  3. On the Fedora box: step 0 (rerun `scripts/build-ffmpeg` + full tests).
-- Blockers / open questions: PLAN.md open questions; windows-full still `continue-on-error` in ci.yml (make blocking?); committed `__pycache__` .pyc to drop; minor items in `design.md` Open questions.
+  1. User: commit ci.yml alone + push; watch windows-full (~1 h vcpkg rebuild). Then commit step 5.
+  2. Fedora: step 0, then `khepri info` should show h264/hevc_nvenc ok, av1_nvenc not.
+  3. Step 6 GPU encode path (PLAN.md).
+- Blockers / open questions: PLAN.md open questions; windows-full `continue-on-error` (make blocking?); `__pycache__` .pyc to drop; minor items in `design.md` Open questions.
 - Updated: 2026-11-24 by Claude.
 
 ## Rules & gotchas

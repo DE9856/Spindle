@@ -183,10 +183,12 @@ enum Cmd {
     },
     /// Show the settings file and the values in effect (defaults for anything not set).
     Settings,
-    /// Show what Khepri detects in files.
+    /// Show what Khepri detects in files; without files, the GPU encoders on this machine.
     Info {
-        #[arg(required = true)]
         files: Vec<PathBuf>,
+        /// Probe the GPU encoders again instead of using the cached result.
+        #[arg(long, conflicts_with = "files")]
+        reprobe: bool,
     },
 }
 
@@ -225,6 +227,45 @@ struct Info {
     animated: bool,
     targets: Vec<Format>,
     extractable: bool,
+}
+
+/// `khepri info` without files: which GPU encoders work (cached in `<state>/gpu.json`).
+fn gpu_info(rep: Reporter, reprobe: bool) -> bool {
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("khepri: own path: {e}");
+            return false;
+        }
+    };
+    let cache = khepri_platform::state_dir().map(|d| d.join("gpu.json"));
+    let r = khepri_helper::gpu::report(&exe, cache.as_deref(), reprobe);
+    if rep.json {
+        println!("{}", serde_json::to_string(&r).expect("serializable"));
+        return true;
+    }
+    println!("GPU encoders");
+    if let Some(e) = &r.error {
+        println!("  probe failed: {e} (CPU encoders are used)");
+    }
+    if r.encoders.is_empty() && r.error.is_none() {
+        println!("  none in this build");
+    }
+    for e in &r.encoders {
+        match (&e.detail, e.ok) {
+            (_, true) => println!("  {:<12} ok", e.encoder),
+            (Some(d), false) => println!("  {:<12} unavailable: {d}", e.encoder),
+            (None, false) => println!("  {:<12} unavailable", e.encoder),
+        }
+    }
+    true
+}
+
+/// `khepri --gpu-probe` (run by [`khepri_helper::gpu`]): test-encode with every GPU encoder,
+/// print the results as one JSON array.
+fn gpu_probe() -> ExitCode {
+    println!("{}", serde_json::to_string(&khepri_engines::gpu::probe()).expect("serializable"));
+    ExitCode::SUCCESS
 }
 
 fn info(rep: Reporter, files: &[PathBuf]) -> bool {
@@ -476,6 +517,7 @@ fn main() -> ExitCode {
     match std::env::args_os().nth(1).as_deref().and_then(|a| a.to_str()) {
         Some("--worker") => return worker::run(),
         Some("--helper") => return helper::run(),
+        Some("--gpu-probe") => return gpu_probe(),
         _ => {}
     }
     let cli = Cli::parse();
@@ -557,7 +599,8 @@ fn main() -> ExitCode {
                 false
             }
         },
-        Cmd::Info { files } => info(rep, files),
+        Cmd::Info { files, reprobe } if files.is_empty() => gpu_info(rep, *reprobe),
+        Cmd::Info { files, .. } => info(rep, files),
         Cmd::Settings => settings(rep),
         Cmd::History { limit } => history(rep, *limit),
     };

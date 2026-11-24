@@ -10,6 +10,7 @@
 
 pub mod client;
 pub mod folder;
+pub mod gpu;
 pub mod history;
 pub mod server;
 mod shared;

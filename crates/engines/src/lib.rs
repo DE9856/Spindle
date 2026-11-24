@@ -16,6 +16,7 @@ use thiserror::Error;
 pub mod archive;
 pub mod audio;
 mod ff;
+pub mod gpu;
 pub mod image;
 mod readahead;
 pub mod video;

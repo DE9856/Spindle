@@ -134,6 +134,31 @@ fn ctrl_c_cancels_our_jobs_and_exits_130() {
     s.wait_idle();
 }
 
+/// `khepri info` without files: GPU probe in a child process, cached in `<state>/gpu.json`.
+/// CI has no GPU, so this checks the report and the cache, not which encoders work.
+#[test]
+fn info_reports_gpu_encoders_and_caches_them() {
+    use khepri_core::gpu::{CANDIDATES, GpuReport};
+    let s = Session::new(&[]);
+    let probe = |args: &[&str]| -> GpuReport {
+        let o = s.run(args);
+        assert!(o.status.success(), "{:?}", text(&o));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let r = probe(&["--json", "info"]);
+    assert!(r.error.is_none(), "probe process failed: {r:?}");
+    for e in &r.encoders {
+        assert!(CANDIDATES.iter().any(|c| c.0 == e.encoder && c.1 == e.codec && c.2 == e.api), "{e:?}");
+        assert!(e.ok || e.detail.is_some(), "a failure says why: {e:?}");
+    }
+    let cache = s.dir.path().join("state").join("gpu.json");
+    let cached: GpuReport = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    assert_eq!(cached, r);
+    assert_eq!(probe(&["--json", "info"]), r, "second run reads the cache");
+    assert_eq!(probe(&["--json", "info", "--reprobe"]).fingerprint, r.fingerprint);
+    assert!(!s.run(&["info", "--reprobe", "x.png"]).status.success(), "--reprobe takes no files");
+}
+
 #[test]
 fn status_without_helper_and_bad_ids() {
     let s = Session::new(&[]);

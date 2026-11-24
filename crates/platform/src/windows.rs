@@ -153,6 +153,25 @@ impl Platform for Os {
             }
         }
     }
+
+    /// Display adapters (class GUID below): each instance subkey `0000`, `0001`, ... has
+    /// the adapter's name and driver version.
+    fn gpu_fingerprint() -> String {
+        const DISPLAY: &str =
+            r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+        (0..32)
+            .filter_map(|i| {
+                let key = format!(r"{DISPLAY}\{i:04}");
+                let desc = registry::get_machine(&key, "DriverDesc")?;
+                let version = registry::get_machine(&key, "DriverVersion").unwrap_or_default();
+                Some(format!("{i:04} {desc} {version}"))
+            })
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            )
+    }
 }
 
 /// HKCU registry access for the Explorer menu (`explorer.rs` builds the keys).
@@ -160,8 +179,8 @@ pub(crate) mod registry {
     use std::io;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
-        RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+        RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
     };
 
     fn w(s: &str) -> Vec<u16> {
@@ -223,12 +242,21 @@ pub(crate) mod registry {
 
     /// A string value of `HKCU\<path>`, if present.
     pub fn get(path: &str, name: &str) -> Option<String> {
+        get_in(HKEY_CURRENT_USER, path, name)
+    }
+
+    /// A string value of `HKLM\<path>` (read-only access), if present.
+    pub fn get_machine(path: &str, name: &str) -> Option<String> {
+        get_in(HKEY_LOCAL_MACHINE, path, name)
+    }
+
+    fn get_in(root: HKEY, path: &str, name: &str) -> Option<String> {
         let (sub, n) = (w(path), w(name));
         let mut bytes = 0u32;
         // SAFETY: size query with a NULL buffer.
         let code = unsafe {
             RegGetValueW(
-                HKEY_CURRENT_USER,
+                root,
                 sub.as_ptr(),
                 n.as_ptr(),
                 RRF_RT_REG_SZ,
@@ -244,7 +272,7 @@ pub(crate) mod registry {
         // SAFETY: buffer of `bytes` bytes.
         let code = unsafe {
             RegGetValueW(
-                HKEY_CURRENT_USER,
+                root,
                 sub.as_ptr(),
                 n.as_ptr(),
                 RRF_RT_REG_SZ,
@@ -271,6 +299,13 @@ pub(crate) mod registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_fingerprint_lists_an_adapter() {
+        // Every Windows machine has at least the Basic Display / Basic Render adapter.
+        let f = Os::gpu_fingerprint();
+        assert!(!f.is_empty(), "no display adapters found");
+    }
 
     #[test]
     fn pipe_names() {
