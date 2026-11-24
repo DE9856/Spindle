@@ -113,15 +113,15 @@ Screens: Convert (drop zone, per-file target dropdown), Queue (progress/cancel/r
 ## Dev
 - Windows dev (phase 2b): see `.project-memory/windows.md` (MSVC Rust, vcpkg, libvips web build, `KHEPRI_MSVC=1 scripts/build-ffmpeg`).
 - Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python nasm lame-devel opus-devel libvorbis-devel openh264-devel svt-av1-devel libdav1d-devel libvpl-devel libva-devel`, then `scripts/build-ffmpeg` (minimal LGPL FFmpeg, linked via `.cargo/config.toml` + rpath). RPM Fusion `ffmpeg-devel` only for `scripts/make-fixtures`.
-- CI (GitHub Actions): Fedora container (all); `windows-core` (core/platform/helper, no C libs); `windows-full` (vcpkg libarchive/lame/opus/vorbis, pinned libvips web build, FFmpeg via `KHEPRI_MSVC=1 scripts/build-ffmpeg`; green since 2026-11-23). No cross-compiling. Windows: no rpath, DLLs next to `khepri.exe`.
+- CI (GitHub Actions): Fedora container (all); `windows-core` (core/platform/helper, no C libs); `windows-full` (vcpkg libarchive/lame/opus/vorbis, pinned libvips web build, FFmpeg via `KHEPRI_MSVC=1 scripts/build-ffmpeg`; green since 2026-11-23; required since 2026-11-24, vcpkg pinned via `VCPKG_COMMIT`). No cross-compiling. Windows: no rpath, DLLs next to `khepri.exe`.
 - Platform: one `Platform` trait, `platform/src/{linux,windows}.rs`; free functions in `platform/src/lib.rs` add env overrides (`KHEPRI_SOCKET/STATE_DIR/CONFIG_DIR/DOWNLOADS_DIR`).
 - Release: MSI + portable zip (Windows); RPM + AppImage (build AppImage on older glibc base).
 
 ## Phases (update `Current` as work progresses)
 1. Core + CLI: detection, images, audio, remux-only video, archives + safety. (done 2026-11-21)
 2. Helper + IPC + GNOME menu (2a done 2026-11-21), then Windows menu + CI Windows build (2b done 2026-11-23).
-3. GPU probe/encoders, OpenH264/SVT-AV1 fallback, pools, GIF both ways. <- Current
-4. Sandboxed workers (Job Objects; Landlock/seccomp/cgroups), timeouts, crash recovery.
+3. GPU probe/encoders, OpenH264/SVT-AV1 fallback, pools, GIF both ways. (done 2026-11-24)
+4. Sandboxed workers (Job Objects; Landlock/seccomp/cgroups), timeouts, crash recovery. <- Current
 5. Slint app. 6. Docs (built-in tier, then Office detection). 7. Packaging + releases.
 8. Media + image tools (Tools tab, tools menu). 9. PDF tools (PDFium + qpdf). 10. Archive tools + file utilities. 11. Watch folders + clipboard.
 Deferred (not now): local AI (whisper subtitles, bg removal, upscale, OCR), AppContainer, Win11 top-level menu.

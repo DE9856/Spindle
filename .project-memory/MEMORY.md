@@ -5,19 +5,19 @@ Asked about the project's past? If the answer isn't below or in a topic file, se
 ## Overview
 Khepri: local, self-contained file converter + archive tool (replaces CloudConvert). Rust workspace, one binary `khepri` (CLI | `--helper` | `--worker`), Slint app, right-click menus for Explorer + GNOME Files. Targets Windows 11 + Fedora.
 Spec: `CLAUDE.md` (authoritative day-to-day) + `docs/Khepri — Design Doc.pdf` (full design, 35 pp).
-Status: Phase 1 + 2 done (2026-11-23). Phase 3 current. App crate still a stub. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (private); before going public see `design.md` Release checklist.
+Status: Phases 1-3 done (3 on 2026-11-24). Phase 4 current. App crate still a stub. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (private); before going public see `design.md` Release checklist.
 
 ## Current work
-- Goal: close out Phase 3 (video encoding), then Phase 4.
-- Plan: `PLAN.md` steps 0-8 done; 9 (close-out) partly done.
-- Done: Fedora runbook (`fedora.md`) 1-8 on 2026-11-24: FFmpeg rebuilt, tests green, NVENC ok, bench in `perf.md`.
-- In progress (uncommitted): 5 new fixtures in `tests/fixtures/video/`; AVI no-B-frames fix in `crates/engines/src/video.rs`; memory updates.
+- Goal: Phase 4: sandboxed workers (Windows Job Objects; Linux cgroup v2 scope, RLIMIT_CPU, Landlock, seccomp, NO_NEW_PRIVS), timeouts, crash recovery (CLAUDE.md "Worker sandbox").
+- Plan: none yet; agree the Phase 4 plan with the user, then write `PLAN.md`. Phase 3 plan archived: `history/plan-2026-11-24-phase3.md`.
+- Done: Phase 3 closed 2026-11-24; all 3 CI jobs green and required (run 45427347746, last commit 9d4fcb3).
+- In progress: nothing uncommitted except this close-out (memory + CLAUDE.md).
 - Next:
-  1. d7a45ed pushed: fedora + windows-core green; windows-full red (dav1d vs MSVC 14.52, hidden by continue-on-error). Fix uncommitted in `ci.yml` (vcpkg pin; windows-full now required, no continue-on-error): user commits + pushes, check `gh run view`.
-  2. GNOME menu check done (all OK). Explorer new-pairs check: next time on Windows (`windows.md`), not blocking.
-  3. Once windows-full is green, PLAN step 9: CLAUDE.md Current -> phase 4, archive PLAN.md to `history/plan-<date>-phase3.md`.
-- Blockers / open questions: AVI loses rotation (`design.md`); `__pycache__` .pyc to drop; NVENC 0.25 s start-up for short clips.
-- Updated: 2026-11-24 by Claude (Fedora).
+  1. User commits the close-out.
+  2. Read CLAUDE.md "Worker sandbox" + "Testing" (sandbox layer) and design doc; draft Phase 4 plan with the user.
+  3. Windows laptop next time: Explorer new-pairs check (`windows.md`).
+- Blockers / open questions: AVI loses rotation (`design.md`); `__pycache__` .pyc to drop; NVENC 0.25 s start-up for short clips (`perf.md`).
+- Updated: 2026-11-24 by Claude (Fedora, Phase 3 close-out).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
@@ -32,9 +32,9 @@ Status: Phase 1 + 2 done (2026-11-23). Phase 3 current. App crate still a stub. 
 - GPUs: Win = Intel Arc iGPU (QSV), Fedora = RTX 3050 Laptop (NVENC, no AV1 encode). Office COM available on Windows.
 
 ## Topics
-- `PLAN.md`: the current build plan; read before starting or finishing a step.
+- `PLAN.md`: the current build plan (none until Phase 4 is planned); read before starting or finishing a step.
 - `windows.md`: Windows setup, what's unverified, laptop checklist. Read first on Windows.
-- `fedora.md`: Fedora laptop runbook (Phase 3 steps left there). Read first on Fedora.
+- `fedora.md`: Fedora laptop setup + notes. Read first on Fedora.
 - `perf.md`: Phase 1 speed measurements + bottlenecks. Read before perf work.
 - `design.md`: design-doc rationale, rejected alternatives, licensing notes, open questions. Read before tech-stack/licensing decisions or going public.
 - `history/`: what happened and why, one file per day; `history/SUMMARY.md` is one line per month. Search it, don't read it all (see RULES.md).
