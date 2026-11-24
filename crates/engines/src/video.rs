@@ -213,17 +213,16 @@ fn rational_ok(r: ffi::AVRational) -> bool {
 /// Bitrate for `enc` at this size and rate, never above the source's own bitrate (re-encoding
 /// can't add detail) and never below 300 kbps.
 fn pick_bitrate(e: &VideoEnc, w: i32, h: i32, fps: f64, source: i64) -> i64 {
-    let by_size = (w as f64 * h as f64 * fps * e.bits_per_pixel) as i64;
+    let by_size = (w as f64 * h as f64 * fps.min(60.0) * e.bits_per_pixel) as i64;
     let capped = if source > 0 { by_size.min(source) } else { by_size };
     capped.clamp(300_000, 40_000_000)
 }
 
-fn open_video_lane(
+/// Open a decoder for video stream `index`; also returns its frame rate (30 if unknown).
+fn open_video_decoder(
     input: &AVFormatContextInput,
     index: usize,
-    target: Format,
-    global_header: bool,
-) -> Result<(VideoLane, AVCodecParameters, &'static CStr), EngineError> {
+) -> Result<(AVCodecContext, ffi::AVRational), EngineError> {
     let st = &input.streams()[index];
     let par = st.codecpar();
     let dec_codec = AVCodec::find_decoder(par.codec_id).ok_or_else(|| {
@@ -242,7 +241,6 @@ fn open_video_lane(
     if dec.width <= 0 || dec.height <= 0 {
         return Err(EngineError::new(ErrorCode::CorruptFile, "video stream without a size"));
     }
-
     // SAFETY: valid context and stream; a NULL frame is allowed.
     let mut fps = unsafe {
         ffi::av_guess_frame_rate(input.as_ptr() as *mut _, st.as_ptr() as *mut _, std::ptr::null_mut())
@@ -250,14 +248,59 @@ fn open_video_lane(
     if !rational_ok(fps) || fps.num as f64 / fps.den as f64 > 240.0 {
         fps = ra(30, 1);
     }
-    let fps_f = fps.num as f64 / fps.den as f64;
+    Ok((dec, fps))
+}
+
+/// What the video encoder needs to know about its input.
+struct EncodeSpec {
+    width: i32,
+    height: i32,
+    time_base: ffi::AVRational,
+    fps: ffi::AVRational,
+    sample_aspect_ratio: ffi::AVRational,
+    /// Source video bitrate (0 = unknown): the output never asks for more.
+    source_bitrate: i64,
+    /// Source colour description (YUV sources only): colorspace, primaries, transfer.
+    colour: Option<(ffi::AVColorSpace, ffi::AVColorPrimaries, ffi::AVColorTransferCharacteristic)>,
+}
+
+impl EncodeSpec {
+    fn from_decoder(
+        dec: &AVCodecContext,
+        time_base: ffi::AVRational,
+        fps: ffi::AVRational,
+        bitrate: i64,
+    ) -> Self {
+        // SAFETY: returns a static descriptor or NULL.
+        let desc = unsafe { ffi::av_pix_fmt_desc_get(dec.pix_fmt) };
+        // SAFETY: non-null descriptors are valid.
+        let rgb = !desc.is_null() && unsafe { (*desc).flags } & ffi::AV_PIX_FMT_FLAG_RGB as u64 != 0;
+        EncodeSpec {
+            width: dec.width,
+            height: dec.height,
+            time_base,
+            fps,
+            sample_aspect_ratio: dec.sample_aspect_ratio,
+            source_bitrate: bitrate,
+            colour: (!rgb).then_some((dec.colorspace, dec.color_primaries, dec.color_trc)),
+        }
+    }
+}
+
+/// Open the target's video encoder (yuv420p, even size). Returns it with its name.
+fn open_video_encoder(
+    spec: &EncodeSpec,
+    target: Format,
+    global_header: bool,
+) -> Result<(AVCodecContext, &'static CStr), EngineError> {
+    let fps_f = spec.fps.num as f64 / spec.fps.den as f64;
     let ve = video_encoder(target);
     let enc_codec = AVCodec::find_encoder_by_name(ve.name).ok_or_else(|| {
         EngineError::new(ErrorCode::EngineMissing, format!("FFmpeg built without the {:?} encoder", ve.name))
     })?;
     let mut enc = AVCodecContext::new(&enc_codec);
     // Even size: 4:2:0 chroma needs it.
-    let (w, h) = (dec.width & !1, dec.height & !1);
+    let (w, h) = (spec.width & !1, spec.height & !1);
     if w < 2 || h < 2 {
         return Err(EngineError::new(ErrorCode::CorruptFile, "video is smaller than 2x2"));
     }
@@ -268,22 +311,20 @@ fn open_video_lane(
         (*c).width = w;
         (*c).height = h;
         (*c).pix_fmt = ffi::AV_PIX_FMT_YUV420P;
-        (*c).time_base = st.time_base;
-        (*c).framerate = fps;
-        (*c).sample_aspect_ratio = dec.sample_aspect_ratio;
+        (*c).time_base = spec.time_base;
+        (*c).framerate = spec.fps;
+        (*c).sample_aspect_ratio = spec.sample_aspect_ratio;
         (*c).gop_size = (fps_f * 5.0).round().clamp(1.0, 600.0) as i32;
         (*c).thread_count = threads;
         if ve.bits_per_pixel > 0.0 {
-            (*c).bit_rate = pick_bitrate(&ve, w, h, fps_f, par.bit_rate);
+            (*c).bit_rate = pick_bitrate(&ve, w, h, fps_f, spec.source_bitrate);
         }
         // Output is limited-range YUV; keep the source's colour description when it is YUV.
         (*c).color_range = ffi::AVCOL_RANGE_MPEG;
-        let desc = ffi::av_pix_fmt_desc_get(dec.pix_fmt);
-        let rgb = !desc.is_null() && (*desc).flags & ffi::AV_PIX_FMT_FLAG_RGB as u64 != 0;
-        if !rgb {
-            (*c).colorspace = dec.colorspace;
-            (*c).color_primaries = dec.color_primaries;
-            (*c).color_trc = dec.color_trc;
+        if let Some((cs, prim, trc)) = spec.colour {
+            (*c).colorspace = cs;
+            (*c).color_primaries = prim;
+            (*c).color_trc = trc;
         }
         if global_header {
             (*c).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
@@ -298,7 +339,20 @@ fn open_video_lane(
     }
     let unused = enc.open(opts).map_err(err(ErrorCode::EngineMissing, "open video encoder"))?;
     debug_assert!(unused.is_none(), "video encoder ignored options: {:?}", ve.options);
+    Ok((enc, ve.name))
+}
 
+fn open_video_lane(
+    input: &AVFormatContextInput,
+    index: usize,
+    target: Format,
+    global_header: bool,
+) -> Result<(VideoLane, AVCodecParameters, &'static CStr), EngineError> {
+    let st = &input.streams()[index];
+    let par = st.codecpar();
+    let (dec, fps) = open_video_decoder(input, index)?;
+    let spec = EncodeSpec::from_decoder(&dec, st.time_base, fps, par.bit_rate);
+    let (enc, name) = open_video_encoder(&spec, target, global_header)?;
     let mut out_par = enc.extract_codecpar();
     copy_display_matrix(&par, &mut out_par);
     // One frame in input time base (rounded up so timestamps stay increasing).
@@ -314,7 +368,7 @@ fn open_video_lane(
         last_pts: None,
         decoded_any: false,
     };
-    Ok((lane, out_par, ve.name))
+    Ok((lane, out_par, name))
 }
 
 /// Keep a phone clip's rotation: the display matrix travels as stream side data.
@@ -486,6 +540,318 @@ fn annexb_filter(
     Ok(Some(b.init().map_err(err(ErrorCode::CorruptFile, "bitstream filter"))?))
 }
 
+// ------------------------------------------------------------------------------------------
+// GIF: video -> GIF, animated GIF/WebP -> video
+// ------------------------------------------------------------------------------------------
+
+/// GIFs longer than this get a warning in `method` (big files).
+const GIF_WARN_S: f64 = 30.0;
+
+/// Clockwise rotation (0/90/180/270) a player applies from the display matrix.
+fn rotation(par: &ffi::AVCodecParameters) -> i32 {
+    // SAFETY: side-data lookup on a valid parameter set; a display matrix is 9 x i32.
+    unsafe {
+        let sd = ffi::av_packet_side_data_get(
+            par.coded_side_data,
+            par.nb_coded_side_data,
+            ffi::AV_PKT_DATA_DISPLAYMATRIX,
+        );
+        if sd.is_null() || (*sd).size < 36 {
+            return 0;
+        }
+        let theta = -ffi::av_display_rotation_get((*sd).data as *const i32);
+        if theta.is_nan() {
+            return 0;
+        }
+        (((theta.round() as i32 % 360) + 360) % 360 + 45) / 90 * 90 % 360
+    }
+}
+
+fn write_packets_to(
+    enc: &mut AVCodecContext,
+    out: &mut AVFormatContextOutput,
+    index: usize,
+    out_tb: ffi::AVRational,
+    w: &WriteErrors,
+) -> Result<(), EngineError> {
+    write_packets_timed(enc, out, index, out_tb, w, &mut |_| None)
+}
+
+/// As `write_packets_to`; `duration(pts)` supplies a packet duration (encoder time base) when
+/// the encoder left it unset, so the last frame keeps its display time.
+fn write_packets_timed(
+    enc: &mut AVCodecContext,
+    out: &mut AVFormatContextOutput,
+    index: usize,
+    out_tb: ffi::AVRational,
+    w: &WriteErrors,
+    duration: &mut dyn FnMut(i64) -> Option<i64>,
+) -> Result<(), EngineError> {
+    loop {
+        let mut pkt = match enc.receive_packet() {
+            Ok(p) => p,
+            Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => return Ok(()),
+            Err(e) => return Err(EngineError::new(ErrorCode::IoError, format!("encode: {e}"))),
+        };
+        if pkt.duration <= 0
+            && let Some(d) = duration(pkt.pts)
+        {
+            pkt.set_duration(d);
+        }
+        pkt.rescale_ts(enc.time_base, out_tb);
+        pkt.set_stream_index(index as i32);
+        out.interleaved_write_frame(&mut pkt)
+            .map_err(|e| EngineError::new(w.code_or(ErrorCode::IoError), format!("write: {e}")))?;
+    }
+}
+
+/// Video -> GIF: 12 fps, 480 px wide (never upscaled), one palette for the whole clip
+/// (palettegen + paletteuse in one decode pass; frames are held until the palette is known,
+/// bounded by 480 x h x 12 fps x duration).
+fn video_to_gif(
+    mut input: AVFormatContextInput,
+    output: Box<dyn Output>,
+    progress: &mut dyn Progress,
+) -> Result<Outcome, EngineError> {
+    use rsmpeg::avfilter::AVFilterGraph;
+    let index = match input.find_best_stream(ffi::AVMEDIA_TYPE_VIDEO) {
+        Ok(Some((i, _))) => i,
+        _ => return Err(EngineError::new(ErrorCode::NoStream, "no video stream")),
+    };
+    let (mut dec, _) = open_video_decoder(&input, index)?;
+    let st = &input.streams()[index];
+    let tb = st.time_base;
+    let rot = match rotation(&st.codecpar()) {
+        90 => "transpose=clock,",
+        180 => "hflip,vflip,",
+        270 => "transpose=cclock,",
+        _ => "",
+    };
+    let sar = if rational_ok(dec.sample_aspect_ratio) { dec.sample_aspect_ratio } else { ra(1, 1) };
+    let graph_spec = format!(
+        "buffer@in=video_size={w}x{h}:pix_fmt={fmt}:time_base={tn}/{td}:pixel_aspect={sn}/{sd},\
+         {rot}fps=12,scale=w='min(480\\,iw)':h=-1:flags=lanczos,split[a][b];\
+         [a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a,buffersink@out",
+        w = dec.width,
+        h = dec.height,
+        fmt = dec.pix_fmt,
+        tn = tb.num,
+        td = tb.den,
+        sn = sar.num,
+        sd = sar.den,
+    );
+    let graph_spec = std::ffi::CString::new(graph_spec).expect("no NUL");
+    let graph = AVFilterGraph::new();
+    graph.parse_ptr(&graph_spec, None, None).map_err(err(ErrorCode::EngineMissing, "GIF filter graph"))?;
+    graph.config().map_err(err(ErrorCode::EngineMissing, "GIF filter graph"))?;
+    let (gw, gh, gtb) = {
+        let sink = graph
+            .get_filter(c"buffersink@out")
+            .ok_or_else(|| EngineError::new(ErrorCode::EngineMissing, "buffersink missing"))?;
+        (sink.get_w(), sink.get_h(), sink.get_time_base())
+    };
+
+    let gif = AVCodec::find_encoder_by_name(c"gif")
+        .ok_or_else(|| EngineError::new(ErrorCode::EngineMissing, "FFmpeg built without the gif encoder"))?;
+    let mut enc = AVCodecContext::new(&gif);
+    // SAFETY: plain fields on an unopened codec context.
+    unsafe {
+        let c = enc.as_mut_ptr();
+        (*c).width = gw;
+        (*c).height = gh;
+        (*c).pix_fmt = ffi::AV_PIX_FMT_PAL8;
+        (*c).time_base = gtb;
+    }
+    enc.open(None).map_err(err(ErrorCode::EngineMissing, "open gif encoder"))?;
+    let (mut out, write_errors) = open_output(c"gif", output)?;
+    {
+        let mut o = out.new_stream();
+        o.set_codecpar(enc.extract_codecpar());
+        o.set_time_base(enc.time_base);
+    }
+    out.write_header(&mut None).map_err(|e| {
+        EngineError::new(write_errors.code_or(ErrorCode::IoError), format!("write header: {e}"))
+    })?;
+    let out_tb = out.streams()[0].time_base;
+
+    // SAFETY: plain field reads.
+    let (duration, start) = unsafe { ((*input.as_ptr()).duration, (*input.as_ptr()).start_time) };
+    let total_s = if duration > 0 { duration as f64 / ffi::AV_TIME_BASE as f64 } else { 0.0 };
+    let start_s = if start != ffi::AV_NOPTS_VALUE { start as f64 / ffi::AV_TIME_BASE as f64 } else { 0.0 };
+    let mut last_pct = 0.0f32;
+    let mut decoded_any = false;
+    let mut last_pts: Option<i64> = None;
+
+    // Decoder -> buffer source; buffer sink -> encoder. `None` packet = flush everything.
+    let mut step = |pkt: Option<&AVPacket>,
+                    dec: &mut AVCodecContext,
+                    enc: &mut AVCodecContext,
+                    out: &mut AVFormatContextOutput|
+     -> Result<(), EngineError> {
+        if dec.send_packet(pkt).is_err() && pkt.is_some() {
+            return Ok(()); // damaged packet
+        }
+        loop {
+            let mut frame = match dec.receive_frame() {
+                Ok(f) => f,
+                Err(_) => break,
+            };
+            decoded_any = true;
+            let pts = frame.best_effort_timestamp;
+            let pts = if pts == ffi::AV_NOPTS_VALUE { last_pts.map_or(0, |p| p + 1) } else { pts };
+            if last_pts.is_some_and(|l| pts <= l) {
+                continue;
+            }
+            last_pts = Some(pts);
+            frame.set_pts(pts);
+            if total_s > 0.0 {
+                let t = pts as f64 * tb.num as f64 / tb.den as f64;
+                // Decoding is most of the work; the palette pass at the end is quick.
+                let p = (((t - start_s) / total_s) * 95.0).clamp(0.0, 95.0) as f32;
+                if p - last_pct >= 1.0 {
+                    last_pct = p;
+                    progress.percent(p);
+                }
+            }
+            let mut src = graph.get_filter(c"buffer@in").expect("buffer source");
+            src.buffersrc_add_frame(Some(frame), None).map_err(err(ErrorCode::CorruptFile, "GIF filter"))?;
+        }
+        if pkt.is_none() {
+            let mut src = graph.get_filter(c"buffer@in").expect("buffer source");
+            src.buffersrc_add_frame(None, None).map_err(err(ErrorCode::CorruptFile, "GIF filter"))?;
+        }
+        let mut sink = graph.get_filter(c"buffersink@out").expect("buffer sink");
+        loop {
+            match sink.buffersink_get_frame(None) {
+                Ok(mut f) => {
+                    // SAFETY: plain field; let the encoder pick frame types.
+                    unsafe { (*f.as_mut_ptr()).pict_type = ffi::AV_PICTURE_TYPE_NONE };
+                    enc.send_frame(Some(&f)).map_err(err(ErrorCode::IoError, "encode gif"))?;
+                    write_packets_to(enc, out, 0, out_tb, &write_errors)?;
+                }
+                Err(RsmpegError::BufferSinkDrainError | RsmpegError::BufferSinkEofError) => break,
+                Err(e) => return Err(EngineError::new(ErrorCode::CorruptFile, format!("GIF filter: {e}"))),
+            }
+        }
+        Ok(())
+    };
+    while let Some(pkt) = input.read_packet().map_err(err(ErrorCode::CorruptFile, "read"))? {
+        if pkt.stream_index as usize == index {
+            step(Some(&pkt), &mut dec, &mut enc, &mut out)?;
+        }
+    }
+    step(None, &mut dec, &mut enc, &mut out)?;
+    if !decoded_any {
+        return Err(EngineError::new(ErrorCode::CorruptFile, "no video frame could be decoded"));
+    }
+    enc.send_frame(None).map_err(err(ErrorCode::IoError, "gif encoder flush"))?;
+    write_packets_to(&mut enc, &mut out, 0, out_tb, &write_errors)?;
+    out.write_trailer().map_err(|e| {
+        EngineError::new(write_errors.code_or(ErrorCode::IoError), format!("write trailer: {e}"))
+    })?;
+    progress.percent(100.0);
+    let mut method = format!("encode (gif: {gw}x{gh}, 12 fps)");
+    if total_s > GIF_WARN_S {
+        method.push_str(&format!(" warning: {total_s:.0} s long, GIFs this long are big files"));
+    }
+    Ok(Outcome { method })
+}
+
+/// Animated GIF/WebP -> video (MP4/MKV/MOV: H.264, WebM: AV1). Frames come from libvips
+/// (transparency flattened on white); each keeps its own display time.
+pub fn convert_animation(
+    input: Box<dyn Input>,
+    detected: Detected,
+    target: Format,
+    options: &Options,
+    output: Box<dyn Output>,
+    progress: &mut dyn Progress,
+) -> Result<Outcome, EngineError> {
+    init();
+    let mux = muxer(target).ok_or_else(|| {
+        EngineError::new(ErrorCode::UnsupportedFormat, format!("{target:?} is not a video target"))
+    })?;
+    let anim = crate::image::animation(input, detected.format, options)?;
+    let n = anim.delays_ms.len();
+    let total_ms: i64 = anim.delays_ms.iter().map(|d| *d as i64).sum();
+    let fps = ((n as f64 * 1000.0 / total_ms.max(1) as f64).round() as i32).clamp(1, 60);
+    let spec = EncodeSpec {
+        width: anim.width,
+        height: anim.height,
+        time_base: ra(1, 1000),
+        fps: ra(fps, 1),
+        sample_aspect_ratio: ra(1, 1),
+        source_bitrate: 0,
+        colour: None,
+    };
+    let (mut out, write_errors) = open_output(mux, output)?;
+    let global_header = out.oformat().flags & ffi::AVFMT_GLOBALHEADER as i32 != 0;
+    let (mut enc, name) = open_video_encoder(&spec, target, global_header)?;
+    {
+        let mut o = out.new_stream();
+        o.set_codecpar(enc.extract_codecpar());
+        o.set_time_base(enc.time_base);
+    }
+    out.write_header(&mut None).map_err(|e| {
+        EngineError::new(write_errors.code_or(ErrorCode::IoError), format!("write header: {e}"))
+    })?;
+    let out_tb = out.streams()[0].time_base;
+
+    let (w, h) = (anim.width, anim.height);
+    let mut sws = SwsContext::get_context(
+        w,
+        h,
+        ffi::AV_PIX_FMT_RGB24,
+        enc.width,
+        enc.height,
+        ffi::AV_PIX_FMT_YUV420P,
+        ffi::SWS_BILINEAR,
+        None,
+        None,
+        None,
+    )
+    .ok_or_else(|| EngineError::new(ErrorCode::EngineMissing, "swscale context"))?;
+    let frame_bytes = w as usize * h as usize * 3;
+    let mut t: i64 = 0;
+    // Frame start (ms) -> display time (ms): packets get their frame's duration.
+    let mut durations: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    for (i, delay) in anim.delays_ms.iter().enumerate() {
+        let mut rgb = AVFrame::new();
+        rgb.set_format(ffi::AV_PIX_FMT_RGB24);
+        rgb.set_width(w);
+        rgb.set_height(h);
+        rgb.alloc_buffer().map_err(err(ErrorCode::IoError, "frame"))?;
+        let src = &anim.rgb[i * frame_bytes..(i + 1) * frame_bytes];
+        let stride = rgb.linesize[0] as usize;
+        for y in 0..h as usize {
+            let row = &src[y * w as usize * 3..(y + 1) * w as usize * 3];
+            // SAFETY: the frame buffer has `h` rows of `linesize[0]` >= w * 3 bytes.
+            unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), rgb.data[0].add(y * stride), row.len()) };
+        }
+        let mut yuv = AVFrame::new();
+        yuv.set_format(ffi::AV_PIX_FMT_YUV420P);
+        yuv.set_width(enc.width);
+        yuv.set_height(enc.height);
+        yuv.alloc_buffer().map_err(err(ErrorCode::IoError, "frame"))?;
+        sws.scale_frame(&rgb, 0, h, &mut yuv).map_err(err(ErrorCode::CorruptFile, "scale"))?;
+        yuv.set_pts(t);
+        // SAFETY: plain fields.
+        unsafe { (*yuv.as_mut_ptr()).duration = *delay as i64 };
+        durations.insert(t, *delay as i64);
+        t += *delay as i64;
+        enc.send_frame(Some(&yuv)).map_err(err(ErrorCode::IoError, "encode video"))?;
+        write_packets_timed(&mut enc, &mut out, 0, out_tb, &write_errors, &mut |p| durations.remove(&p))?;
+        progress.percent(((i + 1) as f32 / n as f32 * 99.0).min(99.0));
+    }
+    enc.send_frame(None).map_err(err(ErrorCode::IoError, "video encoder flush"))?;
+    write_packets_timed(&mut enc, &mut out, 0, out_tb, &write_errors, &mut |p| durations.remove(&p))?;
+    out.write_trailer().map_err(|e| {
+        EngineError::new(write_errors.code_or(ErrorCode::IoError), format!("write trailer: {e}"))
+    })?;
+    progress.percent(100.0);
+    Ok(Outcome { method: format!("encode (video: {}, {n} frames)", name.to_string_lossy()) })
+}
+
 pub fn convert(
     input: Box<dyn Input>,
     detected: Detected,
@@ -496,19 +862,23 @@ pub fn convert(
 ) -> Result<Outcome, EngineError> {
     use khepri_core::Category;
     match detected.format.category() {
-        Category::Video if target != Format::Gif => {}
+        Category::Video => {}
         Category::Audio => return Err(EngineError::new(ErrorCode::NoStream, "audio file has no video")),
         _ => {
             return Err(EngineError::new(
-                ErrorCode::EngineMissing,
-                "GIF and animated-image conversion arrive in phase 3 step 4",
+                ErrorCode::UnsupportedFormat,
+                format!("{:?} is not a video", detected.format),
             ));
         }
     }
     init();
-    let mux = muxer(target).ok_or_else(|| {
-        EngineError::new(ErrorCode::UnsupportedFormat, format!("{target:?} is not a video target"))
-    })?;
+    let mux = if target == Format::Gif {
+        c"gif"
+    } else {
+        muxer(target).ok_or_else(|| {
+            EngineError::new(ErrorCode::UnsupportedFormat, format!("{target:?} is not a video target"))
+        })?
+    };
     let dmx = demuxer(detected.format).ok_or_else(|| {
         EngineError::new(ErrorCode::UnsupportedFormat, format!("no demuxer for {:?}", detected.format))
     })?;
@@ -520,6 +890,9 @@ pub fn convert(
         .open()
         .map_err(err(ErrorCode::CorruptFile, "open"))?;
     require_streams(&input)?;
+    if target == Format::Gif {
+        return video_to_gif(input, output, progress);
+    }
 
     let actions = plan(&input, mux, target)?;
     // Never copy a stream we can't describe: if FFmpeg couldn't learn a video stream's size

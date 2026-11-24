@@ -240,6 +240,43 @@ fn vips_save(img: &VipsImage, target: Format, output: Box<dyn Output>) -> Result
     saved.map_err(|e| EngineError::new(write_errors.code_or(ErrorCode::CorruptFile), format!("save: {e}")))
 }
 
+/// Every frame of an animated GIF/WebP as packed 8-bit RGB (transparency flattened on white),
+/// for encoding to video (`video.rs`).
+pub(crate) struct Animation {
+    pub width: i32,
+    pub height: i32,
+    /// `frames` images of `width * height * 3` bytes, one after another.
+    pub rgb: Vec<u8>,
+    /// Display time of each frame in milliseconds.
+    pub delays_ms: Vec<i32>,
+}
+
+/// Browsers show frames with a delay of 10 ms or less for 100 ms; so do we.
+const DEFAULT_DELAY_MS: i32 = 100;
+
+pub(crate) fn animation(
+    input: Box<dyn Input>,
+    format: Format,
+    options: &Options,
+) -> Result<Animation, EngineError> {
+    init()?;
+    let img = vips_load(input, format, true)?;
+    let frames = img.get_n_pages().max(1);
+    let height = img.get_page_height();
+    let width = img.get_width();
+    check_size(width as u64, height as u64, frames as u64, options)?;
+    let img = in_memory(&img)?;
+    let delays = img.get_array_int("delay").unwrap_or_default();
+    let rgb = to_rgb8(&img, 3)?;
+    let delays_ms = (0..frames as usize)
+        .map(|i| delays.get(i).copied().filter(|d| *d > 10).unwrap_or(DEFAULT_DELAY_MS))
+        .collect();
+    if rgb.len() != width as usize * height as usize * 3 * frames as usize {
+        return Err(EngineError::new(ErrorCode::CorruptFile, "animation frames have uneven sizes"));
+    }
+    Ok(Animation { width, height, rgb, delays_ms })
+}
+
 pub fn convert(
     input: Box<dyn Input>,
     detected: Detected,

@@ -29,10 +29,9 @@ fn expect(d: Detected, target: Format) -> Expect {
     use Category::*;
     match (d.format.category(), target.category()) {
         (Image, _) if target == Format::Pdf => Expect::Missing,
-        (Image, Video) => Expect::Missing, // animated image -> video: encoder phase 3
+        (Image, Video) => Expect::Ok, // animated image -> video (matrix offers it only for animated)
         (Image, Image) => Expect::Ok,
         (Audio, Audio) | (Video, Audio) => Expect::Ok,
-        (Video, _) if target == Format::Gif => Expect::Missing,
         (Video, Video) => Expect::Ok,     // remux, else encode (phase 3)
         (Document, _) => Expect::Missing, // document engine: phase 6
         _ => Expect::Ok,
@@ -99,7 +98,7 @@ fn check(c: &Case) -> Result<String, String> {
     let must_remux = MUST_REMUX.iter().any(|(f, t)| *f == file_name && *t == c.target);
     let want = if must_remux {
         Expect::Ok
-    } else if (file_name.starts_with("zero-length.") && c.target != Format::Gif)
+    } else if file_name.starts_with("zero-length.")
         || (file_name == "no-audio.mp4" && c.target.category() == Category::Audio)
     {
         Expect::NoStream
@@ -143,6 +142,14 @@ fn check(c: &Case) -> Result<String, String> {
         return Err("mtime not copied".into());
     }
     match c.target.category() {
+        // Video -> GIF: animated, 480 px wide at most (never upscaled).
+        Category::Image if c.detected.format.category() == Category::Video => {
+            let animated = detect(&out_bytes, None).is_some_and(|d| d.animated);
+            let Some((w, _)) = image_dims(&output) else { return Err("dims unreadable".into()) };
+            if !animated || w > 480 {
+                return Err(format!("GIF animated={animated} width={w}"));
+            }
+        }
         Category::Image => {
             let (Some(src_dims), Some(out_dims)) = (image_dims(&src), image_dims(&output)) else {
                 return Err("dims unreadable".into());
@@ -155,6 +162,14 @@ fn check(c: &Case) -> Result<String, String> {
             };
             if !ok {
                 return Err(format!("dims {src_dims:?} -> {out_dims:?}"));
+            }
+        }
+        // Animated image -> video: FFmpeg can't read animated WebP, so the source duration
+        // comes from FFmpeg only for GIF; WebP outputs just need a video of some length.
+        Category::Video if c.detected.format == Format::WebP => {
+            let Some((ov, _, od)) = probe_av(&output) else { return Err("probe failed".into()) };
+            if !ov || od <= 0.0 {
+                return Err(format!("video={ov} duration={od:.2}"));
             }
         }
         Category::Audio | Category::Video => {

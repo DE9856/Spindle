@@ -149,8 +149,13 @@ pub fn built(input: Detected, target: Format) -> bool {
     match (input.format.category(), target.category()) {
         (Image, Image) => true,
         (Audio | Video, Audio) => true,
+        // Remux, else encode.
         (Video, Video) => true,
-        // video -> GIF and animated image -> video (phase 3), image -> PDF (phase 9), docs (6)
+        // Video -> GIF (palettegen/paletteuse).
+        (Video, Image) => target == Format::Gif,
+        // Animated GIF/WebP -> video (frames from libvips).
+        (Image, Video) => input.animated,
+        // image -> PDF (phase 9), docs (6)
         _ => false,
     }
 }
@@ -173,6 +178,9 @@ pub fn convert(
     }
     if target.category() == Audio && matches!(detected.format.category(), Audio | Video) {
         return audio::convert(input, detected, target, options, output, progress);
+    }
+    if detected.format.category() == Image && detected.animated && target.category() == Video {
+        return video::convert_animation(input, detected, target, options, output, progress);
     }
     if target.category() == Video || (target == Format::Gif && detected.format.category() == Video) {
         return video::convert(input, detected, target, options, output, progress);

@@ -814,6 +814,8 @@ impl Helper {
             .stderr(Stdio::piped())
             // Stdin stays open while the job runs; closing it is the stop request (all OSes).
             .env("KHEPRI_STOP_ON_EOF", "1")
+            // SVT-AV1 logs to stderr itself (not via FFmpeg); errors only.
+            .env("SVT_LOG", "1")
             .envs(cfg.worker_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         khepri_platform::hide_window(&mut std_cmd);
         let mut cmd = Command::from(std_cmd);

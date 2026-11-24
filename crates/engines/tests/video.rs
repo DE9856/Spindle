@@ -178,10 +178,7 @@ fn video_to_audio_extracts_the_track() {
 }
 
 #[test]
-fn gif_and_corrupt_inputs() {
-    let e = run(fixture("clip.mp4"), "clip.mp4", Format::Gif).unwrap_err();
-    assert_eq!(e.code, ErrorCode::EngineMissing);
-
+fn corrupt_inputs() {
     let mp4 = fixture("clip.mp4");
     let e = run(mp4[..mp4.len() / 2].to_vec(), "half.mp4", Format::Mkv).unwrap_err();
     assert_eq!(e.code, ErrorCode::CorruptFile, "moov at the end is gone: {e}");
@@ -190,4 +187,41 @@ fn gif_and_corrupt_inputs() {
     junk.extend_from_slice(&[0x33; 2000]);
     let e = run(junk, "junk.mkv", Format::Mp4).unwrap_err();
     assert!(matches!(e.code, ErrorCode::CorruptFile | ErrorCode::NoStream), "{e}");
+}
+
+fn image_fixture(name: &str) -> Vec<u8> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/images").join(name);
+    std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e} (run scripts/make-fixtures)", p.display()))
+}
+
+#[test]
+fn video_to_gif_is_animated_480_wide_at_most() {
+    let src = fixture("clip.mp4");
+    let (gif, method) = run(src.clone(), "clip.mp4", Format::Gif).unwrap();
+    assert!(method.starts_with("encode (gif:") && method.contains("12 fps"), "{method}");
+    let d = detect(&gif, None).unwrap();
+    assert_eq!((d.format, d.animated), (Format::Gif, true));
+    let (w, h) = dims(&gif);
+    let (sw, sh) = dims(&src);
+    assert!(w == sw.min(480), "{w} vs source {sw}");
+    // Aspect kept (±1 px rounding).
+    assert!((h as f64 - sh as f64 * w as f64 / sw as f64).abs() <= 1.0, "{w}x{h} from {sw}x{sh}");
+}
+
+#[test]
+fn animated_images_become_video() {
+    for file in ["animated.gif", "animated.webp"] {
+        let src = image_fixture(file);
+        for (target, codec) in [(Format::Mp4, "h264"), (Format::WebM, "av1"), (Format::Mkv, "h264")] {
+            let (out, method) =
+                run(src.clone(), file, target).unwrap_or_else(|e| panic!("{file} -> {target:?}: {e}"));
+            assert!(method.contains("frames"), "{method}");
+            assert_eq!(detect(&out, None).unwrap().format, target, "{file}");
+            let (codecs, d) = probe(&out);
+            assert_eq!(codecs, [codec], "{file} -> {target:?}");
+            assert!(d > 0.0, "{file} -> {target:?}: duration {d}");
+            let (w, h) = dims(&out);
+            assert!(w % 2 == 0 && h % 2 == 0 && w > 0, "{w}x{h}");
+        }
+    }
 }
