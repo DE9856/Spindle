@@ -1,7 +1,7 @@
 # CI gates from CLAUDE.md: fmt --check, clippy -D warnings, tests, cargo audit, cargo deny.
 # fedora: everything. windows-core: the crates without C libraries (core, platform, helper)
 # on real Windows. windows-full: the whole build with vcpkg libarchive, prebuilt libvips and
-# the minimal FFmpeg built with MSVC; experimental (continue-on-error) until it passes once.
+# the minimal FFmpeg built with MSVC. All three are required: a red job fails the run.
 name: CI
 
 on:
@@ -99,7 +99,6 @@ jobs:
 
   windows-full:
     runs-on: windows-latest
-    continue-on-error: true # experimental until it is green once (PLAN step 12)
     timeout-minutes: 150
     env:
       # Pinned libvips "web" build (LGPL; its libimagequant is the BSD-2 v2.4.1 fork, not the
@@ -107,14 +106,23 @@ jobs:
       VIPS_VERSION: "8.18.7"
       VIPS_SHA256: "3a122eb3d588690008216f786338e2f9329dba3c3c2768b5933cf7299d549241"
       VCPKG_TRIPLET: x64-windows
+      # Pinned vcpkg ports: dav1d 1.5.5 (1.5.4's MSVC stdatomic.h breaks on MSVC 14.52:
+      # "__has_include_next is not defined"). The runner image's own C:\vcpkg lags behind.
+      VCPKG_COMMIT: 74f5ea45ca78988784b810ad9bbb148ea7ff76d8
     steps:
       - uses: actions/checkout@v4
+
+      - name: vcpkg pin
+        run: |
+          git -C C:\vcpkg fetch --quiet origin $env:VCPKG_COMMIT
+          git -C C:\vcpkg checkout --quiet $env:VCPKG_COMMIT
+          C:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
 
       - name: vcpkg cache
         uses: actions/cache@v4
         with:
           path: C:\vcpkg\installed
-          key: vcpkg-${{ runner.os }}-libarchive-lame-opus-vorbis-openh264-svtav1-dav1d-vpl-amf-v3
+          key: vcpkg-${{ runner.os }}-${{ env.VCPKG_COMMIT }}-libarchive-lame-opus-vorbis-openh264-svtav1-dav1d-vpl-amf-v4
 
       - name: vcpkg (libarchive, lame, opus, vorbis, openh264, svt-av1, dav1d, libvpl, amd-amf)
         run: >

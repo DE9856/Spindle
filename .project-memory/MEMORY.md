@@ -13,10 +13,10 @@ Status: Phase 1 + 2 done (2026-11-23). Phase 3 current. App crate still a stub. 
 - Done: Fedora runbook (`fedora.md`) 1-8 on 2026-11-24: FFmpeg rebuilt, tests green, NVENC ok, bench in `perf.md`.
 - In progress (uncommitted): 5 new fixtures in `tests/fixtures/video/`; AVI no-B-frames fix in `crates/engines/src/video.rs`; memory updates.
 - Next:
-  1. User commits + pushes; check CI on all 3 jobs (`gh run list`).
-  2. User right-clicks an MP4 and a GIF in GNOME Files: new video targets offered (`khepri menu install` + `nautilus -q` if stale).
-  3. Then PLAN step 9: CLAUDE.md Current -> phase 4, archive PLAN.md to `history/plan-<date>-phase3.md`.
-- Blockers / open questions: AVI loses rotation (`design.md`); windows-full `continue-on-error` (make blocking?); `__pycache__` .pyc to drop; NVENC 0.25 s start-up for short clips.
+  1. d7a45ed pushed: fedora + windows-core green; windows-full red (dav1d vs MSVC 14.52, hidden by continue-on-error). Fix uncommitted in `ci.yml` (vcpkg pin; windows-full now required, no continue-on-error): user commits + pushes, check `gh run view`.
+  2. GNOME menu check done (all OK). Explorer new-pairs check: next time on Windows (`windows.md`), not blocking.
+  3. Once windows-full is green, PLAN step 9: CLAUDE.md Current -> phase 4, archive PLAN.md to `history/plan-<date>-phase3.md`.
+- Blockers / open questions: AVI loses rotation (`design.md`); `__pycache__` .pyc to drop; NVENC 0.25 s start-up for short clips.
 - Updated: 2026-11-24 by Claude (Fedora).
 
 ## Rules & gotchas
