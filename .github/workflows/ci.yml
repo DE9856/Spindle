@@ -116,10 +116,11 @@ jobs:
           path: C:\vcpkg\installed
           key: vcpkg-${{ runner.os }}-libarchive-lame-opus-vorbis-openh264-svtav1-vpl-amf-v2
 
-      - name: vcpkg (libarchive, lame, opus, vorbis)
+      - name: vcpkg (libarchive, lame, opus, vorbis, openh264, svt-av1, libvpl, amd-amf)
         run: >
           C:\vcpkg\vcpkg.exe install --triplet $env:VCPKG_TRIPLET
           "libarchive[bzip2,lz4,lzma,zstd,crypto]" mp3lame opus libvorbis
+          openh264 svt-av1 libvpl amd-amf
 
       - name: libvips (prebuilt web build, pinned by SHA-256)
         shell: pwsh
