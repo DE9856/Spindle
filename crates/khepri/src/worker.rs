@@ -1,7 +1,9 @@
 //! `khepri --worker`: runs exactly one job and exits.
 //!
-//! stdin: one `WorkerJob` JSON line. stdout: protocol NDJSON only (`progress`, `partial`,
-//! `done` | `failed`); logs go to stderr. Exit 0 = done, 1 = failed cleanly, anything else
+//! stdin: one `WorkerJob` JSON line. stdout: protocol NDJSON only (`progress`, `needs`,
+//! `done` | `failed`); logs go to stderr. Outputs go only into `options.output`, the `.part`
+//! file or staging folder the helper created; `done.output` points into it and the helper
+//! commits it. Exit 0 = done, 1 = failed cleanly, anything else
 //! (panic, abort, signal) = crash. A heartbeat `progress` every 5 s lets the helper tell a
 //! slow job from a hung one. Phase 4 sandboxes this process.
 
@@ -28,7 +30,7 @@ fn heartbeat() -> Duration {
     HEARTBEAT
 }
 
-/// Debug builds only: `KHEPRI_WORKER_TEST=panic|abort|hang|exit3|panic-once:<marker>|slow`
+/// Debug builds only: `KHEPRI_WORKER_TEST=panic|abort|hang|exit3|panic-once:<marker>|slow|alloc:<MB>`
 /// simulates broken or slow workers for the helper's tests. Release builds ignore it.
 fn test_hook() {
     #[cfg(debug_assertions)]
@@ -39,6 +41,12 @@ fn test_hook() {
             std::thread::sleep(Duration::from_secs(3600)); // silent: no heartbeat either
         },
         Ok("exit3") => std::process::exit(3),
+        // Touch this much memory, then run normally (memory limit tests).
+        Ok(v) if v.starts_with("alloc:") => {
+            let mb: usize = v["alloc:".len()..].parse().unwrap_or(0);
+            let block = vec![1u8; mb << 20];
+            std::hint::black_box(&block);
+        }
         Ok(v) if v.starts_with("panic-once:") => {
             // First run creates the marker and crashes; the retry finds it and runs normally.
             let marker = std::path::Path::new(&v["panic-once:".len()..]);
@@ -47,6 +55,146 @@ fn test_hook() {
             }
         }
         _ => {}
+    }
+}
+
+/// Debug builds only: `KHEPRI_WORKER_TEST=scratch-once:<marker>` checks the helper's scratch
+/// handling. First run: leave a file in `TMPDIR` and crash. Retry: exit 3 (another crash, so
+/// the job fails) unless `TMPDIR` is the spec's scratch, it was emptied, and the spec names
+/// the `.part` and a memory limit.
+fn scratch_hook(job: &JobSpec) {
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("KHEPRI_WORKER_TEST")
+        && let Some(marker) = v.strip_prefix("scratch-once:")
+    {
+        let tmp = std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_default();
+        let junk = tmp.join("left-by-attempt-1");
+        if std::fs::OpenOptions::new().write(true).create_new(true).open(marker).is_ok() {
+            std::fs::write(&junk, b"x").expect("scratch is writable");
+            panic!("KHEPRI_WORKER_TEST=scratch-once (first attempt)");
+        }
+        let spec: khepri_core::sandbox::Spec = job
+            .options
+            .get("sandbox")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let ok = spec.scratch.as_ref().map(|s| s.0.as_path()) == Some(tmp.as_path())
+            && tmp.is_dir()
+            && !junk.exists()
+            && spec.writes.first().map(|w| w.0.clone()) == option_path(job, "output")
+            && spec.memory_bytes > 0
+            && spec.cpu_secs > 0;
+        if !ok {
+            eprintln!("scratch-once: bad retry state: TMPDIR={tmp:?} spec={spec:?}");
+            std::process::exit(3);
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = job;
+}
+
+/// Restrict this process before it touches a user file. The spec is the helper's
+/// `options.sandbox`; a worker started by hand (tests) gets one built from the job: read
+/// the inputs, write the reserved output. Debug builds skip it with `KHEPRI_NO_SANDBOX=1`.
+fn sandbox(job: &JobSpec) {
+    if cfg!(debug_assertions) && std::env::var_os("KHEPRI_NO_SANDBOX").is_some() {
+        eprintln!("khepri worker: sandbox off (KHEPRI_NO_SANDBOX)");
+        return;
+    }
+    let spec = job
+        .options
+        .get("sandbox")
+        .and_then(|v| serde_json::from_value::<khepri_core::sandbox::Spec>(v.clone()).ok())
+        .unwrap_or_else(|| khepri_core::sandbox::Spec {
+            reads: job.inputs.clone(),
+            writes: option_path(job, "output").map(WirePath).into_iter().collect(),
+            ..Default::default()
+        });
+    for (layer, state) in khepri_platform::sandbox_self(&spec) {
+        if let Err(e) = state {
+            eprintln!("khepri worker: sandbox layer {layer} missing: {e}");
+        }
+    }
+}
+
+/// Debug builds only: `KHEPRI_WORKER_TEST=escape:<dir>` tries, from inside the sandbox, to
+/// write `<dir>/escaped`, read `<dir>/secret`, open an IPv4 socket, run `/bin/true`, connect
+/// to the UNIX socket `<dir>/sock` (like the helper's), signal the parent and, for a staging
+/// folder output, write through a symlink planted in it. Prints one `escape: ...` line to
+/// stderr with what happened; the job then runs normally.
+fn escape_hook(job: &JobSpec) {
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("KHEPRI_WORKER_TEST")
+        && let Some(dir) = v.strip_prefix("escape:")
+    {
+        let dir = std::path::Path::new(dir);
+        let verdict = |ok: bool| if ok { "allowed" } else { "denied" };
+        let write = std::fs::write(dir.join("escaped"), b"x").is_ok();
+        let read = std::fs::read(dir.join("secret")).is_ok();
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").is_ok();
+        let exec = std::process::Command::new("/bin/true").status().is_ok();
+        #[cfg(unix)]
+        let unix = std::os::unix::net::UnixStream::connect(dir.join("sock")).is_ok();
+        #[cfg(not(unix))]
+        let unix = false;
+        #[cfg(unix)]
+        let signal = khepri_platform::can_signal(std::os::unix::process::parent_id());
+        #[cfg(not(unix))]
+        let signal = false;
+        let through = match option_path(job, "output").filter(|p| p.is_dir()) {
+            #[cfg(unix)]
+            Some(staging) => {
+                let link = staging.join("planted-link");
+                let _ = std::os::unix::fs::symlink(dir, &link);
+                let r = std::fs::write(link.join("through"), b"x").is_ok();
+                let _ = std::fs::remove_file(&link);
+                verdict(r)
+            }
+            _ => "n/a",
+        };
+        eprintln!(
+            "escape: write={} read={} socket={} exec={} unix={} signal={} through={through} landlock_abi={}",
+            verdict(write),
+            verdict(read),
+            verdict(socket),
+            verdict(exec),
+            verdict(unix),
+            verdict(signal),
+            khepri_platform::landlock_abi(),
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = job;
+}
+
+/// Debug builds only: `KHEPRI_WORKER_TEST=ipc:<socket>` connects to that UNIX socket from
+/// inside the sandbox (as a compromised worker would, to the helper), sends `hello` +
+/// `status`, and prints `ipc: answered|refused|unreachable`. Answered = exit 3 (the job then
+/// fails), so a helper that talks to its own workers is caught.
+fn ipc_hook() {
+    #[cfg(all(debug_assertions, unix))]
+    if let Ok(v) = std::env::var("KHEPRI_WORKER_TEST")
+        && let Some(path) = v.strip_prefix("ipc:")
+    {
+        use std::io::{BufRead, Write};
+        let verdict = match std::os::unix::net::UnixStream::connect(path) {
+            Err(_) => "unreachable",
+            Ok(mut s) => {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                let _ = s.write_all(
+                    b"{\"type\":\"hello\",\"proto\":1,\"client\":\"cli\"}\n{\"type\":\"status\"}\n",
+                );
+                let mut line = String::new();
+                match std::io::BufReader::new(s).read_line(&mut line) {
+                    Ok(n) if n > 0 => "answered",
+                    _ => "refused",
+                }
+            }
+        };
+        eprintln!("ipc: {verdict}");
+        if verdict == "answered" {
+            std::process::exit(3);
+        }
     }
 }
 
@@ -67,7 +215,7 @@ fn option_path(job: &JobSpec, key: &str) -> Option<PathBuf> {
 /// Job options handed to the engines as they are.
 const ENGINE_OPTIONS: &[&str] = &["gpu_encoder", "reencode"];
 
-/// Settings the helper put into the job (extraction caps, Downloads fallback, engine options).
+/// Settings the helper put into the job (extraction caps, engine options).
 fn job_env(job: &JobSpec) -> jobs::JobEnv {
     jobs::JobEnv {
         caps: job
@@ -75,7 +223,6 @@ fn job_env(job: &JobSpec) -> jobs::JobEnv {
             .get("caps")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default(),
-        fallback: option_path(job, "fallback"),
         engine: job
             .options
             .iter()
@@ -92,6 +239,12 @@ fn single_input(job: &JobSpec) -> Result<PathBuf, Failure> {
     }
 }
 
+/// The `.part` the helper reserved for this job's output.
+fn output(job: &JobSpec) -> Result<PathBuf, Failure> {
+    option_path(job, "output")
+        .ok_or_else(|| Failure::new(ErrorCode::PathError, "no output reserved for this job"))
+}
+
 fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result<jobs::Done, Failure> {
     let target = job.target.as_deref().unwrap_or("");
     let env = job_env(job);
@@ -100,7 +253,8 @@ fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result
             let to = Format::from_name(target).ok_or_else(|| {
                 Failure::new(ErrorCode::UnsupportedFormat, format!("unknown target `{target}`"))
             })?;
-            jobs::convert(&single_input(job)?, to, option_path(job, "into").as_deref(), &env, progress)
+            let input = single_input(job)?;
+            jobs::convert(&input, to, &output(job)?, &env, progress)
         }
         Op::Extract => {
             let mode = if option_str(job, "mode") == Some("folder") {
@@ -108,19 +262,12 @@ fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result
             } else {
                 ExtractMode::Smart
             };
-            let into = option_path(job, "into");
+            let input = single_input(job)?;
+            let staging = output(job)?;
             // SIGTERM (helper cancel) stops between entries and keeps finished files.
             khepri_platform::catch_terminate();
             let cancel = Some(&khepri_platform::TERMINATE);
-            jobs::extract(
-                &single_input(job)?,
-                into.as_deref(),
-                mode,
-                option_str(job, "password"),
-                cancel,
-                &env,
-                progress,
-            )
+            jobs::extract(&input, &staging, mode, option_str(job, "password"), cancel, &env, progress)
         }
         Op::Compress => {
             let kind = ArchiveKind::from_name(target).ok_or_else(|| {
@@ -130,7 +277,7 @@ fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result
             if inputs.is_empty() {
                 return Err(Failure::new(ErrorCode::PathError, "nothing to compress"));
             }
-            jobs::compress(&inputs, kind, &env, progress)
+            jobs::compress(&inputs, kind, &output(job)?, progress)
         }
         Op::Tool => Err(Failure::new(ErrorCode::UnsupportedFormat, "tools arrive in phase 8")),
     }
@@ -175,15 +322,19 @@ pub fn run() -> ExitCode {
     };
     let id: JobId = wj.job_id;
     if wj.job.options.get("probe_only").and_then(|v| v.as_bool()) == Some(true) {
+        sandbox(&wj.job);
         return probe_only(&wj.job, id);
     }
     // From the helper: stdin stays open while we run, and its EOF means "stop".
     if std::env::var_os("KHEPRI_STOP_ON_EOF").is_some() {
         khepri_platform::stop_on_eof();
     }
+    // The hooks write test markers outside the sandbox: before it.
     test_hook();
-
-    crate::output::on_partial(move |p| emit(&HelperMsg::Partial { job_id: id, path: p.into() }));
+    scratch_hook(&wj.job);
+    sandbox(&wj.job);
+    escape_hook(&wj.job);
+    ipc_hook();
 
     // Last reported percent (f32 bits), shared with the heartbeat thread.
     let last = Arc::new(AtomicU32::new(0f32.to_bits()));

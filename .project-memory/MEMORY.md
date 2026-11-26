@@ -8,16 +8,15 @@ Spec: `CLAUDE.md` (authoritative day-to-day) + `docs/Khepri — Design Doc.pdf` 
 Status: Phases 1-3 done (3 on 2026-11-24). Phase 4 current. App crate still a stub. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (private); before going public see `design.md` Release checklist.
 
 ## Current work
-- Goal: Phase 4: sandboxed workers, timeouts, crash recovery (CLAUDE.md "Worker sandbox").
-- Plan: none yet; agree it with the user, then write `PLAN.md` (Phase 3 plan: `history/plan-2026-11-24-phase3.md`).
-- Done: Phase 3 closed 2026-11-24 (bb745fe); all 3 CI jobs green + required.
-- In progress: doc sweep uncommitted (perf/windows/fedora/design, CLAUDE.md).
+- Goal: Phase 4: sandboxed workers, helper-owned outputs, limits (CLAUDE.md "Worker sandbox").
+- Plan: `PLAN.md`, step 6 of 8 (steps 1-5, 7, 7b done 2026-11-26 except CI; 6 needs the Windows laptop).
+- Done: Phase 3 closed 2026-11-24 (bb745fe); doc sweep committed (35be540). Timeouts/retry/crash recovery already exist (Phase 2).
+- In progress: steps 1-5, 7, 7b uncommitted (files: `git status`; see `PLAN.md` step notes).
 - Next:
-  1. User commits the doc sweep.
-  2. Either laptop: draft Phase 4 plan with the user (read CLAUDE.md "Worker sandbox" + "Testing", design doc). Linux half only on Fedora, Job Objects only on Windows; shared parts anywhere.
-  3. On Windows: `windows.md` "Next time here" first.
-- Blockers / open questions: AVI loses rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc` ignored now; user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-24 by Claude (Fedora).
+  1. User commits steps 1-5, 7, 7b; push and check CI (Fedora container: which `tests/sandbox` checks run or skip?).
+  2. On Windows: `PLAN.md` step 6 (Job Object + low IL; stubs in `crates/platform/src/windows.rs` `sandbox_setup/confine/sandbox_self`). Step 7 (tests/sandbox, perf) can start on Fedora meanwhile.
+- Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc` ignored now; user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
+- Updated: 2026-11-26 by Claude (Fedora).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
@@ -32,7 +31,7 @@ Status: Phases 1-3 done (3 on 2026-11-24). Phase 4 current. App crate still a st
 - GPUs: Win = Intel Arc iGPU (QSV), Fedora = RTX 3050 Laptop (NVENC, no AV1 encode). Office COM available on Windows.
 
 ## Topics
-- `PLAN.md`: the current build plan (none until Phase 4 is planned); read before starting or finishing a step.
+- `PLAN.md`: the Phase 4 build plan; read before starting or finishing a step.
 - `windows.md`: Windows laptop setup, next-session checklist, manual checks. Read first on Windows.
 - `fedora.md`: Fedora laptop setup + notes. Read first on Fedora.
 - `perf.md`: Phase 1 speed measurements + bottlenecks. Read before perf work.

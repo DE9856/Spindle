@@ -4,7 +4,6 @@
 mod helper;
 mod jobs;
 mod limit;
-mod output;
 mod remote;
 mod report;
 mod worker;
@@ -229,7 +228,46 @@ struct Info {
     extractable: bool,
 }
 
-/// `khepri info` without files: which GPU encoders work (cached in `<state>/gpu.json`).
+/// `khepri --sandbox-check` (run by `khepri info`): set up the worker sandbox exactly as a
+/// helper + worker would, in this throwaway process, and print one JSON array of
+/// [`Layer`](khepri_core::sandbox::Layer)s.
+fn sandbox_check() -> ExitCode {
+    use khepri_core::sandbox::{Layer, Spec};
+    let setup = khepri_platform::sandbox_setup().map(|()| "ready".to_owned());
+    let mut layers = vec![Layer::from_result(khepri_platform::setup_layer_name(), &setup)];
+    layers.extend(
+        khepri_platform::sandbox_self(&Spec::default()).iter().map(|(n, r)| Layer::from_result(n, r)),
+    );
+    println!("{}", serde_json::to_string(&layers).expect("serializable"));
+    ExitCode::SUCCESS
+}
+
+/// Run [`sandbox_check`] in a child process (applying the sandbox is irreversible).
+fn sandbox_layers(exe: &Path) -> Vec<khepri_core::sandbox::Layer> {
+    let failed = |why: String| {
+        vec![khepri_core::sandbox::Layer { layer: "sandbox".into(), active: false, detail: why }]
+    };
+    let out = match std::process::Command::new(exe)
+        .arg("--sandbox-check")
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => return failed(format!("check did not start: {e}")),
+    };
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| failed(format!("check failed ({}): {e}", out.status)))
+}
+
+/// `khepri info --json` without files.
+#[derive(Serialize)]
+struct MachineInfo<'a> {
+    gpu: &'a khepri_core::gpu::GpuReport,
+    sandbox: &'a [khepri_core::sandbox::Layer],
+}
+
+/// `khepri info` without files: which GPU encoders work (cached in `<state>/gpu.json`) and
+/// which worker sandbox layers this machine has (checked live).
 fn gpu_info(rep: Reporter, reprobe: bool) -> bool {
     let exe = match std::env::current_exe() {
         Ok(p) => p,
@@ -240,8 +278,10 @@ fn gpu_info(rep: Reporter, reprobe: bool) -> bool {
     };
     let cache = khepri_platform::state_dir().map(|d| d.join("gpu.json"));
     let r = khepri_helper::gpu::report(&exe, cache.as_deref(), reprobe);
+    let sandbox = sandbox_layers(&exe);
     if rep.json {
-        println!("{}", serde_json::to_string(&r).expect("serializable"));
+        let info = MachineInfo { gpu: &r, sandbox: &sandbox };
+        println!("{}", serde_json::to_string(&info).expect("serializable"));
         return true;
     }
     println!("GPU encoders");
@@ -258,12 +298,29 @@ fn gpu_info(rep: Reporter, reprobe: bool) -> bool {
             (None, false) => println!("  {:<12} unavailable", e.encoder),
         }
     }
+    println!("Worker sandbox");
+    for l in &sandbox {
+        let state = if l.active { "active" } else { "MISSING" };
+        println!("  {:<13} {state}: {}", l.layer, l.detail);
+    }
+    if sandbox.iter().any(|l| !l.active) {
+        println!("  (jobs still run, with the layers that are active)");
+    }
     true
 }
 
 /// `khepri --gpu-probe` (run by [`khepri_helper::gpu`]): test-encode with every GPU encoder,
 /// print the results as one JSON array.
 fn gpu_probe() -> ExitCode {
+    // Reads no user file and writes nothing: the tightest sandbox (proves GPU drivers work
+    // under it). Debug builds skip it with `KHEPRI_NO_SANDBOX=1`.
+    if !(cfg!(debug_assertions) && std::env::var_os("KHEPRI_NO_SANDBOX").is_some()) {
+        for (layer, state) in khepri_platform::sandbox_self(&khepri_core::sandbox::Spec::default()) {
+            if let Err(e) = state {
+                eprintln!("khepri gpu probe: sandbox layer {layer} missing: {e}");
+            }
+        }
+    }
     println!("{}", serde_json::to_string(&khepri_engines::gpu::probe()).expect("serializable"));
     ExitCode::SUCCESS
 }
@@ -518,6 +575,7 @@ fn main() -> ExitCode {
         Some("--worker") => return worker::run(),
         Some("--helper") => return helper::run(),
         Some("--gpu-probe") => return gpu_probe(),
+        Some("--sandbox-check") => return sandbox_check(),
         _ => {}
     }
     let cli = Cli::parse();

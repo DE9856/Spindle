@@ -85,6 +85,11 @@ pub fn run() -> ExitCode {
         // Debug builds: tests can turn GPU encoders off (`KHEPRI_NO_GPU=1`).
         cfg.gpu = !(cfg!(debug_assertions) && std::env::var_os("KHEPRI_NO_GPU").is_some());
         cfg.gpu_cache = khepri_platform::state_dir().map(|d| d.join("gpu.json"));
+        cfg.scratch_dir = khepri_platform::state_dir().map(|d| d.join("scratch"));
+        cfg.confine = true;
+        let ram = khepri_platform::total_memory();
+        cfg.worker_memory = khepri_core::sandbox::memory_cap(settings.worker_memory_mb, ram);
+        cfg.video_worker_memory = khepri_core::sandbox::memory_cap(settings.video_worker_memory_mb, ram);
         let helper = Helper::new(cfg);
         serve(helper, ServerConfig { endpoint: endpoint.clone(), idle: idle(&settings) }).await
     });

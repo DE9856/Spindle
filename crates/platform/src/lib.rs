@@ -3,6 +3,10 @@
 //! below are the crate's API and add what is the same everywhere (environment overrides,
 //! test isolation). Menus and notifications have their own modules.
 
+#[cfg(target_os = "linux")]
+mod cgroup;
+#[cfg(target_os = "linux")]
+mod confine_self;
 pub mod explorer;
 pub mod menu;
 mod notify;
@@ -37,6 +41,7 @@ pub trait Platform {
     fn catch_terminate();
     fn free_space(dir: &Path) -> Option<u64>;
     fn available_memory() -> Option<u64>;
+    fn total_memory() -> Option<u64>;
     fn start_writeback(file: &std::fs::File, offset: u64, len: u64);
     fn sync_filesystem(path: &Path);
     /// Per-user folders without Khepri's overrides: config, state, Downloads.
@@ -48,6 +53,148 @@ pub trait Platform {
     /// The installed GPUs and their driver versions, one line each: when this changes, the
     /// GPU encoder probe runs again.
     fn gpu_fingerprint() -> String;
+    /// Once per helper, before any worker: prepare OS limits for workers (Linux: a delegated
+    /// systemd scope for cgroups). `Err` says which layer is missing; workers still run.
+    fn sandbox_setup() -> Result<(), String>;
+    /// Put the limits of `spec` on the worker `cmd` is about to start (`name`: unique per
+    /// attempt). Keep the result until the worker has been waited for.
+    fn confine(cmd: &mut Command, name: &str, spec: &khepri_core::sandbox::Spec) -> Confined;
+    /// In the worker, before it touches a user file: restrict this process to `spec`
+    /// (Linux: Landlock, seccomp, no_new_privs). Irreversible.
+    fn sandbox_self(spec: &khepri_core::sandbox::Spec) -> SelfReport;
+}
+
+/// One entry per sandbox layer: its name and `Ok(state)` if active, `Err(why)` if missing.
+pub type SelfReport = Vec<(&'static str, Result<String, String>)>;
+
+/// See [`Platform::sandbox_self`].
+pub fn sandbox_self(spec: &khepri_core::sandbox::Spec) -> SelfReport {
+    Os::sandbox_self(spec)
+}
+
+/// Whether the process `pid` is one of `workers` or was started by one (its parent chain, and
+/// on Linux a worker's cgroup, which also catches re-parented children). The helper refuses
+/// IPC from such processes: a compromised worker must not queue or cancel jobs.
+pub fn is_worker_process(pid: u32, workers: &std::collections::HashSet<u32>) -> bool {
+    if workers.contains(&pid) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if cgroup::in_worker_group(pid) {
+            return true;
+        }
+        let mut p = pid;
+        for _ in 0..64 {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { break };
+            // `pid (comm) state ppid ...`; comm may contain spaces and parentheses.
+            let Some(ppid) = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1))
+            else {
+                break;
+            };
+            let Ok(ppid) = ppid.parse::<u32>() else { break };
+            if ppid <= 1 {
+                break;
+            }
+            if workers.contains(&ppid) {
+                return true;
+            }
+            p = ppid;
+        }
+    }
+    false
+}
+
+/// The kernel's Landlock ABI version (Linux; 0 = none or another OS).
+pub fn landlock_abi() -> i32 {
+    #[cfg(target_os = "linux")]
+    return confine_self::kernel_abi();
+    #[cfg(not(target_os = "linux"))]
+    0
+}
+
+/// Whether this process may send a signal to `pid` (Unix `kill(pid, 0)`; sandbox tests).
+pub fn can_signal(pid: u32) -> bool {
+    #[cfg(unix)]
+    // SAFETY: signal 0 only checks permission; nothing is delivered.
+    return unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// Detail of a layer turned off by `KHEPRI_SANDBOX_FORCE_MISSING`.
+pub const FORCED_MISSING: &str = "forced missing (KHEPRI_SANDBOX_FORCE_MISSING)";
+
+/// Debug builds: `KHEPRI_SANDBOX_FORCE_MISSING=landlock,seccomp,cgroups,...` makes those layers
+/// act as if this machine lacked them, so tests can check the fallback. Release: never.
+pub fn forced_missing(layer: &str) -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("KHEPRI_SANDBOX_FORCE_MISSING")
+            .is_ok_and(|v| v.split(',').any(|l| l.trim() == layer || l.trim() == "all"))
+}
+
+/// A worker's OS limits, held while it runs; afterwards [`Confined::limit_hit`] says whether
+/// the OS stopped it for one.
+#[derive(Debug, Default)]
+pub struct Confined {
+    #[cfg(target_os = "linux")]
+    group: Option<cgroup::WorkerGroup>,
+}
+
+/// A limit the OS stopped a worker for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitHit {
+    Memory,
+    CpuTime,
+}
+
+impl Confined {
+    /// Checked after the worker exited with `status`.
+    pub fn limit_hit(&self, status: &std::process::ExitStatus) -> Option<LimitHit> {
+        #[cfg(target_os = "linux")]
+        if self.group.as_ref().is_some_and(cgroup::WorkerGroup::oom_killed) {
+            return Some(LimitHit::Memory);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            if status.signal() == Some(libc::SIGXCPU) {
+                return Some(LimitHit::CpuTime);
+            }
+        }
+        let _ = status;
+        None
+    }
+
+    /// The worker is in its own memory-limited group.
+    pub fn has_memory_limit(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.group.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+}
+
+/// See [`Platform::sandbox_setup`].
+pub fn sandbox_setup() -> Result<(), String> {
+    if forced_missing("cgroups") {
+        return Err(FORCED_MISSING.into());
+    }
+    Os::sandbox_setup()
+}
+
+/// What `khepri info` shows for the helper-side layers: the cgroup tree on Linux (after
+/// [`sandbox_setup`]), the Job Object on Windows.
+pub fn setup_layer_name() -> &'static str {
+    if cfg!(windows) { "job_object" } else { "cgroups" }
+}
+
+/// See [`Platform::confine`].
+pub fn confine(cmd: &mut Command, name: &str, spec: &khepri_core::sandbox::Spec) -> Confined {
+    Os::confine(cmd, name, spec)
 }
 
 /// Naming rules of the filesystem on this OS.
@@ -74,6 +221,11 @@ pub fn sync_filesystem(path: &Path) {
 /// Memory the OS says can be used without swapping. `None` where unknown.
 pub fn available_memory() -> Option<u64> {
     Os::available_memory()
+}
+
+/// Physical RAM. `None` where unknown.
+pub fn total_memory() -> Option<u64> {
+    Os::total_memory()
 }
 
 /// Debug builds with `KHEPRI_STATE_DIR` set (every test) keep config and Downloads inside
@@ -235,6 +387,44 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn available_memory_is_reported() {
         assert!(super::available_memory().unwrap() > 64 * 1024 * 1024);
+        assert!(super::total_memory().unwrap() >= super::available_memory().unwrap());
+    }
+
+    /// A process started by a worker (here: a grandchild of this test process, standing in
+    /// for the worker) counts as the worker; an unrelated process doesn't.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn worker_descendants_are_recognised() {
+        use std::io::BufRead;
+        let mut sh = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 3 & echo $!; wait"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(sh.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let grandchild: u32 = line.trim().parse().unwrap();
+        let me = std::collections::HashSet::from([std::process::id()]);
+        assert!(super::is_worker_process(grandchild, &me));
+        assert!(super::is_worker_process(std::process::id(), &me));
+        assert!(!super::is_worker_process(1, &me));
+        assert!(!super::is_worker_process(grandchild, &std::collections::HashSet::from([999_999])));
+        let _ = sh.kill();
+        let _ = sh.wait();
+    }
+
+    /// RLIMIT_CPU stops a busy process (SIGXCPU) and is reported as the CPU-time limit.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn cpu_limit_stops_a_busy_worker() {
+        let spec = khepri_core::sandbox::Spec { cpu_secs: 1, ..Default::default() };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "while :; do :; done"]);
+        let confined = super::confine(&mut cmd, "cpu-test", &spec);
+        let start = std::time::Instant::now();
+        let status = cmd.status().unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(confined.limit_hit(&status), Some(super::LimitHit::CpuTime), "{status:?}");
     }
 
     #[test]

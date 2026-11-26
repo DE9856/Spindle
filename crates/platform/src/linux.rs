@@ -32,7 +32,65 @@ fn parse_user_dirs(text: &str, home: &Path) -> Option<PathBuf> {
     (path != home).then_some(path)
 }
 
+/// One `/proc/meminfo` field, in bytes.
+fn meminfo(key: &str) -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find(|l| l.starts_with(key))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
 impl Platform for Os {
+    #[cfg(target_os = "linux")]
+    fn sandbox_self(spec: &khepri_core::sandbox::Spec) -> crate::SelfReport {
+        crate::confine_self::sandbox_self(spec, crate::forced_missing)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn sandbox_self(_spec: &khepri_core::sandbox::Spec) -> crate::SelfReport {
+        vec![("sandbox", Err("not built for this OS".into()))]
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sandbox_setup() -> Result<(), String> {
+        crate::cgroup::setup()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn sandbox_setup() -> Result<(), String> {
+        Err("no worker limits on this OS".into())
+    }
+
+    fn confine(cmd: &mut Command, name: &str, spec: &khepri_core::sandbox::Spec) -> crate::Confined {
+        use std::os::unix::process::CommandExt;
+        #[cfg(target_os = "linux")]
+        let group = crate::cgroup::WorkerGroup::new(name, spec.memory_bytes);
+        #[cfg(not(target_os = "linux"))]
+        let _ = name;
+        let cpu = spec.cpu_secs;
+        #[cfg(target_os = "linux")]
+        let procs = group.as_ref().map(crate::cgroup::WorkerGroup::procs);
+        // SAFETY: the closure only makes async-signal-safe calls (open/write/close/setrlimit)
+        // on data prepared before the fork.
+        unsafe {
+            cmd.pre_exec(move || {
+                #[cfg(target_os = "linux")]
+                if let Some(p) = &procs {
+                    crate::cgroup::join_from_child(p)?;
+                }
+                if cpu > 0 {
+                    #[cfg(target_os = "linux")]
+                    crate::cgroup::limit_cpu_from_child(cpu)?;
+                }
+                Ok(())
+            });
+        }
+        crate::Confined {
+            #[cfg(target_os = "linux")]
+            group,
+        }
+    }
+
     /// `$XDG_RUNTIME_DIR/khepri.sock` (a per-user 0700 folder), else a 0700 `khepri-<uid>`
     /// folder in the temp dir. Never an abstract socket: those have no permissions, so any
     /// local user could connect.
@@ -101,10 +159,12 @@ impl Platform for Os {
 
     /// `MemAvailable` from `/proc/meminfo`.
     fn available_memory() -> Option<u64> {
-        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let line = info.lines().find(|l| l.starts_with("MemAvailable:"))?;
-        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-        Some(kb * 1024)
+        meminfo("MemAvailable:")
+    }
+
+    /// `MemTotal` from `/proc/meminfo`.
+    fn total_memory() -> Option<u64> {
+        meminfo("MemTotal:")
     }
 
     fn start_writeback(file: &std::fs::File, offset: u64, len: u64) {

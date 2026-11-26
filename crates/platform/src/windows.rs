@@ -43,7 +43,31 @@ fn zone_stream(p: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: zeroed POD struct with its size set, as the API requires.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: valid out-pointer.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) };
+    (ok != 0).then_some(m)
+}
+
 impl Platform for Os {
+    /// The worker's limits come from the helper (Job Object + low integrity, step 6).
+    fn sandbox_self(_spec: &khepri_core::sandbox::Spec) -> crate::SelfReport {
+        vec![("low_integrity", Err("not built for Windows yet".into()))]
+    }
+
+    /// Job Objects + low integrity: Phase 4 step 6.
+    fn sandbox_setup() -> Result<(), String> {
+        Err("worker limits not built for Windows yet".into())
+    }
+
+    fn confine(_cmd: &mut Command, _name: &str, _spec: &khepri_core::sandbox::Spec) -> crate::Confined {
+        crate::Confined::default()
+    }
+
     /// `\\.\pipe\khepri-<user>`. Pipes live in one machine-wide namespace; the default pipe
     /// security only lets the creating user (and admins/SYSTEM) open it for writing.
     fn ipc_endpoint() -> std::io::Result<PathBuf> {
@@ -94,13 +118,11 @@ impl Platform for Os {
     }
 
     fn available_memory() -> Option<u64> {
-        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-        // SAFETY: zeroed POD struct with its size set, as the API requires.
-        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        // SAFETY: valid out-pointer.
-        let ok = unsafe { GlobalMemoryStatusEx(&mut m) };
-        (ok != 0).then_some(m.ullAvailPhys)
+        memory_status().map(|m| m.ullAvailPhys)
+    }
+
+    fn total_memory() -> Option<u64> {
+        memory_status().map(|m| m.ullTotalPhys)
     }
 
     fn start_writeback(_file: &std::fs::File, _offset: u64, _len: u64) {}

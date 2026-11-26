@@ -304,3 +304,56 @@ fn phase3_video_encode() {
         }
     }
 }
+
+/// Phase 4: "100 photos < 20 s on 8 cores" with every worker sandboxed (cgroup, Landlock,
+/// seccomp). 100 noisy 12 MP JPEGs -> WebP in one batch through the helper. Debug builds also
+/// run it with every layer forced off (`KHEPRI_SANDBOX_FORCE_MISSING=all`, debug-only) to
+/// show the sandbox's share; release builds can't turn it off, so they report the total.
+#[test]
+#[ignore = "perf: run in release with --ignored"]
+fn phase4_sandboxed_photo_batch() {
+    const N: usize = 100;
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let src = d.join("src.jpg");
+    {
+        khepri_engines::image::init().unwrap();
+        let band = || rs_vips::VipsImage::gaussnoise(4000, 3000).unwrap();
+        let img = rs_vips::VipsImage::bandjoin(&[band(), band(), band()]).unwrap();
+        img.cast(rs_vips::enums::BandFormat::Uchar).unwrap().jpegsave(src.to_str().unwrap()).unwrap();
+    }
+    let run = |label: &str, env: &[(&str, &str)]| {
+        let work = d.join(label);
+        std::fs::create_dir(&work).unwrap();
+        let files: Vec<String> = (0..N)
+            .map(|i| {
+                let p = work.join(format!("p{i:03}.jpg"));
+                std::fs::copy(&src, &p).unwrap();
+                p.to_string_lossy().into_owned()
+            })
+            .collect();
+        let state = d.join(format!("{label}-state"));
+        let mut c = cmd(&state);
+        c.envs(env.iter().copied()).arg("convert").args(&files).args(["--to", "webp"]);
+        let t = timed(&mut c);
+        let made = std::fs::read_dir(&work)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "webp"))
+            .count();
+        assert_eq!(made, N, "{label}: every photo converted");
+        std::fs::remove_dir_all(&work).unwrap();
+        t
+    };
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
+    let on = run("sandboxed", &[]);
+    println!(
+        "{N} x 12 MP JPEG -> WebP, sandboxed: {:.2} s on {cores} threads   target < 20 s on 8 cores",
+        on.as_secs_f64()
+    );
+    if cfg!(debug_assertions) {
+        let off = run("unsandboxed", &[("KHEPRI_SANDBOX_FORCE_MISSING", "all")]);
+        println!("  same with every sandbox layer off: {:.2} s (debug build)", off.as_secs_f64());
+    } else {
+        assert!(on < Duration::from_secs(20), "{on:?}");
+    }
+}

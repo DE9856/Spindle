@@ -207,7 +207,8 @@ pub fn image_dims(path: &Path) -> Option<(i32, i32)> {
 
 /// Run one job directly in `khepri --worker` (no helper), in `cwd`: `op` is the CLI-style
 /// operation (`["convert", "--to", "png"]`, `["extract", "--folder"]`). Used where the test
-/// must own the process doing the work (memory measurement).
+/// must own the process doing the work (memory measurement). The output is reserved and
+/// committed with the helper's own code (`khepri_helper::output`), as in a real job.
 pub fn worker_job(cwd: &Path, op: &[&str], file: &str) -> Outcome {
     use std::io::Write;
     let input = cwd.join(file);
@@ -224,6 +225,11 @@ pub fn worker_job(cwd: &Path, op: &[&str], file: &str) -> Outcome {
         }
         other => panic!("unsupported op {other:?}"),
     }
+    let spec: khepri_core::protocol::JobSpec = serde_json::from_value(job.clone()).expect("job spec");
+    let pending = khepri_helper::output::prepare(&spec, None, khepri_platform::PATH_RULES)
+        .expect("reserve output")
+        .expect("job has an output");
+    job["options"]["output"] = serde_json::json!(pending.part());
     let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))
         .current_dir(cwd)
         .arg("--worker")
@@ -240,10 +246,11 @@ pub fn worker_job(cwd: &Path, op: &[&str], file: &str) -> Outcome {
         .rfind(|v| matches!(v["type"].as_str(), Some("done" | "failed")))
         .unwrap_or_else(|| panic!("worker gave no result (exit {:?})", out.status));
     match last["type"].as_str() {
-        Some("done") => Outcome::Done {
-            output: PathBuf::from(last["output"].as_str().unwrap()),
-            method: last["method"].as_str().unwrap_or("").to_owned(),
-        },
+        Some("done") => {
+            let reported = PathBuf::from(last["output"].as_str().unwrap());
+            let output = pending.commit(&reported, None).expect("commit output");
+            Outcome::Done { output, method: last["method"].as_str().unwrap_or("").to_owned() }
+        }
         _ => Outcome::Failed {
             code: last["code"].as_str().unwrap_or("").to_owned(),
             detail: last["detail"].as_str().unwrap_or("").to_owned(),

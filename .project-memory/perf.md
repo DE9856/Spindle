@@ -1,5 +1,5 @@
-# Performance (updated 2026-11-24)
-Benches: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase2|phase3`. Laptop on battery (`powersave`): warm up first.
+# Performance (updated 2026-11-26)
+Benches: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase2|phase3|phase4`. Laptop on battery (`powersave`): warm up first.
 
 ## Targets status (CLAUDE.md "Performance targets"; release builds)
 | Target | Fedora (2026-11-24) | Windows | Status |
@@ -10,7 +10,7 @@ Benches: `cargo test --release -p khepri --test perf -- --ignored --nocapture ph
 | 2 GB remux <= 1.2x file copy | 1 GB: 1.27 s vs ffmpeg 0.52 s (fsync ~0.5 s/GB) | - | open (fsync is a user choice) |
 | 1080p H.264 >= 4x GPU, >= 1x CPU | NVENC 11.55x, OpenH264 7.92x | QSV 8.8x, OpenH264 1.58x | met |
 | 12 MP JPEG -> WebP < 1 s | 0.60 s | - | met |
-| 100 photos < 20 s on 8 cores | 16 noisy photos 1.89 s (default -j) | - | met (extrapolated) |
+| 100 photos < 20 s on 8 cores | 100 noisy 12 MP JPEG->WebP, sandboxed: 16.1 s release (2026-11-26, battery) | - | met |
 | 1 GB ZIP extract <= 1.5x 7-Zip | 0.24 vs 0.68 s (382 MB) | - | met |
 | DOCX -> PDF | - | - | phase 6 |
 | Idle helper < 30 MB | RSS 32.5 MB, PSS 16.7 MB (126 libs, Fedora libvips) | - | PSS met; RSS open (minimal libvips in packaging) |
@@ -67,3 +67,9 @@ Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phas
 - NVENC fixed start-up ~0.25 s/job (CUDA init): 2 s fixtures 246-317 ms vs OpenH264 28 ms; GPU matrix 42 s vs 7.6 s CPU. Open: CPU for very short clips?
 - `scripts/build-ffmpeg`: 1 min 55 s (16 threads).
 - Phase 2 targets rerun after Phase 3: cold 64 ms, warm 26.5 ms, first progress 25 ms; idle helper RSS 31 -> 32.5 MB, PSS 14 -> 16.7 MB, libs 118 -> 126 (OpenH264/SVT-AV1/dav1d/libvpl/libva).
+
+## Phase 4 sandbox (2026-11-26, Fedora, battery, `powersave`)
+- `phase4_sandboxed_photo_batch`: 100 x 12 MP noisy JPEG -> WebP via helper, release sandboxed 16.09 s (16 threads).
+- Debug on/off (`KHEPRI_SANDBOX_FORCE_MISSING=all`, debug-only): on 15.80 / 16.49 / 14.43 s vs off 14.31 / 14.46 / 14.35 s. 0-14%, noisy (sandboxed run always first). Rerun on AC.
+- Per worker: Landlock+seccomp setup within noise (40 small jobs ~70-100 ms each either way); `--sandbox-check` 88 ms; cold enqueue incl. systemd scope 0.14 s debug.
+

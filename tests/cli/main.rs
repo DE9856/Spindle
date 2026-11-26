@@ -143,7 +143,8 @@ fn info_reports_gpu_encoders_and_caches_them() {
     let probe = |args: &[&str]| -> GpuReport {
         let o = s.run(args);
         assert!(o.status.success(), "{:?}", text(&o));
-        serde_json::from_slice(&o.stdout).unwrap()
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        serde_json::from_value(v["gpu"].clone()).unwrap()
     };
     let r = probe(&["--json", "info"]);
     assert!(r.error.is_none(), "probe process failed: {r:?}");
@@ -157,6 +158,41 @@ fn info_reports_gpu_encoders_and_caches_them() {
     assert_eq!(probe(&["--json", "info"]), r, "second run reads the cache");
     assert_eq!(probe(&["--json", "info", "--reprobe"]).fingerprint, r.fingerprint);
     assert!(!s.run(&["info", "--reprobe", "x.png"]).status.success(), "--reprobe takes no files");
+}
+
+/// `khepri info` lists the worker sandbox layers, checked live. Debug builds can force layers
+/// missing (`KHEPRI_SANDBOX_FORCE_MISSING`): info says so, and jobs still run.
+#[test]
+fn info_reports_sandbox_layers_and_jobs_run_without_them() {
+    use khepri_core::sandbox::Layer;
+    let layers = |s: &Session| -> Vec<Layer> {
+        let o = s.run(&["--json", "info"]);
+        assert!(o.status.success(), "{:?}", text(&o));
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        serde_json::from_value(v["sandbox"].clone()).unwrap()
+    };
+    let s = Session::new(&[]);
+    let names: Vec<String> = layers(&s).into_iter().map(|l| l.layer).collect();
+    let want: &[&str] = if cfg!(windows) {
+        &["job_object", "low_integrity"]
+    } else {
+        &["cgroups", "no_new_privs", "landlock", "seccomp"]
+    };
+    assert_eq!(names, want);
+    let human = text(&s.run(&["info"])).0;
+    assert!(human.contains("Worker sandbox"), "{human}");
+
+    let s = Session::new(&[("KHEPRI_SANDBOX_FORCE_MISSING", "all")]);
+    for l in layers(&s) {
+        assert!(!l.active, "{l:?}");
+    }
+    assert!(text(&s.run(&["info"])).0.contains("jobs still run"));
+    // The helper this starts sets up no cgroups, its workers no Landlock/seccomp: still fine.
+    let name = s.copy("images/photo.png");
+    let o = s.run(&["convert", &name, "--to", "webp"]);
+    assert!(o.status.success(), "{:?}", text(&o));
+    assert_eq!(tree(s.work.path()), ["photo.png", "photo.webp"]);
+    s.wait_idle();
 }
 
 #[test]

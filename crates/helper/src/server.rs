@@ -65,6 +65,16 @@ pub async fn serve(helper: Helper, cfg: ServerConfig) -> io::Result<bool> {
         tokio::select! {
             conn = listener.accept() => match conn {
                 Ok(conn) => {
+                    // Unix pid_t is i32, Windows already u32.
+                    #[allow(clippy::unnecessary_cast)]
+                    let peer = conn.peer_creds().ok().and_then(|c| c.pid()).map(|p| p as u32);
+                    if let Some(pid) = peer
+                        && helper.is_worker(pid)
+                    {
+                        eprintln!("khepri helper: refused a connection from worker process {pid}");
+                        drop(conn);
+                        continue;
+                    }
                     busy_at = Instant::now();
                     let (h, subs) = (helper.clone(), subscribers.clone());
                     tokio::spawn(async move { connection(conn, h, subs).await });

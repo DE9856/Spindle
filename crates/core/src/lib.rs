@@ -9,6 +9,7 @@ pub mod notice;
 pub mod paths;
 pub mod protocol;
 pub mod safety;
+pub mod sandbox;
 pub mod settings;
 pub mod space;
 

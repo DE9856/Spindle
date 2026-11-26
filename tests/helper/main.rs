@@ -134,6 +134,32 @@ async fn crash_is_retried_once() {
     assert_eq!(message, "The converter stopped unexpectedly while working on this file.");
 }
 
+/// Each job gets its own scratch folder as `TMPDIR`, emptied before a retry and deleted at
+/// the end; the job carries its sandbox spec (checked by the worker's `scratch-once` hook).
+#[tokio::test(flavor = "multi_thread")]
+async fn scratch_per_job_is_emptied_for_retries_and_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let files = copies(tmp.path(), "images/photo.png", 1);
+    let marker = tmp.path().join("crashed-once");
+    let hook = format!("scratch-once:{}", marker.display());
+    let mut cfg = config(&[("KHEPRI_WORKER_TEST", &hook)]);
+    let base = tmp.path().join("scratch");
+    cfg.scratch_dir = Some(base.clone());
+    let h = Helper::new(cfg);
+    let mut rx = h.subscribe();
+    let ids = h.enqueue(vec![convert(&[&files[0]], "jpg")]);
+    let done = finish(&mut rx, &ids, Duration::from_secs(30)).await;
+    assert_eq!(code(&done[&ids[0]]), "done", "retry saw a clean scratch: {:?}", done[&ids[0]]);
+    assert!(marker.exists(), "the first attempt ran");
+    // Deleted off the async threads: give it a moment.
+    let left = || std::fs::read_dir(&base).expect("scratch base exists").count();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while left() > 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(left(), 0, "scratch removed after the job");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn silent_worker_counts_as_crashed() {
     let tmp = tempfile::tempdir().unwrap();

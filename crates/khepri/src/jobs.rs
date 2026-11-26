@@ -1,19 +1,18 @@
-//! One function per job kind: open + detect the input, check the matrix, run the engine,
-//! commit the output. In phase 1 the CLI calls these directly; from phase 4 the engine part
-//! runs inside the sandboxed worker.
+//! One function per job kind, run inside the worker: open + detect the input, check the
+//! matrix, run the engine into the output the helper reserved (`options.output`: an empty
+//! `.part` file or staging folder). The helper picks names and commits outputs
+//! (`khepri_helper::output`), so the worker never creates, renames or deletes anything
+//! outside that `.part` (Phase 4 sandbox).
 
 use crate::limit::LimitedOutput;
-use crate::output::{OutputError, PendingDir, PendingFile};
 use khepri_core::format::DETECT_HEAD_LEN;
 use khepri_core::matrix::{can_convert, can_extract};
-use khepri_core::paths::{free_path, output_stem};
 use khepri_core::safety::Caps;
 use khepri_core::space;
 use khepri_core::{ArchiveKind, Detected, ErrorCode, Format, detect};
 use khepri_engines::{self as engines, EngineError, ExtractOptions, Options, Progress};
 use khepri_platform::{PATH_RULES, capabilities};
-use std::ffi::{OsStr, OsString};
-use std::fs::{File, Metadata};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -43,15 +42,6 @@ fn io_code(e: &io::Error) -> ErrorCode {
 impl From<io::Error> for Failure {
     fn from(e: io::Error) -> Self {
         Failure::new(io_code(&e), e.to_string())
-    }
-}
-
-impl From<OutputError> for Failure {
-    fn from(e: OutputError) -> Self {
-        match e {
-            OutputError::Io(e) => e.into(),
-            OutputError::Path(e) => Failure::new((&e).into(), e.to_string()),
-        }
     }
 }
 
@@ -140,6 +130,17 @@ fn preflight(dir: &Path, job: space::Job) -> Result<(Option<u64>, Reserved), Fai
     Ok((Some(space::write_limit(free.saturating_sub(others))), Reserved(need)))
 }
 
+/// Open the helper's empty `.part` file for writing (never creates one).
+fn open_part(part: &Path) -> Result<File, Failure> {
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(part)
+        .map_err(|e| Failure::new(io_code(&e), format!("output {}: {e}", part.display())))?;
+    f.set_len(0)?;
+    Ok(f)
+}
+
 /// Total size of files under `p` (not following links).
 fn tree_size(p: &Path) -> u64 {
     match std::fs::symlink_metadata(p) {
@@ -155,44 +156,19 @@ fn tree_size(p: &Path) -> u64 {
 #[derive(Debug, Clone, Default)]
 pub struct JobEnv {
     pub caps: Caps,
-    /// `Downloads/Khepri`: used when the folder next to the source can't be written.
-    pub fallback: Option<PathBuf>,
     /// Engine options from the job (`gpu_encoder` the helper picked, `reencode`).
     pub engine: Options,
-}
-
-fn unwritable(e: &OutputError) -> bool {
-    matches!(e, OutputError::Io(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem))
-}
-
-/// Create the output in `dir`, or in the fallback folder if `dir` is read-only. Returns the
-/// folder used.
-fn create_in<T>(
-    dir: &Path,
-    env: &JobEnv,
-    make: impl Fn(&Path) -> Result<T, OutputError>,
-) -> Result<(T, PathBuf), Failure> {
-    match make(dir) {
-        Ok(t) => Ok((t, dir.to_path_buf())),
-        Err(e) if unwritable(&e) && env.fallback.is_some() => {
-            let fb = env.fallback.as_deref().expect("checked");
-            std::fs::create_dir_all(fb)?;
-            Ok((make(fb)?, fb.to_path_buf()))
-        }
-        Err(e) => Err(e.into()),
-    }
 }
 
 fn parent_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new(""))
 }
 
-/// Convert next to the source, or into `into` (a folder job's mirrored output folder,
-/// created if missing).
+/// Convert `path` into the `.part` file `out`.
 pub fn convert(
     path: &Path,
     target: Format,
-    into: Option<&Path>,
+    out: &Path,
     env: &JobEnv,
     progress: &mut dyn Progress,
 ) -> Result<Done, Failure> {
@@ -208,32 +184,23 @@ pub fn convert(
             format!("{} -> {}", from.ext(), target.ext()),
         ));
     }
-    let stem = output_stem(path).ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
+    let file = open_part(out)?;
     let job = space::Job::Convert { from, to: target, in_bytes: input.meta.len() };
-    let make = |d: &Path| PendingFile::create(d, stem, target.ext(), PATH_RULES);
-    let (mut out, dir) = match into {
-        // A folder job's output folder: the helper already chose a writable place.
-        Some(d) => {
-            std::fs::create_dir_all(d)?;
-            (make(d)?, d.to_path_buf())
-        }
-        None => create_in(parent_dir(path), env, make)?,
-    };
-    let (limit, _reserved) = preflight(&dir, job)?;
+    let (limit, _reserved) = preflight(parent_dir(out), job)?;
     let limit = limit.unwrap_or(u64::MAX);
     let mut options = env.engine.clone();
-    let (in_bytes, mtime, detected) = (input.meta.len(), input.meta.modified().ok(), input.detected);
-    let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit)?);
+    let (in_bytes, detected) = (input.meta.len(), input.detected);
+    let writer = Box::new(LimitedOutput::new(file.try_clone()?, limit)?);
     let outcome = match engines::convert(Box::new(input.file), detected, target, &options, writer, progress) {
         Ok(o) => o,
         // The GPU encoder failed part-way (CLAUDE.md: retry once on the CPU): start over
         // with an empty output and no GPU.
         Err(e) if e.gpu_failed.is_some() => {
             let failed = e.gpu_failed.clone();
-            out.file().set_len(0)?;
+            file.set_len(0)?;
             options.insert("gpu_encoder".into(), "none".into());
             let input = open_input(path)?;
-            let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit)?);
+            let writer = Box::new(LimitedOutput::new(file.try_clone()?, limit)?);
             let mut o = engines::convert(Box::new(input.file), detected, target, &options, writer, progress)?;
             o.method = format!("{} (GPU failed mid-way: {})", o.method, e.detail);
             o.gpu_failed = failed;
@@ -241,10 +208,9 @@ pub fn convert(
         }
         Err(e) => return Err(e.into()),
     };
-    let out_bytes = out.file().metadata()?.len();
-    let output = out.commit(mtime)?;
+    let out_bytes = file.metadata()?.len();
     Ok(Done {
-        output,
+        output: out.to_path_buf(),
         method: outcome.method,
         in_bytes,
         out_bytes,
@@ -277,24 +243,6 @@ pub enum ExtractMode {
     Folder,
 }
 
-/// Move the only item in `staging` out to `dir`, under a free name. Returns its new path.
-fn hoist(staging: &Path, item: &Path, dir: &Path) -> Result<PathBuf, Failure> {
-    let name = item.file_name().ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
-    let (stem, ext) = if item.is_dir() {
-        (name.to_owned(), String::new())
-    } else {
-        let p = Path::new(name);
-        let ext = p.extension().and_then(OsStr::to_str).unwrap_or("").to_owned();
-        let stem = if ext.is_empty() { name.to_owned() } else { p.file_stem().unwrap_or(name).to_owned() };
-        (stem, ext)
-    };
-    let dest = free_path(dir, &stem, &ext, PATH_RULES, |p| std::fs::symlink_metadata(p).is_ok())?;
-    std::fs::rename(item, &dest)?;
-    debug_assert!(std::fs::read_dir(staging).map(|mut d| d.next().is_none()).unwrap_or(true));
-    Ok(dest)
-}
-
-/// Extract next to the archive (or into `into`).
 /// Files (not folders) under `dir`.
 fn count_files(dir: &Path) -> u64 {
     match std::fs::read_dir(dir) {
@@ -310,11 +258,14 @@ fn count_files(dir: &Path) -> u64 {
     }
 }
 
-/// Extract next to the archive (or into `into`). With `cancel` set mid-way, the files already
-/// written are kept (placed like a finished extraction) and the job fails with `cancelled`.
+/// Extract into the staging folder `staging`. `done.output` tells the helper how to place it:
+/// the staging folder itself (kept under the archive's name), or the one item in it to put
+/// directly in the output folder (smart mode: a single top folder, or a bare compressed file).
+/// With `cancel` set mid-way the job fails with `cancelled`; the helper keeps the files
+/// already finished.
 pub fn extract(
     path: &Path,
-    into: Option<&Path>,
+    staging: &Path,
     mode: ExtractMode,
     password: Option<&str>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
@@ -326,37 +277,30 @@ pub fn extract(
     if !can_extract(input.detected.format) {
         return Err(Failure::new(ErrorCode::UnsupportedFormat, "not an archive"));
     }
-    let stem = output_stem(path).ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
-    let make = |d: &Path| PendingDir::create(d, stem, PATH_RULES);
-    let (staging, dir) = match into {
-        Some(d) => (make(d)?, d.to_path_buf()), // asked for: no fallback
-        None => create_in(parent_dir(path), env, make)?,
-    };
-    let dir = dir.as_path();
+    let stem = khepri_core::paths::output_stem(path)
+        .ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
     // Declared size is checked by the engine (ZIP/ISO headers); here: 3x the archive.
     let (disk_limit, _reserved) =
-        preflight(dir, space::Job::Extract { in_bytes: input.meta.len(), declared: None })?;
+        preflight(parent_dir(staging), space::Job::Extract { in_bytes: input.meta.len(), declared: None })?;
     let opts =
         ExtractOptions { caps: env.caps, rules: PATH_RULES, raw_name: stem, password, disk_limit, cancel };
-    let result = engines::extract(Box::new(input.file), input.detected, staging.path(), &opts, progress);
+    let result = engines::extract(Box::new(input.file), input.detected, staging, &opts, progress);
     let (raw, method, bytes) = match result {
         Ok(done) => (done.raw, done.method, done.bytes),
         Err(e) if e.code == ErrorCode::Cancelled => {
-            let kept = count_files(staging.path());
-            if kept == 0 {
-                return Err(Failure::new(ErrorCode::Cancelled, "cancelled before any file was finished"));
-            }
-            let out = place(staging, mode, false, dir)?;
-            khepri_platform::propagate_zone(path, &out);
-            return Err(Failure::new(
-                ErrorCode::Cancelled,
-                format!("kept {kept} finished files in {}", out.display()),
-            ));
+            khepri_platform::propagate_zone(path, staging);
+            let kept = count_files(staging);
+            return Err(Failure::new(ErrorCode::Cancelled, format!("cancelled with {kept} files finished")));
         }
         Err(e) => return Err(e.into()),
     };
-    let output = place(staging, mode, raw, dir)?;
-    khepri_platform::propagate_zone(path, &output);
+    khepri_platform::propagate_zone(path, staging);
+    let top: Vec<PathBuf> =
+        std::fs::read_dir(staging)?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
+    let output = match (mode, top.as_slice()) {
+        (ExtractMode::Smart, [only]) if raw || only.is_dir() => only.clone(),
+        _ => staging.to_path_buf(),
+    };
     Ok(Done {
         output,
         method,
@@ -367,41 +311,11 @@ pub fn extract(
     })
 }
 
-/// Move extracted files into place: a single top folder (or a bare compressed file) directly
-/// in smart mode, else the archive-named folder.
-fn place(staging: PendingDir, mode: ExtractMode, raw: bool, dir: &Path) -> Result<PathBuf, Failure> {
-    let top: Vec<PathBuf> =
-        std::fs::read_dir(staging.path())?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
-    Ok(match (mode, top.as_slice()) {
-        (ExtractMode::Smart, [only]) if raw || only.is_dir() => hoist(staging.path(), only, dir)?,
-        _ => staging.commit()?,
-    })
-}
-
-/// Name for a new archive: a single file -> its stem, a single folder -> its name,
-/// several items -> their common folder's name, else "Archive".
-fn archive_stem(paths: &[PathBuf]) -> OsString {
-    let fallback = || OsString::from("Archive");
-    match paths {
-        [one] if one.is_dir() => one.file_name().map(OsStr::to_owned).unwrap_or_else(fallback),
-        [one] => output_stem(one).map(OsStr::to_owned).unwrap_or_else(fallback),
-        many => {
-            let parent = parent_dir(&many[0]);
-            let same = many.iter().all(|p| parent_dir(p) == parent);
-            let name = if same {
-                parent.canonicalize().ok().and_then(|p| p.file_name().map(OsStr::to_owned))
-            } else {
-                None
-            };
-            name.unwrap_or_else(fallback)
-        }
-    }
-}
-
+/// Compress `paths` into the `.part` file `out`.
 pub fn compress(
     paths: &[PathBuf],
     kind: ArchiveKind,
-    env: &JobEnv,
+    out: &Path,
     progress: &mut dyn Progress,
 ) -> Result<Done, Failure> {
     let start = Instant::now();
@@ -409,18 +323,17 @@ pub fn compress(
         std::fs::symlink_metadata(p)
             .map_err(|e| Failure::new(io_code(&e), format!("{}: {e}", p.display())))?;
     }
+    if paths.is_empty() {
+        return Err(Failure::new(ErrorCode::PathError, "nothing to compress"));
+    }
     let in_bytes: u64 = paths.iter().map(|p| tree_size(p)).sum();
-    let first = paths.first().ok_or_else(|| Failure::new(ErrorCode::PathError, "nothing to compress"))?;
-    let stem = archive_stem(paths);
-    let make = |d: &Path| PendingFile::create(d, &stem, kind.ext(), PATH_RULES);
-    let (mut out, dir) = create_in(parent_dir(first), env, make)?;
-    let (limit, _reserved) = preflight(&dir, space::Job::Compress { total: in_bytes })?;
-    let writer = Box::new(LimitedOutput::new(out.file().try_clone()?, limit.unwrap_or(u64::MAX))?);
+    let file = open_part(out)?;
+    let (limit, _reserved) = preflight(parent_dir(out), space::Job::Compress { total: in_bytes })?;
+    let writer = Box::new(LimitedOutput::new(file.try_clone()?, limit.unwrap_or(u64::MAX))?);
     let outcome = engines::compress(paths, kind, writer, progress)?;
-    let out_bytes = out.file().metadata()?.len();
-    let output = out.commit(None)?;
+    let out_bytes = file.metadata()?.len();
     Ok(Done {
-        output,
+        output: out.to_path_buf(),
         method: outcome.method,
         in_bytes,
         out_bytes,
@@ -431,11 +344,64 @@ pub fn compress(
 
 #[cfg(test)]
 mod tests {
+    //! The worker functions, run between the helper's prepare and commit as a real job is.
     use super::*;
+    use khepri_core::protocol::{JobSpec, Op, WirePath};
+    use khepri_helper::output::{Pending, prepare};
     use std::fs;
 
     fn noop() -> impl FnMut(f32) {
         |_| {}
+    }
+
+    fn spec(op: Op, inputs: &[&Path], target: Option<&str>, into: Option<&Path>) -> JobSpec {
+        let mut s = JobSpec {
+            op,
+            inputs: inputs.iter().map(|p| p.to_path_buf().into()).collect(),
+            target: target.map(str::to_owned),
+            options: serde_json::Map::new(),
+            tool: None,
+            params: None,
+        };
+        if let Some(d) = into {
+            s.options.insert("into".into(), serde_json::to_value(WirePath(d.to_owned())).unwrap());
+        }
+        s
+    }
+
+    fn finish(p: Pending, r: Result<Done, Failure>) -> Result<PathBuf, Failure> {
+        let done = r?;
+        p.commit(&done.output, None).map_err(|e| Failure::new(e.code(), e.to_string()))
+    }
+
+    fn convert_job(path: &Path, to: Format) -> Result<PathBuf, Failure> {
+        let p =
+            prepare(&spec(Op::Convert, &[path], Some(to.ext()), None), None, PATH_RULES).unwrap().unwrap();
+        let r = convert(path, to, p.part(), &JobEnv::default(), &mut noop());
+        finish(p, r)
+    }
+
+    fn extract_job(path: &Path, into: Option<&Path>, mode: ExtractMode) -> Result<PathBuf, Failure> {
+        let p = prepare(&spec(Op::Extract, &[path], None, into), None, PATH_RULES).unwrap().unwrap();
+        let r = extract(path, p.part(), mode, None, None, &JobEnv::default(), &mut noop());
+        finish(p, r)
+    }
+
+    fn compress_job(paths: &[PathBuf], kind: ArchiveKind) -> Result<PathBuf, Failure> {
+        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let p =
+            prepare(&spec(Op::Compress, &refs, Some(kind.ext()), None), None, PATH_RULES).unwrap().unwrap();
+        let r = compress(paths, kind, p.part(), &mut noop());
+        finish(p, r)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
     }
 
     #[test]
@@ -447,23 +413,33 @@ mod tests {
         fs::write(&txt, b"no magic here").unwrap();
 
         // Fake PNG: real engine runs and refuses it; the .part must be gone.
-        let e = convert(&png, Format::Jpeg, None, &JobEnv::default(), &mut noop()).unwrap_err();
-        assert_eq!(e.code, ErrorCode::CorruptFile);
-        let e = convert(&png, Format::Mp4, None, &JobEnv::default(), &mut noop()).unwrap_err();
-        assert_eq!(e.code, ErrorCode::UnsupportedFormat);
-        let e = convert(&png, Format::Png, None, &JobEnv::default(), &mut noop()).unwrap_err();
-        assert_eq!(e.code, ErrorCode::UnsupportedFormat);
-        let e = convert(&txt, Format::Jpeg, None, &JobEnv::default(), &mut noop()).unwrap_err();
-        assert_eq!(e.code, ErrorCode::UnsupportedFormat);
-        let e = convert(&tmp.path().join("missing.png"), Format::Jpeg, None, &JobEnv::default(), &mut noop())
-            .unwrap_err();
-        assert_eq!(e.code, ErrorCode::IoError);
-        let e = convert(tmp.path(), Format::Jpeg, None, &JobEnv::default(), &mut noop()).unwrap_err();
+        assert_eq!(convert_job(&png, Format::Jpeg).unwrap_err().code, ErrorCode::CorruptFile);
+        assert_eq!(convert_job(&png, Format::Mp4).unwrap_err().code, ErrorCode::UnsupportedFormat);
+        assert_eq!(convert_job(&png, Format::Png).unwrap_err().code, ErrorCode::UnsupportedFormat);
+        assert_eq!(convert_job(&txt, Format::Jpeg).unwrap_err().code, ErrorCode::UnsupportedFormat);
+        let missing = tmp.path().join("missing.png");
+        assert_eq!(convert_job(&missing, Format::Jpeg).unwrap_err().code, ErrorCode::IoError);
+        let out = tmp.path().join("out.part");
+        let e = convert(tmp.path(), Format::Jpeg, &out, &JobEnv::default(), &mut noop()).unwrap_err();
         assert_eq!(e.code, ErrorCode::UnsupportedFormat);
 
-        let mut left: Vec<_> = fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
-        left.sort();
-        assert_eq!(left, ["a.png", "b.dat"], "failed jobs leave no output or .part");
+        assert_eq!(names(tmp.path()), ["a.png", "b.dat"], "failed jobs leave no output or .part");
+    }
+
+    #[test]
+    fn worker_never_creates_its_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("a.txt");
+        fs::write(&src, b"x").unwrap();
+        let e = compress(
+            std::slice::from_ref(&src),
+            ArchiveKind::Zip,
+            &tmp.path().join("a.zip.part"),
+            &mut noop(),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::IoError, "{}", e.detail);
+        assert_eq!(names(tmp.path()), ["a.txt"]);
     }
 
     #[test]
@@ -471,19 +447,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let zip = tmp.path().join("x.zip");
         fs::write(&zip, b"PK\x03\x04 rest").unwrap();
-        let e =
-            extract(&zip, None, ExtractMode::Smart, None, None, &JobEnv::default(), &mut noop()).unwrap_err();
+        let e = extract_job(&zip, None, ExtractMode::Smart).unwrap_err();
         assert_eq!(e.code, ErrorCode::CorruptFile);
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1, "failed extraction leaves nothing");
-    }
-
-    fn names(dir: &Path) -> Vec<String> {
-        let mut v: Vec<_> = fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        v.sort();
-        v
     }
 
     #[test]
@@ -497,37 +463,24 @@ mod tests {
         fs::create_dir(&out).unwrap();
 
         // One top folder -> kept as is.
-        let one = compress(&[src.join("project")], ArchiveKind::Zip, &JobEnv::default(), &mut noop())
-            .unwrap()
-            .output;
-        let d = extract(&one, Some(&out), ExtractMode::Smart, None, None, &JobEnv::default(), &mut noop())
-            .unwrap();
-        assert_eq!(d.output, out.join("project"));
+        let one = compress_job(&[src.join("project")], ArchiveKind::Zip).unwrap();
+        let d = extract_job(&one, Some(&out), ExtractMode::Smart).unwrap();
+        assert_eq!(d, out.join("project"));
         assert!(out.join("project/inner/f.txt").is_file());
         // Again: the name is taken, so "project (1)".
-        let d = extract(&one, Some(&out), ExtractMode::Smart, None, None, &JobEnv::default(), &mut noop())
-            .unwrap();
-        assert_eq!(d.output, out.join("project (1)"));
+        let d = extract_job(&one, Some(&out), ExtractMode::Smart).unwrap();
+        assert_eq!(d, out.join("project (1)"));
 
         // Several top items -> new folder named after the archive.
-        let many = compress(
-            &[src.join("project"), src.join("loose.txt")],
-            ArchiveKind::TarZst,
-            &JobEnv::default(),
-            &mut noop(),
-        )
-        .unwrap()
-        .output;
-        let d = extract(&many, Some(&out), ExtractMode::Smart, None, None, &JobEnv::default(), &mut noop())
-            .unwrap();
-        assert_eq!(d.output, out.join("src"));
-        assert_eq!(names(&d.output), ["loose.txt", "project"]);
+        let many = compress_job(&[src.join("project"), src.join("loose.txt")], ArchiveKind::TarZst).unwrap();
+        let d = extract_job(&many, Some(&out), ExtractMode::Smart).unwrap();
+        assert_eq!(d, out.join("src"));
+        assert_eq!(names(&d), ["loose.txt", "project"]);
 
         // --folder: always a folder named after the archive.
-        let d = extract(&one, Some(&out), ExtractMode::Folder, None, None, &JobEnv::default(), &mut noop())
-            .unwrap();
-        assert_eq!(d.output, out.join("project (2)"));
-        assert_eq!(names(&d.output), ["project"]);
+        let d = extract_job(&one, Some(&out), ExtractMode::Folder).unwrap();
+        assert_eq!(d, out.join("project (2)"));
+        assert_eq!(names(&d), ["project"]);
         assert!(!names(&out).iter().any(|n| n.ends_with(".part")), "no staging left: {:?}", names(&out));
     }
 
@@ -541,10 +494,10 @@ mod tests {
         gz.extend_from_slice(&5u32.to_le_bytes());
         let path = tmp.path().join("notes.txt.gz");
         fs::write(&path, gz).unwrap();
-        let d =
-            extract(&path, None, ExtractMode::Smart, None, None, &JobEnv::default(), &mut noop()).unwrap();
-        assert_eq!(d.output, tmp.path().join("notes.txt"));
-        assert_eq!(fs::read(&d.output).unwrap(), b"hello");
+        let d = extract_job(&path, None, ExtractMode::Smart).unwrap();
+        assert_eq!(d, tmp.path().join("notes.txt"));
+        assert_eq!(fs::read(&d).unwrap(), b"hello");
+        assert_eq!(names(tmp.path()), ["notes.txt", "notes.txt.gz"]);
     }
 
     #[test]
@@ -568,50 +521,9 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let path = dir.join("bad.tar");
         fs::write(&path, t).unwrap();
-        let e = extract(&path, None, ExtractMode::Smart, None, None, &JobEnv::default(), &mut noop())
-            .unwrap_err();
+        let e = extract_job(&path, None, ExtractMode::Smart).unwrap_err();
         assert_eq!(e.code, ErrorCode::SafetyRefused, "{}", e.detail);
         assert_eq!(names(&dir), ["bad.tar"]);
         assert_eq!(names(tmp.path()), ["in"]);
-    }
-
-    #[test]
-    fn archive_names() {
-        let tmp = tempfile::tempdir().unwrap();
-        let photos = tmp.path().join("Photos");
-        fs::create_dir(&photos).unwrap();
-        let (a, b) = (photos.join("a.jpg"), photos.join("b.jpg"));
-        fs::write(&a, b"").unwrap();
-        fs::write(&b, b"").unwrap();
-        assert_eq!(archive_stem(std::slice::from_ref(&photos)), "Photos");
-        assert_eq!(archive_stem(std::slice::from_ref(&a)), "a");
-        assert_eq!(archive_stem(&[a.clone(), b]), "Photos");
-        assert_eq!(archive_stem(&[a, tmp.path().join("other.txt")]), "Archive");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn read_only_source_folder_falls_back() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let ro = tmp.path().join("ro");
-        fs::create_dir(&ro).unwrap();
-        let file = ro.join("notes.txt");
-        fs::write(&file, b"hello").unwrap();
-        fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
-        if fs::write(ro.join("probe"), b"").is_ok() {
-            eprintln!("skipped: running as root, the folder stays writable");
-            return;
-        }
-        let none = JobEnv::default();
-        let e = compress(std::slice::from_ref(&file), ArchiveKind::Zip, &none, &mut noop()).unwrap_err();
-        assert_eq!(e.code, ErrorCode::IoError, "{}", e.detail);
-        let fb = tmp.path().join("Downloads/Khepri");
-        let env = JobEnv { fallback: Some(fb.clone()), ..JobEnv::default() };
-        let d = compress(std::slice::from_ref(&file), ArchiveKind::Zip, &env, &mut noop()).unwrap();
-        assert_eq!(d.output, fb.join("notes.zip"));
-        let x = extract(&d.output, None, ExtractMode::Folder, None, None, &env, &mut noop()).unwrap();
-        assert_eq!(x.output, fb.join("notes"), "writable: next to the archive as usual");
-        fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
     }
 }

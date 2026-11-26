@@ -25,7 +25,7 @@ packaging/{windows,fedora}             WiX MSI; RPM + AppImage
 ```
 
 ## Runtime model
-- Frontend -> helper over IPC (`interprocess`): Windows `\\.\pipe\khepri-<user>`, Linux `$XDG_RUNTIME_DIR/khepri.sock`. JSON (serde) messages.
+- Frontend -> helper over IPC (`interprocess`): Windows `\\.\pipe\khepri-<user>`, Linux `$XDG_RUNTIME_DIR/khepri.sock`. JSON (serde) messages. Helper refuses connections from its own workers or their descendants (peer PID vs registered worker PIDs, parent chain, Linux worker cgroup): Landlock blocks the socket only from ABI 9.
 - Helper: one per session, started on demand by any frontend, exits after 5 min idle (configurable), stays alive while app open. Emits progress events.
 - Worker: one job per process (`khepri --worker`, unsandboxed until phase 4). Crash = one failed job; helper retries once. CLI convert/extract/compress also go through the helper. Stop request = helper closes the worker's stdin (all OSes; `KHEPRI_STOP_ON_EOF`) + SIGTERM on Unix; kill after grace.
 - Menu requests (`hello` menu) for the same action within 1 s share one batch/notification; menu compress requests for the same target+folder are gathered 400 ms into one archive (Explorer runs one process per selected file).
@@ -37,7 +37,7 @@ NDJSON over IPC; first msg `hello{proto:1, client:menu|app|cli}`.
 - Out: `accepted{job_ids[]}` · `progress{job_id,state,percent,speed,eta_s}` · `done{job_id,output,duration_ms,in_bytes,out_bytes,method,gpu_failed?}` · `failed{job_id,code,message,detail}` · `password_needed{job_id,input}`
 - States: queued > probing > running > finalizing > done|failed|cancelled. IDs: ULID. History: SQLite (`rusqlite` bundled).
 - Codes: unsupported_format corrupt_file no_stream engine_missing safety_refused password_required out_of_space timeout worker_crash cancelled io_error path_error (each -> one fixed user sentence).
-- Worker: job JSON on stdin, same progress/done/failed lines on stdout, exit 0 = ok. Other exit or 60 s silence = worker_crash. Video->video jobs are probed first (`options.probe_only` -> one `needs{job_id,encode,duration_s,out_bytes}` line); helper then queues them in VideoGpu/VideoCpu/Remux, shortest first (probe failure -> Remux, unprobed).
+- Worker: job JSON on stdin, same progress/done/failed lines on stdout, exit 0 = ok. Helper reserves the output name and creates an empty `.part` file / staging folder (`options.output`); worker writes only there, `done.output` points into it (staging, or the one item to hoist), helper commits (fsync, no-replace rename, mtime) or deletes it (`helper::output`). Other exit or 60 s silence = worker_crash. Video->video jobs are probed first (`options.probe_only` -> one `needs{job_id,encode,duration_s,out_bytes}` line); helper then queues them in VideoGpu/VideoCpu/Remux, shortest first (probe failure -> Remux, unprobed).
 
 ## Failure handling
 - Outcome is always full output or nothing. Cancel running job: stop, kill after 3 s, delete `.part` + scratch. Cancelled extraction keeps fully written files, deletes partial one, History says "N of M".
@@ -57,7 +57,7 @@ Folder menu: Compress to (one archive) + Convert contents > All images/videos/au
 
 ## CLI
 `khepri convert <files> --to <fmt> [--contents image|video|audio [--recursive]]` · `khepri extract <archive> [--to dir] [--folder] [--password]` · `khepri compress <paths> --to zip|7z|tar.gz|tar.zst` (all through the helper; `--no-wait` returns once queued; Ctrl+C cancels own jobs, exit 130)
-`khepri enqueue --to <fmt> [--contents ..]|--extract [--folder]|--compress <kind> <paths>` (menus; hello as `menu`, so the helper notifies; errors become a notification) · `khepri status` · `khepri cancel <id>|--all` · `khepri history` · `khepri targets --mime <type>|--dump` · `khepri info` · `khepri settings` · `khepri menu install|uninstall` · `--helper [--socket PATH]` · `--worker`
+`khepri enqueue --to <fmt> [--contents ..]|--extract [--folder]|--compress <kind> <paths>` (menus; hello as `menu`, so the helper notifies; errors become a notification) · `khepri status` · `khepri cancel <id>|--all` · `khepri history` · `khepri targets --mime <type>|--dump` · `khepri info` (no files: GPU encoders + worker sandbox layers, checked live via hidden `--sandbox-check`; `--json` = `{gpu, sandbox}`) · `khepri settings` · `khepri menu install|uninstall` · `--helper [--socket PATH]` · `--worker`
 
 ## Conversion matrix
 - Images (libvips; ICO/BMP via `image`): in PNG JPG WebP BMP GIF TIFF ICO HEIC AVIF SVG -> out PNG JPG WebP AVIF TIFF GIF BMP ICO PDF. HEIC input-only. Apply EXIF orientation. Refuse >100 MP unless allowed.
@@ -95,13 +95,13 @@ Stream entries to disk in chunks; never read a whole file into RAM.
 
 ## Worker sandbox
 - Windows: Job Object (process memory limit, CPU time, active-process limit 1, kill-on-close). Access only input + scratch dir.
-- Linux: cgroup v2 memory via systemd user scope (not RLIMIT_AS: breaks GPU drivers), RLIMIT_CPU, Landlock (read input/app/libs/`/dev/dri`,`/dev/nvidia*`; write scratch), seccomp (no execve, no AF_INET/INET6 sockets), PR_SET_NO_NEW_PRIVS.
-- Helper enforces wall-clock timeout per job.
+- Linux: cgroup v2 memory via systemd user scope (not RLIMIT_AS: breaks GPU drivers; helper start: one `StartTransientUnit` `app-khepri-helper-<pid>.scope`, `Delegate=yes`, helper in `helper/` leaf; per worker `w-<job>-<attempt>`: memory.max, swap 0, oom.group, pids.max 1024, joined in `pre_exec`; OOM/SIGXCPU = final, no retry; `platform::cgroup`), RLIMIT_CPU, Landlock (read input/app/libs/`/dev/dri`,`/dev/nvidia*`; write scratch + `.part`; no TCP, abstract sockets, signals out), seccomp (denylist, EPERM: execve, AF_INET/INET6/PACKET sockets, ptrace, mount, namespaces, bpf, io_uring...), PR_SET_NO_NEW_PRIVS. Worker applies them to itself after reading the job, before any user file or thread (`platform::confine_self`); GPU probe + video probe runs too. Debug `KHEPRI_NO_SANDBOX=1` skips all, `KHEPRI_SANDBOX_FORCE_MISSING=landlock,seccomp,no_new_privs,cgroups|all` fakes missing layers; `KHEPRI_WORKER_TEST=escape:<dir>` tests it. A missing layer never stops jobs (logged, shown in `khepri info`).
+- Helper enforces wall-clock timeout per job. Per job it sends `options.sandbox` (`core::sandbox::Spec`: reads = inputs, writes = `.part`, scratch, memory_bytes, cpu_secs = timeout x cores) and creates scratch `<state>/scratch/<job_id>` (worker `TMPDIR`/`TMP`/`TEMP`, `MESA_SHADER_CACHE_DIR`, `CUDA_CACHE_PATH`; emptied for a retry, deleted after, tracked in history).
 
 ## Output + files
 - Output next to source, same stem, new ext; collision -> `name (1).ext`. Copy source mtime. Detect format by magic bytes, not extension.
 - Notifications: one per batch on success ("Open folder" selects outputs via FileManager1 D-Bus); per-file on failure with 1-line reason (max 5, then "N more"); none for cancelled. Only for menu/app jobs: CLI is silent. Debug builds with `KHEPRI_STATE_DIR` set log them to `<state>/notifications.jsonl` instead (tests).
-- Settings: `%APPDATA%\Khepri\settings.json` | `~/.config/khepri/settings.json` (`core::settings`: idle_timeout_s, max_parallel_jobs, recursive_folders, extraction caps; serde defaults, unknown keys ignored; read at helper start; debug + `KHEPRI_STATE_DIR` -> `<state>/config`). Downloads fallback: `<state>/Downloads` in that test mode. Logs/history: `%LOCALAPPDATA%\Khepri\` | `~/.local/state/khepri/` (rotate 1 MB).
+- Settings: `%APPDATA%\Khepri\settings.json` | `~/.config/khepri/settings.json` (`core::settings`: idle_timeout_s, max_parallel_jobs, recursive_folders, extraction caps, worker_memory_mb 2048 / video_worker_memory_mb 4096 (min 512, capped at RAM/2); serde defaults, unknown keys ignored; read at helper start; debug + `KHEPRI_STATE_DIR` -> `<state>/config`). Downloads fallback: `<state>/Downloads` in that test mode. Logs/history: `%LOCALAPPDATA%\Khepri\` | `~/.local/state/khepri/` (rotate 1 MB).
 
 ## Menus
 - Windows: HKCU registry (`platform::explorer` builds the keys, tested on Linux), `SystemFileAssociations\.<ext>\shell\Khepri.Convert` (+ `Khepri.Extract1Here/2Folder` for archives), `*\shell` + `Directory\shell\Khepri.Compress`, `Directory\shell\Khepri.Contents`; `SubCommands=""`, `MultiSelectModel=Player`, numbered subkeys for order, command `"khepri.exe" enqueue --to <fmt> "%1"`. Created keys recorded in `HKCU\Software\Khepri\MenuKeys` for uninstall. Appears under "Show more options". No admin.
@@ -134,7 +134,7 @@ Menu <100 ms · queued <50 ms warm / <300 ms cold helper · first progress <1 s 
 Bench: `bench/` corpus + script via CLI (reference tools timed only as yardstick); `criterion` for hot paths; CI fails if a CPU case regresses >20% vs last release; GPU cases manual.
 
 ## Testing
-- Layers: unit (`core`: matrix, naming, path normalization, estimates, serde round-trip) · conversions (`tests/conversions/`, every matrix pair via CLI) · safety (`tests/safety/`) · integration (multi-client helper, cancel, idle exit, startup cleanup, worker panic via env var) · sandbox (worker denied socket/outside write/exec, per OS) · fuzz (`fuzz/`: detection, path normalizer, protocol; nightly).
+- Layers: unit (`core`: matrix, naming, path normalization, estimates, serde round-trip) · conversions (`tests/conversions/`, every matrix pair via CLI) · safety (`tests/safety/`) · integration (multi-client helper, cancel, idle exit, startup cleanup, worker panic via env var) · sandbox (`tests/sandbox/`, Linux: worker denied socket/outside write+read/exec/UNIX socket/signal/symlink write-through, memory cap; skips layers the machine lacks, ABI-aware; Windows in phase 4 step 6) · fuzz (`fuzz/`: detection, path normalizer, protocol; nightly).
 - Fixtures `tests/fixtures/<category>/` (<1 MB each, generated by `scripts/make-fixtures`), incl. rotated JPEG, 0 s video, no-audio video, untagged audio, multi-sheet XLSX, Hindi/emoji/space names.
 - Malicious `tests/fixtures/malicious/`: `../`/absolute/`C:\`/`CON` entries, TAR symlink escape + write-through, high-ratio + overlapping ZIP bombs, understated 7Z/RAR, 200k entries, 100k x 100k PNG, truncated/corrupt of every type. Must refuse with right code, nothing outside target, memory under cap, helper survives.
 - Verify outputs by re-probe (format, codec, dims, duration +-0.1 s, audio presence, sheet/page count), never byte equality. Lossless images: pixel-exact. Lossy: SSIM > 0.95.

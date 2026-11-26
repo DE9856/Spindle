@@ -2,16 +2,19 @@
 //! drives this; the helper itself never opens user files (CLAUDE.md hard rule): it reads only
 //! names and sizes, and every job runs in a fresh `khepri --worker` process.
 //!
-//! Per job: wait for a pool slot (FIFO) and a memory slot -> reserve disk space (estimate from
-//! extension + size) -> spawn a worker -> forward its progress -> done / failed.
-//! A worker that crashes or goes silent for `silence` is retried once; `timeout` is final.
-//! Cancel: ask the worker to stop, kill it after `stop_grace`, delete the `.part` files and
-//! staging folders it announced (`partial` events).
+//! Per job: wait for a pool slot (FIFO) and a memory slot -> reserve the output name (an empty
+//! `.part` file or staging folder, [`output`]) -> reserve disk space (estimate from extension +
+//! size) -> spawn a worker that writes only into that `.part` -> forward its progress -> commit
+//! the output (rename into place) -> done / failed.
+//! A worker that crashes or goes silent for `silence` is retried once on an emptied `.part`;
+//! `timeout` is final. Cancel: ask the worker to stop, kill it after `stop_grace`, delete the
+//! `.part` (a cancelled extraction keeps its finished files).
 
 pub mod client;
 pub mod folder;
 pub mod gpu;
 pub mod history;
+pub mod output;
 pub mod server;
 mod shared;
 
@@ -19,6 +22,7 @@ use khepri_core::notice::{self, Notice};
 use khepri_core::protocol::{
     ClientKind, HelperMsg, JobId, JobSpec, JobState, JobStatus, Op, WirePath, WorkerJob, from_line, to_line,
 };
+use khepri_core::sandbox;
 use khepri_core::space::{self, Reservations};
 use khepri_core::{Category, ErrorCode, Format};
 use std::collections::{BTreeMap, VecDeque};
@@ -94,6 +98,14 @@ pub struct Config {
     pub gpu: bool,
     /// The probe cache (`<state>/gpu.json`).
     pub gpu_cache: Option<PathBuf>,
+    /// Per-job scratch folders go here (`<state>/scratch`); `None`: no scratch folder.
+    pub scratch_dir: Option<PathBuf>,
+    /// Memory limit per worker, and per video worker (bytes, already capped at RAM/2).
+    pub worker_memory: u64,
+    pub video_worker_memory: u64,
+    /// Put OS limits on workers (Linux cgroups + RLIMIT_CPU): set up once in
+    /// [`Helper::new`]. Off in [`Config::new`] (tests opt in); the binary turns it on.
+    pub confine: bool,
 }
 
 /// Notification output.
@@ -131,6 +143,7 @@ const MEMORY_PER_JOB: u64 = 512 * 1024 * 1024;
 
 impl Config {
     pub fn new(worker_exe: PathBuf) -> Self {
+        let defaults = khepri_core::settings::Settings::default();
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let by_memory =
             khepri_platform::available_memory().map_or(cores, |m| (m / MEMORY_PER_JOB).max(1) as usize);
@@ -164,6 +177,13 @@ impl Config {
             menu_gather: Duration::from_millis(400),
             gpu: false,
             gpu_cache: None,
+            scratch_dir: None,
+            confine: false,
+            worker_memory: sandbox::memory_cap(defaults.worker_memory_mb, khepri_platform::total_memory()),
+            video_worker_memory: sandbox::memory_cap(
+                defaults.video_worker_memory_mb,
+                khepri_platform::total_memory(),
+            ),
         }
     }
 }
@@ -318,6 +338,31 @@ struct Inner {
     gathering: Mutex<BTreeMap<(String, PathBuf), Gathering>>,
     /// GPU encoders, probed when the first video job needs them.
     gpu: tokio::sync::OnceCell<Mutex<khepri_core::gpu::GpuReport>>,
+    /// PIDs of running workers: the IPC server refuses connections from them.
+    workers: Mutex<std::collections::HashSet<u32>>,
+}
+
+/// Registers a running worker's PID (before it gets its job); removed on drop.
+struct WorkerPid {
+    helper: Helper,
+    pid: Option<u32>,
+}
+
+impl WorkerPid {
+    fn new(helper: &Helper, pid: Option<u32>) -> WorkerPid {
+        if let Some(p) = pid {
+            lock(&helper.inner.workers).insert(p);
+        }
+        WorkerPid { helper: helper.clone(), pid }
+    }
+}
+
+impl Drop for WorkerPid {
+    fn drop(&mut self) {
+        if let Some(p) = self.pid {
+            lock(&self.helper.inner.workers).remove(&p);
+        }
+    }
 }
 
 struct MenuBatch {
@@ -346,6 +391,8 @@ enum Attempt {
     Cancelled,
     TimedOut,
     Crashed(String),
+    /// The OS stopped the worker at a sandbox limit: final, a retry would hit it again.
+    Limit(khepri_platform::LimitHit),
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -354,6 +401,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Helper {
     pub fn new(cfg: Config) -> Self {
+        if cfg.confine
+            && let Err(e) = khepri_platform::sandbox_setup()
+        {
+            eprintln!("khepri helper: worker limits unavailable ({e}); workers run without them");
+        }
         let pools = cfg.pool_sizes.iter().map(|(p, n)| (*p, Arc::new(Semaphore::new((*n).max(1))))).collect();
         let global = Arc::new(Semaphore::new(cfg.max_parallel.max(1)));
         let (events, _) = broadcast::channel(4096);
@@ -367,7 +419,7 @@ impl Helper {
         });
         if let Some(h) = &history {
             // A previous helper crashed mid-job: its jobs are failed now, their leftovers go.
-            remove_paths(&h.recover());
+            output::remove_paths(&h.recover());
             h.prune(history::KEEP);
         }
         Helper {
@@ -387,8 +439,17 @@ impl Helper {
                 last_menu: Mutex::new(None),
                 gathering: Mutex::new(BTreeMap::new()),
                 gpu: tokio::sync::OnceCell::new(),
+                workers: Mutex::new(std::collections::HashSet::new()),
             }),
         }
+    }
+
+    /// The process `pid` is one of our workers or was started by one: its IPC connection is
+    /// refused, so a compromised worker can't queue or cancel jobs (Landlock blocks the
+    /// socket only from ABI 9).
+    pub fn is_worker(&self, pid: u32) -> bool {
+        let workers = lock(&self.inner.workers).clone();
+        khepri_platform::is_worker_process(pid, &workers)
     }
 
     /// Start one dispatcher per pool (once). Each waits for a pool slot, takes the job with the
@@ -736,6 +797,14 @@ impl Helper {
         let cfg = &self.inner.cfg;
         let mut spec = q.spec.clone();
         spec.options.insert("probe_only".into(), true.into());
+        // The probe only reads its input.
+        let sb = sandbox::Spec {
+            reads: spec.inputs.clone(),
+            memory_bytes: cfg.video_worker_memory,
+            cpu_secs: sandbox::cpu_cap(PROBE_TIMEOUT.as_secs(), 1),
+            ..Default::default()
+        };
+        spec.options.insert("sandbox".into(), serde_json::to_value(&sb).unwrap_or_default());
         let mut std_cmd = std::process::Command::new(&cfg.worker_exe);
         std_cmd
             .arg("--worker")
@@ -747,6 +816,7 @@ impl Helper {
         let mut cmd = Command::from(std_cmd);
         cmd.kill_on_drop(true);
         let mut child = cmd.spawn().ok()?;
+        let _registered = WorkerPid::new(self, child.id());
         let line = to_line(&WorkerJob { job_id: q.id, job: spec });
         child.stdin.take()?.write_all(line.as_bytes()).await.ok()?;
         let mut lines = BufReader::new(child.stdout.take()?).lines();
@@ -938,28 +1008,57 @@ impl Helper {
         if cancel.is_cancelled() {
             return; // cancelled during the hand-off; `cancel` already reported it
         }
-        // 2. Disk space for this job, on top of what running jobs reserved.
+        let cfg = &self.inner.cfg;
+        let mut spec = spec;
+        // 2. The output name: an empty `.part` the worker may write into (and nothing else).
+        let pending = match output::prepare(&spec, cfg.fallback_dir.as_deref(), khepri_platform::PATH_RULES) {
+            Ok(p) => p,
+            Err(e) => return self.finish(failed(e.code(), format!("output: {e}"))),
+        };
+        if let Some(p) = &pending {
+            if let Some(h) = &self.inner.history {
+                h.partial(id, p.part());
+            }
+            spec.options.insert(
+                "output".into(),
+                serde_json::to_value(WirePath(p.part().to_owned())).unwrap_or_default(),
+            );
+        }
+        // The job's own scratch folder (TMPDIR), emptied for a retry, deleted at the end.
+        let scratch = match &cfg.scratch_dir {
+            Some(base) => match output::Scratch::create(base, &id.to_string()) {
+                Ok(s) => {
+                    if let Some(h) = &self.inner.history {
+                        h.partial(id, s.path());
+                    }
+                    Some(s)
+                }
+                Err(e) => {
+                    discard(pending).await;
+                    return self.finish(failed(ErrorCode::IoError, format!("scratch folder: {e}")));
+                }
+            },
+            None => None,
+        };
+        let scratch = ScratchGuard(scratch);
+        // 3. Disk space for this job, on top of what running jobs reserved.
         let need = need.unwrap_or_else(|| estimate(&spec, bytes));
-        let dir = output_dir(&spec);
-        let free = self.inner.cfg.fake_free_space.or_else(|| khepri_platform::free_space(&dir));
-        if let Some(free) = free
-            && let Err(e) = lock(&self.inner.ledger).reserve(need, free)
-        {
-            self.finish(failed(ErrorCode::OutOfSpace, e.to_string()));
-            return;
+        let dir = match &pending {
+            Some(p) => p.part().parent().map(Path::to_path_buf).unwrap_or_else(|| output_dir(&spec)),
+            None => output_dir(&spec),
+        };
+        let free = cfg.fake_free_space.or_else(|| khepri_platform::free_space(&dir));
+        let refused = free.and_then(|free| lock(&self.inner.ledger).reserve(need, free).err());
+        if let Some(e) = refused {
+            discard(pending).await;
+            return self.finish(failed(ErrorCode::OutOfSpace, e.to_string()));
         }
         let _reservation = Release { helper: self.clone(), bytes: if free.is_some() { need } else { 0 } };
 
-        // 3. Run, retrying once on a crash.
+        // 4. Run, retrying once on a crash.
         let deadline = Instant::now() + self.timeout_for(pool, bytes);
-        let mut spec = spec;
-        let cfg = &self.inner.cfg;
         if spec.op == Op::Extract && !spec.options.contains_key("caps") {
             spec.options.insert("caps".into(), serde_json::to_value(cfg.caps).unwrap_or_default());
-        }
-        if let Some(fb) = &cfg.fallback_dir {
-            spec.options
-                .insert("fallback".into(), serde_json::to_value(WirePath(fb.clone())).unwrap_or_default());
         }
         if spec.op == Op::Convert
             && !spec.options.contains_key("gpu_encoder")
@@ -967,12 +1066,35 @@ impl Helper {
         {
             spec.options.insert("gpu_encoder".into(), g.into());
         }
+        // Converted files keep the source's modification time.
+        let mtime = match spec.op {
+            Op::Convert => spec.inputs.first().and_then(|p| std::fs::metadata(&p.0).ok()?.modified().ok()),
+            _ => None,
+        };
+        let timeout = self.timeout_for(pool, bytes);
+        let sb = sandbox_spec(&spec, pending.as_ref(), scratch.path(), cfg, pool, timeout);
+        spec.options.insert("sandbox".into(), serde_json::to_value(&sb).unwrap_or_default());
         let wj = WorkerJob { job_id: id, job: spec };
         let mut last_crash = String::new();
         if let Some(h) = &self.inner.history {
             h.running(id);
         }
         for attempt in 1..=2 {
+            if attempt > 1
+                && let Some(p) = &pending
+                && let Err(e) = p.reset()
+            {
+                discard(pending).await;
+                return self
+                    .finish(failed(ErrorCode::IoError, format!("emptying the output for a retry: {e}")));
+            }
+            if attempt > 1
+                && let Some(s) = &scratch.0
+                && let Err(e) = s.reset()
+            {
+                discard(pending).await;
+                return self.finish(failed(ErrorCode::IoError, format!("emptying scratch for a retry: {e}")));
+            }
             self.set_state(id, JobState::Running, Some(0.0));
             self.emit(HelperMsg::Progress {
                 job_id: id,
@@ -981,23 +1103,56 @@ impl Helper {
                 speed: None,
                 eta_s: None,
             });
-            match self.run_worker(&wj, &cancel, deadline).await {
-                Attempt::Finished(msg) => return self.finish(msg),
-                Attempt::Cancelled => return self.finish(failed(ErrorCode::Cancelled, "cancelled".into())),
+            let name = format!("{id}-{attempt}");
+            match self.run_worker(&wj, &name, &sb, scratch.path(), &cancel, deadline).await {
+                Attempt::Finished(msg) => return self.finish(settle(id, pending, msg, mtime).await),
+                Attempt::Cancelled => {
+                    discard(pending).await;
+                    return self.finish(failed(ErrorCode::Cancelled, "cancelled".into()));
+                }
                 Attempt::TimedOut => {
+                    discard(pending).await;
                     let limit = self.timeout_for(pool, bytes).as_secs();
                     return self.finish(failed(ErrorCode::Timeout, format!("stopped after {limit} s")));
                 }
                 Attempt::Crashed(why) => last_crash = format!("attempt {attempt}: {why}"),
+                Attempt::Limit(hit) => {
+                    discard(pending).await;
+                    let (code, detail) = match hit {
+                        khepri_platform::LimitHit::Memory => (
+                            ErrorCode::WorkerCrash,
+                            format!("memory limit reached ({} MB)", sb.memory_bytes / sandbox::MB),
+                        ),
+                        khepri_platform::LimitHit::CpuTime => {
+                            (ErrorCode::Timeout, format!("CPU-time limit reached ({} s)", sb.cpu_secs))
+                        }
+                    };
+                    return self.finish(failed(code, detail));
+                }
             }
         }
+        discard(pending).await;
         self.finish(failed(ErrorCode::WorkerCrash, last_crash));
     }
 
     /// Spawn one worker and follow it to the end.
-    async fn run_worker(&self, wj: &WorkerJob, cancel: &CancellationToken, deadline: Instant) -> Attempt {
+    async fn run_worker(
+        &self,
+        wj: &WorkerJob,
+        name: &str,
+        limits: &sandbox::Spec,
+        scratch: Option<&Path>,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Attempt {
         let cfg = &self.inner.cfg;
         let mut std_cmd = std::process::Command::new(&cfg.worker_exe);
+        if let Some(dir) = scratch {
+            // Temp files, and GPU drivers' shader/kernel caches, land in the job's scratch.
+            for var in ["TMPDIR", "TMP", "TEMP", "MESA_SHADER_CACHE_DIR", "CUDA_CACHE_PATH"] {
+                std_cmd.env(var, dir);
+            }
+        }
         std_cmd
             .arg("--worker")
             .stdin(Stdio::piped())
@@ -1009,12 +1164,20 @@ impl Helper {
             .env("SVT_LOG", "1")
             .envs(cfg.worker_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         khepri_platform::hide_window(&mut std_cmd);
+        // Held until the worker has been waited for (its cgroup goes with it).
+        let confined = if cfg.confine {
+            khepri_platform::confine(&mut std_cmd, name, limits)
+        } else {
+            khepri_platform::Confined::default()
+        };
         let mut cmd = Command::from(std_cmd);
         cmd.kill_on_drop(true);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return Attempt::Crashed(format!("spawn {}: {e}", cfg.worker_exe.display())),
         };
+        // Before the job (and so any user file) reaches it.
+        let _registered = WorkerPid::new(self, child.id());
         let mut stdin = child.stdin.take();
         if let Some(pipe) = stdin.as_mut() {
             let line = to_line(wj);
@@ -1037,7 +1200,6 @@ impl Helper {
         }
         let stdout = child.stdout.take().expect("piped");
         let mut lines = BufReader::new(stdout).lines();
-        let mut partials: Vec<PathBuf> = Vec::new();
         let mut last: Option<HelperMsg> = None;
         let id = wj.job_id;
 
@@ -1048,12 +1210,6 @@ impl Helper {
                 r = tokio::time::timeout(cfg.silence, lines.next_line()) => match r {
                     Err(_) => break Some(Attempt::Crashed(format!("no output for {} s", cfg.silence.as_secs()))),
                     Ok(Ok(Some(line))) => match from_line::<HelperMsg>(&line) {
-                        Ok(HelperMsg::Partial { path, .. }) => {
-                            if let Some(h) = &self.inner.history {
-                                h.partial(id, &path.0);
-                            }
-                            partials.push(path.0);
-                        }
                         Ok(HelperMsg::Progress { percent, speed, eta_s, .. }) => {
                             self.set_state(id, JobState::Running, percent);
                             self.emit(HelperMsg::Progress { job_id: id, state: JobState::Running, percent, speed, eta_s });
@@ -1068,37 +1224,32 @@ impl Helper {
         };
         if let Some(a) = ended {
             self.stop(&mut child, stdin.take()).await;
-            // Read what the worker wrote before it stopped: a `partial` we hadn't read yet
-            // (cancel raced it) still has to be cleaned up, and a worker that stops cleanly on
-            // cancel (extraction keeps finished files) ends with `failed{cancelled}` saying
-            // what it kept: prefer that over our own.
+            // A worker that stops cleanly on cancel (extraction keeps finished files) ends with
+            // `failed{cancelled}`: prefer that over our own, so its files get placed.
             let mut graceful = None;
             while let Ok(Ok(Some(line))) =
                 tokio::time::timeout(Duration::from_millis(500), lines.next_line()).await
             {
-                match from_line::<HelperMsg>(&line) {
-                    Ok(HelperMsg::Partial { path, .. }) => partials.push(path.0),
-                    Ok(m @ HelperMsg::Failed { .. }) if matches!(a, Attempt::Cancelled) => graceful = Some(m),
-                    _ => {}
+                if let Ok(m @ HelperMsg::Failed { .. }) = from_line::<HelperMsg>(&line)
+                    && matches!(a, Attempt::Cancelled)
+                {
+                    graceful = Some(m);
                 }
             }
-            cleanup(&partials).await;
             return graceful.map(Attempt::Finished).unwrap_or(a);
         }
         let status = match tokio::time::timeout(cfg.silence, child.wait()).await {
             Ok(Ok(s)) => s,
             _ => {
                 self.stop(&mut child, stdin.take()).await;
-                cleanup(&partials).await;
                 return Attempt::Crashed("closed its output but did not exit".into());
             }
         };
         match (status.code(), last) {
             (Some(0), Some(m @ HelperMsg::Done { .. })) => Attempt::Finished(m),
-            // A clean failure: the worker already removed its own `.part`.
             (Some(1), Some(m @ HelperMsg::Failed { .. })) => Attempt::Finished(m),
+            _ if let Some(hit) = confined.limit_hit(&status) => Attempt::Limit(hit),
             (_, _) => {
-                cleanup(&partials).await;
                 let tail: Vec<String> = lock(&stderr_tail).iter().cloned().collect();
                 Attempt::Crashed(format!("exit {status}; stderr: {}", tail.join(" | ")))
             }
@@ -1177,30 +1328,102 @@ fn batch_notices(batch: &Mutex<Batch>, inputs: &[WirePath], msg: &HelperMsg) -> 
     (out, roots)
 }
 
-fn remove_paths(paths: &[PathBuf]) {
-    for p in paths {
-        // Windows: a file the stopped worker (or an antivirus scan) still holds can't be
-        // deleted for a few ms after the process is gone: retry briefly.
-        for attempt in 0..if cfg!(windows) { 20 } else { 1 } {
-            let r = match std::fs::symlink_metadata(p) {
-                Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
-                Ok(_) => std::fs::remove_file(p),
-                Err(_) => Ok(()),
-            };
-            if r.is_ok() {
-                break;
-            }
-            if attempt < 19 {
-                std::thread::sleep(Duration::from_millis(25));
-            }
+/// What the worker may touch: read its inputs, write its `.part` and scratch; memory by pool,
+/// CPU time from the wall-clock timeout.
+fn sandbox_spec(
+    spec: &JobSpec,
+    pending: Option<&output::Pending>,
+    scratch: Option<&Path>,
+    cfg: &Config,
+    pool: Pool,
+    timeout: Duration,
+) -> sandbox::Spec {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let memory_bytes = match pool {
+        Pool::Remux | Pool::VideoCpu | Pool::VideoGpu => cfg.video_worker_memory,
+        _ => cfg.worker_memory,
+    };
+    sandbox::Spec {
+        reads: spec.inputs.clone(),
+        writes: pending.map(|p| WirePath(p.part().to_owned())).into_iter().collect(),
+        scratch: scratch.map(|s| WirePath(s.to_owned())),
+        memory_bytes,
+        cpu_secs: sandbox::cpu_cap(timeout.as_secs(), cores),
+    }
+}
+
+/// Owns a job's scratch folder; deletes it off the async threads when the job ends.
+struct ScratchGuard(Option<output::Scratch>);
+
+impl ScratchGuard {
+    fn path(&self) -> Option<&Path> {
+        self.0.as_ref().map(output::Scratch::path)
+    }
+}
+
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        if let Some(s) = self.0.take() {
+            tokio::task::spawn_blocking(move || drop(s));
         }
     }
 }
 
-/// Delete `.part` files and staging folders a stopped worker left behind.
-async fn cleanup(paths: &[PathBuf]) {
-    let paths = paths.to_vec();
-    let _ = tokio::task::spawn_blocking(move || remove_paths(&paths)).await;
+/// Delete an uncommitted output (blocking IO, retried on Windows: off the async threads).
+async fn discard(pending: Option<output::Pending>) {
+    if pending.is_some() {
+        let _ = tokio::task::spawn_blocking(move || drop(pending)).await;
+    }
+}
+
+/// Turn the worker's final message into the job's: commit the output on `done` (the reported
+/// `.part` becomes the final path); on `failed` delete it, except that a cancelled extraction
+/// keeps its finished files.
+async fn settle(
+    id: JobId,
+    pending: Option<output::Pending>,
+    msg: HelperMsg,
+    mtime: Option<std::time::SystemTime>,
+) -> HelperMsg {
+    let Some(pending) = pending else { return msg };
+    let r = tokio::task::spawn_blocking(move || match msg {
+        HelperMsg::Done { job_id, output, duration_ms, in_bytes, out_bytes, method, gpu_failed } => {
+            match pending.commit(&output.0, mtime) {
+                Ok(dest) => HelperMsg::Done {
+                    job_id,
+                    output: dest.into(),
+                    duration_ms,
+                    in_bytes,
+                    out_bytes,
+                    method,
+                    gpu_failed,
+                },
+                Err(e) => HelperMsg::failed(job_id, e.code(), Some(format!("saving the output: {e}"))),
+            }
+        }
+        HelperMsg::Failed { job_id, code: ErrorCode::Cancelled, .. } if pending.is_dir() => {
+            match pending.keep_finished() {
+                Ok(Some((dest, n))) => HelperMsg::failed(
+                    job_id,
+                    ErrorCode::Cancelled,
+                    Some(format!("kept {n} finished files in {}", dest.display())),
+                ),
+                Ok(None) => HelperMsg::failed(
+                    job_id,
+                    ErrorCode::Cancelled,
+                    Some("cancelled before any file was finished".into()),
+                ),
+                Err(e) => {
+                    HelperMsg::failed(job_id, ErrorCode::Cancelled, Some(format!("placing kept files: {e}")))
+                }
+            }
+        }
+        other => other, // `pending` drops here: the `.part` goes
+    })
+    .await;
+    r.unwrap_or_else(|e| {
+        HelperMsg::failed(id, ErrorCode::IoError, Some(format!("finishing the output: {e}")))
+    })
 }
 
 #[cfg(test)]
