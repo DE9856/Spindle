@@ -9,14 +9,14 @@ Status: Phases 1-3 done (3 on 2026-11-24). Phase 4 current. App crate still a st
 
 ## Current work
 - Goal: Phase 4: sandboxed workers, helper-owned outputs, limits (CLAUDE.md "Worker sandbox").
-- Plan: `PLAN.md`, step 6 of 8 (steps 1-5, 7, 7b done 2026-11-26 except CI; 6 needs the Windows laptop).
-- Done: Phase 3 closed 2026-11-24 (bb745fe); doc sweep committed (35be540). Timeouts/retry/crash recovery already exist (Phase 2).
-- In progress: steps 1-5, 7, 7b committed (7756d0e); CI run 45813277077 was running at handoff.
+- Plan: `PLAN.md`, step 8 of 8 (1-7b done; 6 done on Windows 2026-11-26, uncommitted).
+- Done: steps 1-5, 7, 7b committed (7756d0e, CI 45814191564 green). Step 6 built + tested on Windows (`windows.md` "Worker sandbox on Windows").
+- In progress: step 6 uncommitted (platform `win_sandbox.rs`, lib/windows.rs, helper lib/output.rs, worker hooks, `tests/sandbox`, CLAUDE.md Worker sandbox line, memory). User commits; then check windows-core/full CI.
 - Next:
-  1. On Windows: `windows.md` "Next time here", then `PLAN.md` step 6 (design in `windows.md` "Phase 4 step 6 design"). First check CI 45813277077.
-  2. Step 8 close-out (both laptops). Optional: rerun `phase4` perf on AC (Fedora).
-- Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc` ignored now; user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-26 by Claude (Fedora, handoff to Windows).
+  1. Commit step 6, check CI (all 3 jobs).
+  2. Step 8 close-out (both laptops: menus, GPU encode, extract, network path). Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC (Fedora).
+- Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
+- Updated: 2026-11-26 by Claude (Windows, step 6).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.

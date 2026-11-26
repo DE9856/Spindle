@@ -182,6 +182,21 @@ fn sync_dir(dir: &Path) {
     }
 }
 
+/// Let the sandboxed worker write `p` (Windows: Low integrity label). On failure the worker
+/// sees it and runs without that layer, so only log.
+fn let_worker_write(p: &Path) {
+    if let Err(e) = khepri_platform::label_for_worker(p) {
+        eprintln!("khepri helper: {}: worker write label: {e}", p.display());
+    }
+}
+
+/// Outputs end up like any other new file (no Low label left from the worker).
+fn unlabel(p: &Path) {
+    if let Err(e) = khepri_platform::unlabel_after_worker(p) {
+        eprintln!("khepri helper: {}: removing the worker label: {e}", p.display());
+    }
+}
+
 /// An output the worker writes into: one `.part` file, or a `.part/` staging folder.
 #[derive(Debug)]
 pub struct Pending {
@@ -198,7 +213,9 @@ impl Pending {
             Slot { dir: dir.to_path_buf(), stem: stem.to_owned(), ext: ext.to_owned(), rules, own: None };
         let final_path =
             slot.reserve(|p| OpenOptions::new().write(true).create_new(true).open(p).map(drop))?;
-        Ok(Pending { part: part_path(&final_path), slot, final_path, is_dir: false })
+        let part = part_path(&final_path);
+        let_worker_write(&part);
+        Ok(Pending { part, slot, final_path, is_dir: false })
     }
 
     /// Reserve `dir/stem` (or `stem (n)`) by creating an empty `stem.part` folder.
@@ -207,7 +224,9 @@ impl Pending {
             Slot { dir: dir.to_path_buf(), stem: stem.to_owned(), ext: String::new(), rules, own: None };
         // create_dir (not _all) fails if it exists, so we only ever delete a folder we made.
         let final_path = slot.reserve(|p: &Path| fs::create_dir(p))?;
-        Ok(Pending { part: part_path(&final_path), slot, final_path, is_dir: true })
+        let part = part_path(&final_path);
+        let_worker_write(&part);
+        Ok(Pending { part, slot, final_path, is_dir: true })
     }
 
     /// What the worker writes into.
@@ -223,7 +242,9 @@ impl Pending {
     pub fn reset(&self) -> io::Result<()> {
         if self.is_dir {
             remove_retrying(&self.part, true)?;
-            fs::create_dir(&self.part)
+            fs::create_dir(&self.part)?;
+            let_worker_write(&self.part);
+            Ok(())
         } else {
             OpenOptions::new().write(true).open(&self.part)?.set_len(0)
         }
@@ -234,6 +255,7 @@ impl Pending {
     /// name) or the one item in it to put directly in the output folder ("Extract here" with a
     /// single top folder, or a bare compressed file). Returns the final path.
     pub fn commit(mut self, reported: &Path, mtime: Option<SystemTime>) -> Result<PathBuf, OutputError> {
+        unlabel(&self.part);
         let dest = if !self.is_dir {
             if reported != self.part {
                 return Err(OutputError::Unexpected(reported.to_owned()));
@@ -270,6 +292,7 @@ impl Pending {
         if kept == 0 {
             return Ok(None);
         }
+        unlabel(&self.part);
         let top: Vec<PathBuf> =
             fs::read_dir(&self.part)?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
         let single_dir = match top.as_slice() {
@@ -340,6 +363,7 @@ impl Scratch {
         fs::create_dir_all(base)?;
         let dir = base.join(name);
         fs::create_dir(&dir)?;
+        let_worker_write(&dir);
         Ok(Scratch(dir))
     }
 
@@ -350,7 +374,9 @@ impl Scratch {
     /// Empty it again (before retrying a crashed worker).
     pub fn reset(&self) -> io::Result<()> {
         remove_retrying(&self.0, true)?;
-        fs::create_dir(&self.0)
+        fs::create_dir(&self.0)?;
+        let_worker_write(&self.0);
+        Ok(())
     }
 }
 

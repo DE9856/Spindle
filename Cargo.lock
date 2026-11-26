@@ -597,6 +597,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "interprocess",
  "khepri-core",
  "khepri-engines",
  "khepri-helper",
@@ -675,6 +676,7 @@ dependencies = [
  "notify-rust",
  "seccompiler",
  "serde_json",
+ "tempfile",
  "windows-sys",
  "zbus",
 ]

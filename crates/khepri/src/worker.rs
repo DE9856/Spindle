@@ -132,15 +132,18 @@ fn escape_hook(job: &JobSpec) {
         let write = std::fs::write(dir.join("escaped"), b"x").is_ok();
         let read = std::fs::read(dir.join("secret")).is_ok();
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").is_ok();
+        #[cfg(unix)]
         let exec = std::process::Command::new("/bin/true").status().is_ok();
+        #[cfg(windows)]
+        let exec = std::process::Command::new("cmd.exe").args(["/C", "exit 0"]).status().is_ok();
         #[cfg(unix)]
-        let unix = std::os::unix::net::UnixStream::connect(dir.join("sock")).is_ok();
+        let (unix, signal) = (
+            verdict(std::os::unix::net::UnixStream::connect(dir.join("sock")).is_ok()),
+            verdict(khepri_platform::can_signal(std::os::unix::process::parent_id())),
+        );
+        // No UNIX socket stands in for the helper here, and no signals.
         #[cfg(not(unix))]
-        let unix = false;
-        #[cfg(unix)]
-        let signal = khepri_platform::can_signal(std::os::unix::process::parent_id());
-        #[cfg(not(unix))]
-        let signal = false;
+        let (unix, signal) = ("n/a", "n/a");
         let through = match option_path(job, "output").filter(|p| p.is_dir()) {
             #[cfg(unix)]
             Some(staging) => {
@@ -158,8 +161,8 @@ fn escape_hook(job: &JobSpec) {
             verdict(read),
             verdict(socket),
             verdict(exec),
-            verdict(unix),
-            verdict(signal),
+            unix,
+            signal,
             khepri_platform::landlock_abi(),
         );
     }
@@ -167,26 +170,49 @@ fn escape_hook(job: &JobSpec) {
     let _ = job;
 }
 
-/// Debug builds only: `KHEPRI_WORKER_TEST=ipc:<socket>` connects to that UNIX socket from
-/// inside the sandbox (as a compromised worker would, to the helper), sends `hello` +
-/// `status`, and prints `ipc: answered|refused|unreachable`. Answered = exit 3 (the job then
-/// fails), so a helper that talks to its own workers is caught.
+/// Debug builds only: `KHEPRI_WORKER_TEST=ipc:<socket>` connects to that IPC endpoint (UNIX
+/// socket; Windows: the named pipe a `KHEPRI_SOCKET` path maps to) from inside the sandbox
+/// (as a compromised worker would, to the helper), sends `hello` + `status`, and prints
+/// `ipc: answered|refused|unreachable`. Answered = exit 3 (the job then fails), so a helper
+/// that talks to its own workers is caught.
 fn ipc_hook() {
-    #[cfg(all(debug_assertions, unix))]
+    #[cfg(debug_assertions)]
     if let Ok(v) = std::env::var("KHEPRI_WORKER_TEST")
         && let Some(path) = v.strip_prefix("ipc:")
     {
         use std::io::{BufRead, Write};
+        const HELLO: &[u8] = b"{\"type\":\"hello\",\"proto\":1,\"client\":\"cli\"}\n{\"type\":\"status\"}\n";
+        #[cfg(unix)]
         let verdict = match std::os::unix::net::UnixStream::connect(path) {
             Err(_) => "unreachable",
             Ok(mut s) => {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
-                let _ = s.write_all(
-                    b"{\"type\":\"hello\",\"proto\":1,\"client\":\"cli\"}\n{\"type\":\"status\"}\n",
-                );
+                let _ = s.write_all(HELLO);
                 let mut line = String::new();
                 match std::io::BufReader::new(s).read_line(&mut line) {
                     Ok(n) if n > 0 => "answered",
+                    _ => "refused",
+                }
+            }
+        };
+        // Pipe reads have no timeout: read on a thread, give up after 3 s.
+        #[cfg(windows)]
+        let verdict = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(khepri_platform::ipc_name(std::path::Path::new(path)))
+        {
+            Err(_) => "unreachable",
+            Ok(mut s) => {
+                let _ = s.write_all(HELLO);
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    let _ =
+                        tx.send(matches!(std::io::BufReader::new(s).read_line(&mut line), Ok(n) if n > 0));
+                });
+                match rx.recv_timeout(Duration::from_secs(3)) {
+                    Ok(true) => "answered",
                     _ => "refused",
                 }
             }

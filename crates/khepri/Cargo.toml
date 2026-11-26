@@ -21,6 +21,7 @@ ulid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+interprocess.workspace = true
 rs-vips.workspace = true
 rsmpeg.workspace = true
 

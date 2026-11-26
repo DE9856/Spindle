@@ -10,6 +10,8 @@ mod confine_self;
 pub mod explorer;
 pub mod menu;
 mod notify;
+#[cfg(windows)]
+mod win_sandbox;
 
 #[cfg(unix)]
 #[path = "linux.rs"]
@@ -142,6 +144,8 @@ pub fn forced_missing(layer: &str) -> bool {
 pub struct Confined {
     #[cfg(target_os = "linux")]
     group: Option<cgroup::WorkerGroup>,
+    #[cfg(windows)]
+    job: Option<win_sandbox::Job>,
 }
 
 /// A limit the OS stopped a worker for.
@@ -152,11 +156,35 @@ pub enum LimitHit {
 }
 
 impl Confined {
+    /// Call right after spawning the command given to [`confine`], with the child's PID.
+    /// Windows: the worker was started suspended; it joins its Job Object, then runs (if
+    /// joining fails it runs without the job's limits and the error is returned). Elsewhere
+    /// the limits are already in place: nothing to do.
+    pub fn started(&mut self, pid: Option<u32>) -> Result<(), String> {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            let r = match pid {
+                Some(pid) => job.attach(pid).map_err(|e| e.to_string()),
+                None => Err("worker exited before joining its Job Object".into()),
+            };
+            if r.is_err() {
+                self.job = None;
+            }
+            return r;
+        }
+        let _ = pid;
+        Ok(())
+    }
+
     /// Checked after the worker exited with `status`.
     pub fn limit_hit(&self, status: &std::process::ExitStatus) -> Option<LimitHit> {
         #[cfg(target_os = "linux")]
         if self.group.as_ref().is_some_and(cgroup::WorkerGroup::oom_killed) {
             return Some(LimitHit::Memory);
+        }
+        #[cfg(windows)]
+        if let Some(hit) = self.job.as_ref().and_then(win_sandbox::Job::limit_hit) {
+            return Some(hit);
         }
         #[cfg(unix)]
         {
@@ -173,14 +201,16 @@ impl Confined {
     pub fn has_memory_limit(&self) -> bool {
         #[cfg(target_os = "linux")]
         return self.group.is_some();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return self.job.is_some();
+        #[cfg(not(any(target_os = "linux", windows)))]
         false
     }
 }
 
 /// See [`Platform::sandbox_setup`].
 pub fn sandbox_setup() -> Result<(), String> {
-    if forced_missing("cgroups") {
+    if forced_missing(setup_layer_name()) {
         return Err(FORCED_MISSING.into());
     }
     Os::sandbox_setup()
@@ -194,7 +224,36 @@ pub fn setup_layer_name() -> &'static str {
 
 /// See [`Platform::confine`].
 pub fn confine(cmd: &mut Command, name: &str, spec: &khepri_core::sandbox::Spec) -> Confined {
+    if cfg!(windows) && forced_missing(setup_layer_name()) {
+        return Confined::default();
+    }
     Os::confine(cmd, name, spec)
+}
+
+/// Let the sandboxed worker write `path`, which the helper just created for it (the job's
+/// `.part` file or staging folder, its scratch). Windows: a Low integrity label (the worker
+/// runs at Low). Elsewhere nothing: Landlock rules come from the job spec. On failure the
+/// worker notices and stays at Medium integrity.
+pub fn label_for_worker(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return win_sandbox::label_low(path);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Undo [`label_for_worker`] on `path` and everything the worker made in it, before the
+/// output is committed (Windows; best effort, no-op elsewhere).
+pub fn unlabel_after_worker(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return win_sandbox::clear_label(path);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 /// Naming rules of the filesystem on this OS.

@@ -54,18 +54,43 @@ fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMO
 }
 
 impl Platform for Os {
-    /// The worker's limits come from the helper (Job Object + low integrity, step 6).
-    fn sandbox_self(_spec: &khepri_core::sandbox::Spec) -> crate::SelfReport {
-        vec![("low_integrity", Err("not built for Windows yet".into()))]
+    /// Low integrity: from here on this process can write only what is labelled Low (the
+    /// helper labels the job's `.part`/staging and scratch). If one of them isn't (a volume
+    /// or folder where the helper may not set labels), or the job touches a network share
+    /// (closed to Low), stay at Medium: the job must still work.
+    fn sandbox_self(spec: &khepri_core::sandbox::Spec) -> crate::SelfReport {
+        use crate::win_sandbox::{lower_self, not_on_network, writable_at_low};
+        let writes = || spec.writes.iter().chain(spec.scratch.as_ref()).map(|w| w.0.as_path());
+        let state = if crate::forced_missing("low_integrity") {
+            Err(crate::FORCED_MISSING.into())
+        } else {
+            not_on_network(spec.reads.iter().map(|r| r.0.as_path()).chain(writes()))
+                .and_then(|()| writes().try_for_each(writable_at_low))
+                .and_then(|()| lower_self())
+        };
+        vec![("low_integrity", state)]
     }
 
-    /// Job Objects + low integrity: Phase 4 step 6.
+    /// Job Objects need no per-helper setup; check that one can be made.
     fn sandbox_setup() -> Result<(), String> {
-        Err("worker limits not built for Windows yet".into())
+        crate::win_sandbox::check_jobs()
     }
 
-    fn confine(_cmd: &mut Command, _name: &str, _spec: &khepri_core::sandbox::Spec) -> crate::Confined {
-        crate::Confined::default()
+    /// A Job Object with `spec`'s limits. The worker starts suspended and without a console
+    /// (a console would add a conhost process to the one-process job); [`crate::Confined::started`]
+    /// puts it in the job and resumes it.
+    fn confine(cmd: &mut Command, _name: &str, spec: &khepri_core::sandbox::Spec) -> crate::Confined {
+        use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+        match crate::win_sandbox::Job::new(spec) {
+            Ok(job) => {
+                cmd.creation_flags(DETACHED_PROCESS | CREATE_SUSPENDED);
+                crate::Confined { job: Some(job) }
+            }
+            Err(e) => {
+                eprintln!("khepri helper: worker Job Object: {e}; running without it");
+                crate::Confined::default()
+            }
+        }
     }
 
     /// `\\.\pipe\khepri-<user>`. Pipes live in one machine-wide namespace; the default pipe

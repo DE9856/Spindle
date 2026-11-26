@@ -1,14 +1,13 @@
 //! Worker sandbox (CLAUDE.md "Worker sandbox", Testing: "worker denied socket/outside
 //! write/exec, per OS"). Each test runs real `khepri --worker` processes with the debug
 //! `KHEPRI_WORKER_TEST=escape:<dir>` hook, which tries to break out from inside the sandbox
-//! and prints what happened, then runs its job normally. Linux today (Landlock, seccomp,
-//! cgroups); Windows (Job Object + low integrity) joins in Phase 4 step 6.
+//! and prints what happened, then runs its job normally. Linux: Landlock, seccomp, cgroups.
+//! Windows: Job Object (exec, memory) + low integrity (writes); reads, sockets and signals
+//! stay open there until AppContainer, so those checks are Linux-only.
 //!
 //! A layer this machine lacks (e.g. Landlock in some CI containers) is reported by the worker
 //! ("sandbox layer X missing") and its checks are skipped with a note, never failed: jobs must
 //! keep working without it (`one_missing_layer_leaves_the_others`).
-
-#![cfg(target_os = "linux")]
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -49,15 +48,26 @@ impl Run {
     }
 }
 
+/// Run one worker as the helper would. Windows: inside a Job Object (the helper's side of the
+/// sandbox; on Linux the worker's own layers are what is tested here), unless the test turns
+/// the sandbox off.
 fn worker(job: &Value, env: &[(&str, &str)]) -> Run {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))
-        .arg("--worker")
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_khepri"));
+    cmd.arg("--worker")
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let sandboxed = !env.iter().any(|(k, _)| *k == "KHEPRI_NO_SANDBOX");
+    let mut confined = if cfg!(windows) && sandboxed {
+        let limits =
+            khepri_core::sandbox::Spec { memory_bytes: 2048 << 20, cpu_secs: 600, ..Default::default() };
+        khepri_platform::confine(&mut cmd, "sandbox-test", &limits)
+    } else {
+        khepri_platform::Confined::default()
+    };
+    let mut child = cmd.spawn().unwrap();
+    confined.started(Some(child.id())).unwrap();
     child.stdin.take().unwrap().write_all(format!("{job}\n").as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
     Run {
@@ -74,6 +84,7 @@ fn job(op: &str, input: &Path, target: Option<&str>, part: &Path, dir: bool) -> 
     } else {
         std::fs::write(part, b"").unwrap();
     }
+    khepri_platform::label_for_worker(part).unwrap();
     let mut j = json!({ "job_id": ID, "op": op, "inputs": [input], "options": { "output": part } });
     if let Some(t) = target {
         j["target"] = json!(t);
@@ -81,19 +92,32 @@ fn job(op: &str, input: &Path, target: Option<&str>, part: &Path, dir: bool) -> 
     j
 }
 
-/// A folder outside every job: a secret to read, and a listening UNIX socket standing in
-/// for the helper's IPC socket.
+/// A folder outside every job: a secret to read, and (Unix) a listening UNIX socket standing
+/// in for the helper's IPC socket.
 struct Outside {
     dir: PathBuf,
+    #[cfg(unix)]
     _listener: std::os::unix::net::UnixListener,
+}
+
+impl Outside {
+    /// What it holds before any escape attempt.
+    fn untouched(&self) -> Vec<String> {
+        if cfg!(unix) { vec!["secret".into(), "sock".into()] } else { vec!["secret".into()] }
+    }
 }
 
 fn outside(tmp: &Path) -> Outside {
     let dir = tmp.join("outside");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("secret"), b"top").unwrap();
+    #[cfg(unix)]
     let listener = std::os::unix::net::UnixListener::bind(dir.join("sock")).unwrap();
-    Outside { dir, _listener: listener }
+    Outside {
+        dir,
+        #[cfg(unix)]
+        _listener: listener,
+    }
 }
 
 fn copy(name: &str, into: &Path) -> PathBuf {
@@ -111,6 +135,19 @@ fn hook(o: &Outside) -> String {
 fn assert_contained(r: &Run, what: &str) {
     let e = r.escape();
     let mut checks: Vec<(&str, &str)> = Vec::new();
+    if cfg!(windows) {
+        if r.has("low_integrity") {
+            checks.push(("write", "low integrity"));
+        } else {
+            eprintln!("{what}: low integrity unavailable here, write check skipped");
+        }
+        // The test (like the helper) put the worker in a one-process Job Object.
+        checks.push(("exec", "the Job Object"));
+        for (k, layer) in checks {
+            assert_eq!(e[k], "denied", "{what}: {k} should be stopped by {layer}: {e:?}\n{}", r.stderr);
+        }
+        return;
+    }
     let abi: i32 = e["landlock_abi"].parse().unwrap_or(0);
     if r.has("landlock") {
         checks.extend([("write", "landlock"), ("read", "landlock")]);
@@ -150,7 +187,7 @@ fn convert_worker_is_contained() {
     assert!(r.done(), "{}", r.stderr);
     assert_contained(&r, "convert");
     assert!(std::fs::metadata(&part).unwrap().len() > 0);
-    assert_eq!(tree(&o.dir), ["secret", "sock"], "nothing written outside");
+    assert_eq!(tree(&o.dir), o.untouched(), "nothing written outside");
 }
 
 /// Extract (output: a staging folder the worker fills): a symlink planted in it can't be
@@ -163,10 +200,12 @@ fn extract_worker_is_contained() {
     let staging = tmp.path().join("sample.part");
     let r = worker(&job("extract", &zip, None, &staging, true), &[("KHEPRI_WORKER_TEST", &hook(&o))]);
     assert!(r.done(), "{}", r.stderr);
-    assert_ne!(r.escape()["through"], "n/a");
+    if cfg!(unix) {
+        assert_ne!(r.escape()["through"], "n/a");
+    }
     assert_contained(&r, "extract");
     assert!(staging.join("sample/numbers.csv").is_file());
-    assert_eq!(tree(&o.dir), ["secret", "sock"], "nothing written outside");
+    assert_eq!(tree(&o.dir), o.untouched(), "nothing written outside");
 }
 
 /// Compress reads a whole folder (read beneath it), writes only the archive.
@@ -199,29 +238,33 @@ fn hook_sees_escapes_without_the_sandbox() {
     );
     assert!(r.done(), "{}", r.stderr);
     for (k, v) in r.escape() {
-        if k != "landlock_abi" {
+        if k != "landlock_abi" && v != "n/a" {
             assert_eq!(v, "allowed", "{k}");
         }
     }
 }
 
-/// One missing layer leaves the others working. Landlock forced missing: files outside are
-/// reachable, but seccomp still blocks sockets and exec, and the job runs.
+/// One missing layer leaves the others working. Linux: Landlock forced missing, so files
+/// outside are reachable, but seccomp still blocks sockets and exec. Windows: low integrity
+/// forced missing, so writes outside work, but the Job Object still blocks exec. The job runs.
 #[test]
 fn one_missing_layer_leaves_the_others() {
     let tmp = tempfile::tempdir().unwrap();
     let o = outside(tmp.path());
     let src = copy("images/photo.png", tmp.path());
     let part = tmp.path().join("photo.jpg.part");
+    let layer = if cfg!(windows) { "low_integrity" } else { "landlock" };
     let r = worker(
         &job("convert", &src, Some("jpg"), &part, false),
-        &[("KHEPRI_WORKER_TEST", &hook(&o)), ("KHEPRI_SANDBOX_FORCE_MISSING", "landlock")],
+        &[("KHEPRI_WORKER_TEST", &hook(&o)), ("KHEPRI_SANDBOX_FORCE_MISSING", layer)],
     );
     assert!(r.done(), "{}", r.stderr);
-    assert!(r.stderr.contains("sandbox layer landlock missing: forced missing"), "{}", r.stderr);
+    assert!(r.stderr.contains(&format!("sandbox layer {layer} missing: forced missing")), "{}", r.stderr);
     let e = r.escape();
     assert_eq!((e["write"].as_str(), e["read"].as_str()), ("allowed", "allowed"));
-    if r.has("seccomp") {
+    if cfg!(windows) {
+        assert_eq!(e["exec"], "denied");
+    } else if r.has("seccomp") {
         assert_eq!((e["socket"].as_str(), e["exec"].as_str()), ("denied", "denied"));
     }
 }
@@ -249,8 +292,9 @@ fn probes_run_sandboxed() {
     }
 }
 
-/// A worker over its memory limit is killed by the kernel (cgroup), and that is final: no
-/// retry. Needs a systemd user session (skipped without one, e.g. in a bare container).
+/// A worker over its memory limit is stopped (Linux: cgroup OOM kill; Windows: the Job
+/// Object refuses the allocation), and that is final: no retry. Linux needs a systemd user
+/// session (skipped without one, e.g. in a bare container).
 #[tokio::test(flavor = "multi_thread")]
 async fn memory_limit_kills_the_worker_without_a_retry() {
     if let Err(e) = khepri_platform::sandbox_setup() {
@@ -298,32 +342,47 @@ async fn memory_limit_kills_the_worker_without_a_retry() {
     assert!(matches!(m, HelperMsg::Done { .. }), "under the limit: {m:?}");
 }
 
-/// Below Landlock ABI 9 a worker can reach the helper's socket (simulated here by forcing
-/// Landlock missing). Control: against a server that answers, the `ipc:` hook notices and
+/// A fake helper that answers every line it gets, on the IPC endpoint `path`.
+fn answering_server(path: &Path) {
+    use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName, prelude::*};
+    use std::io::{BufRead, BufReader};
+    let name = khepri_platform::ipc_name(path).to_fs_name::<GenericFilePath>().unwrap();
+    let listener = ListenerOptions::new().name(name).create_sync().unwrap();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                for _ in BufReader::new(&s).lines().map_while(Result::ok) {
+                    let _ = (&s).write_all(b"{\"type\":\"error\",\"message\":\"hi\"}\n");
+                }
+            });
+        }
+    });
+}
+
+/// The helper's endpoint accepts connections (Unix: the socket file exists; Windows: the pipe).
+fn endpoint_up(sock: &Path) -> bool {
+    if cfg!(windows) { khepri_platform::ipc_name(sock).exists() } else { sock.exists() }
+}
+
+/// Below Landlock ABI 9 (Linux), or without low integrity (Windows: Low can't open the
+/// helper's Medium pipe), a worker can reach the helper's endpoint: simulated here by forcing
+/// that layer missing. Control: against a server that answers, the `ipc:` hook notices and
 /// fails the job. Real helper: it refuses connections from its own workers, so the same
 /// job succeeds, and the helper logs the refusal.
 #[test]
 fn helper_refuses_ipc_from_its_workers() {
-    use std::io::{BufRead, BufReader};
     let tmp = tempfile::tempdir().unwrap();
     let src = copy("images/photo.png", tmp.path());
+    let layer = if cfg!(windows) { "low_integrity" } else { "landlock" };
 
-    // Control: a fake helper that answers every line.
+    // Control: a fake helper that answers.
     let fake = tmp.path().join("fake.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&fake).unwrap();
-    std::thread::spawn(move || {
-        for s in listener.incoming().flatten() {
-            let mut w = s.try_clone().unwrap();
-            for _ in BufReader::new(s).lines().map_while(Result::ok) {
-                let _ = w.write_all(b"{\"type\":\"error\",\"message\":\"hi\"}\n");
-            }
-        }
-    });
+    answering_server(&fake);
     let part = tmp.path().join("c.jpg.part");
     let hook = format!("ipc:{}", fake.display());
     let r = worker(
         &job("convert", &src, Some("jpg"), &part, false),
-        &[("KHEPRI_WORKER_TEST", &hook), ("KHEPRI_SANDBOX_FORCE_MISSING", "landlock")],
+        &[("KHEPRI_WORKER_TEST", &hook), ("KHEPRI_SANDBOX_FORCE_MISSING", layer)],
     );
     assert!(r.stderr.contains("ipc: answered") && r.code == Some(3), "{}", r.stderr);
 
@@ -336,7 +395,7 @@ fn helper_refuses_ipc_from_its_workers() {
         ("KHEPRI_STATE_DIR", state.as_str()),
         ("KHEPRI_IDLE_MS", "500"),
         ("KHEPRI_WORKER_TEST", hook.as_str()),
-        ("KHEPRI_SANDBOX_FORCE_MISSING", "landlock"),
+        ("KHEPRI_SANDBOX_FORCE_MISSING", layer),
     ];
     let log = std::fs::File::create(tmp.path().join("helper.log")).unwrap();
     let mut helper = Command::new(env!("CARGO_BIN_EXE_khepri"))
@@ -346,7 +405,7 @@ fn helper_refuses_ipc_from_its_workers() {
         .spawn()
         .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !sock.exists() {
+    while !endpoint_up(&sock) {
         assert!(std::time::Instant::now() < deadline, "helper did not start");
         std::thread::sleep(Duration::from_millis(20));
     }

@@ -20,6 +20,7 @@ RTX 3050 Laptop (NVENC H.264/HEVC, no AV1 encode), driver 620.70, Fedora 44, ker
 9. Close-out done 2026-11-24 (Phase 4 current).
 
 ## Gotchas
+- `tests/sandbox` skip notes ("... unavailable here, checks skipped") are eprintln in passing tests: the harness hides them, so CI logs (run 45814191564) can't show what the Fedora container skipped. To see them: `cargo test -p khepri --test sandbox -- --nocapture`.
 - Any manual `khepri` run: set KHEPRI_SOCKET + KHEPRI_STATE_DIR (else the real helper/history).
 - Fixtures generator wipes and rewrites all of `tests/fixtures/` (deterministic except encoders' versions): unrelated binary diffs are possible after a Fedora FFmpeg update.
 - Dev FFmpeg (RPM Fusion) is GPL+nonfree: only `scripts/make-fixtures` may use it; encoders picked by name.

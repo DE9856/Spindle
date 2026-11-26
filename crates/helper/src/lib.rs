@@ -1005,8 +1005,15 @@ impl Helper {
     async fn run_job(&self, q: Queued, _permits: (OwnedSemaphorePermit, OwnedSemaphorePermit)) {
         let Queued { id, spec, pool, bytes, cancel, need, .. } = q;
         let failed = |code: ErrorCode, detail: String| HelperMsg::failed(id, code, Some(detail));
-        if cancel.is_cancelled() {
-            return; // cancelled during the hand-off; `cancel` already reported it
+        {
+            // Leave Queued under the same lock `cancel` checks: from here on a cancel is
+            // reported by this task, after its `.part` and scratch are gone (else `cancel`
+            // reports a queued job at once while we are still creating them).
+            let mut jobs = lock(&self.inner.jobs);
+            match jobs.get_mut(&id) {
+                Some(e) if !cancel.is_cancelled() => e.state = JobState::Running,
+                _ => return, // cancelled during the hand-off; `cancel` already reported it
+            }
         }
         let cfg = &self.inner.cfg;
         let mut spec = spec;
@@ -1076,6 +1083,10 @@ impl Helper {
         spec.options.insert("sandbox".into(), serde_json::to_value(&sb).unwrap_or_default());
         let wj = WorkerJob { job_id: id, job: spec };
         let mut last_crash = String::new();
+        if cancel.is_cancelled() {
+            discard(pending).await;
+            return self.finish(failed(ErrorCode::Cancelled, "cancelled".into()));
+        }
         if let Some(h) = &self.inner.history {
             h.running(id);
         }
@@ -1165,7 +1176,7 @@ impl Helper {
             .envs(cfg.worker_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         khepri_platform::hide_window(&mut std_cmd);
         // Held until the worker has been waited for (its cgroup goes with it).
-        let confined = if cfg.confine {
+        let mut confined = if cfg.confine {
             khepri_platform::confine(&mut std_cmd, name, limits)
         } else {
             khepri_platform::Confined::default()
@@ -1178,6 +1189,10 @@ impl Helper {
         };
         // Before the job (and so any user file) reaches it.
         let _registered = WorkerPid::new(self, child.id());
+        // Windows: the worker waits suspended until it is in its Job Object.
+        if let Err(e) = confined.started(child.id()) {
+            eprintln!("khepri helper: worker limits not applied: {e}");
+        }
         let mut stdin = child.stdin.take();
         if let Some(pipe) = stdin.as_mut() {
             let line = to_line(wj);
