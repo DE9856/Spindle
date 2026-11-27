@@ -3,7 +3,7 @@ RTX 3050 Laptop (NVENC H.264/HEVC, no AV1 encode), driver 620.70, Fedora 44, ker
 - State 2026-11-24: all deps installed, minimal FFmpeg built, full suite green with NVENC, GNOME menu installed from `target/release/khepri` (reinstall after moving the binary).
 - Phase 4 (Linux half) prerequisites present: Landlock in LSM list, cgroup v2 with user delegation (cpu io memory pids), seccomp, systemd 259 (`systemd-run --user --scope`).
 - Test files for manual menu checks: `~/Videos/khepri-test/` (copies of fixtures + outputs).
-- Next session (Phase 5 step 1, 2026-11-27 handoff from Windows): `git pull`; settle the 3 open questions in `PLAN.md` with the user; then Slint skeleton: likely `sudo dnf install fontconfig-devel libxkbcommon-devel` (+ wayland/X11 devel winit asks for); check GNOME file drop (Wayland), `rfd` picker via xdg-desktop-portal, dark mode follow, worker still sandboxed with Slint linked (Landlock lib reads).
+- Next session: finish Phase 5 step 1 manual checks (`PLAN.md` Progress) if not done, then step 2. App test run: `KHEPRI_SOCKET=/tmp/kstX/khepri.sock KHEPRI_STATE_DIR=/tmp/kstX target/debug/khepri` (socket path must be short: sun_path 108 bytes). Screenshot the XWayland window: `xprop -root _NET_CLIENT_LIST` then `import -window <id> out.png`. `libxkbcommon-devel` not needed (winit dlopens it).
 
 ## Phase 3 runbook (done 2026-11-24; kept as the Fedora setup reference; results in `perf.md` + history)
 1. `git pull`; `sudo dnf install libdav1d-devel` (new: AV1 software decode). Also needed (already there unless reinstalled): vips-devel libarchive-devel nasm lame-devel opus-devel libvorbis-devel openh264-devel svt-av1-devel libvpl-devel libva-devel nautilus-python.

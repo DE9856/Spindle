@@ -122,6 +122,9 @@ enum Cmd {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
+    /// Open the desktop app with these files (same as no arguments, plus paths; an open
+    /// window gets them instead).
+    App { paths: Vec<PathBuf> },
     /// Jobs queued or running in the helper.
     Status,
     /// Cancel a job, or all jobs.
@@ -569,6 +572,17 @@ fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Re
     Ok(())
 }
 
+/// The desktop app; a second launch hands its paths to the open window.
+fn app(paths: Vec<PathBuf>) -> ExitCode {
+    match khepri_app::run(paths) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("khepri: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     // Process roles that aren't CLI commands (CLAUDE.md: single binary, CLI | --helper | --worker).
     match std::env::args_os().nth(1).as_deref().and_then(|a| a.to_str()) {
@@ -576,6 +590,8 @@ fn main() -> ExitCode {
         Some("--helper") => return helper::run(),
         Some("--gpu-probe") => return gpu_probe(),
         Some("--sandbox-check") => return sandbox_check(),
+        // No arguments: the desktop app (one binary, user 2026-11-27).
+        None => return app(Vec::new()),
         _ => {}
     }
     let cli = Cli::parse();
@@ -632,6 +648,7 @@ fn main() -> ExitCode {
                 remote::Mode::cli(*no_wait),
             );
         }
+        Cmd::App { paths } => return app(paths.iter().map(|p| remote::absolute(p)).collect()),
         Cmd::Status => return remote::status(rep),
         Cmd::Menu { action } => return menu(action),
         Cmd::Cancel { id, all } => {

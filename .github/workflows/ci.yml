@@ -33,6 +33,8 @@ jobs:
           dnf install -y openh264-devel svt-av1-devel libdav1d-devel libvpl-devel libva-devel
           # Menu tests drive the GNOME Files extension through the real Nautilus bindings.
           dnf install -y --setopt=install_weak_deps=False nautilus-python python3-gobject
+          # Slint app (phase 5): fontconfig is linked; winit loads xkbcommon/wayland/X11 at run time.
+          dnf install -y fontconfig-devel
 
       - uses: actions/checkout@v4
 

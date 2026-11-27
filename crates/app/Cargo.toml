@@ -8,6 +8,19 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+# No `system-tray` (pulls Unlicense-only `ksni`); licence: LicenseRef-Slint-Royalty-free-2.0 (deny.toml).
+slint = { version = "1.19", default-features = false, features = ["std", "backend-default", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-2", "unstable-winit-030"] }
+
+khepri-core.workspace = true
+khepri-platform.workspace = true
+interprocess.workspace = true
+rfd = "0.18"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+slint-build = "1.19"
 
 [lints]
 workspace = true

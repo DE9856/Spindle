@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 khepri-core.workspace = true
 khepri-helper.workspace = true
+khepri-app.workspace = true
 tokio.workspace = true
 khepri-engines.workspace = true
 khepri-platform.workspace = true

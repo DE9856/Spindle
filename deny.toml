@@ -17,10 +17,11 @@ allow = [
     "CC0-1.0",
     "BSL-1.0",
     "0BSD",
+    # Slint (GPL-3.0-only OR royalty-free OR commercial): we take royalty-free, which needs
+    # the AboutSlint attribution (About screen) — never add GPL-3.0 here.
+    "LicenseRef-Slint-Royalty-free-2.0",
 ]
 confidence-threshold = 0.9
-# Phase 5: Slint is tri-licensed (GPL-3.0 OR royalty-free OR commercial); add its
-# LicenseRef-Slint-Royalty-free-2.0 here, never GPL-3.0.
 
 [bans]
 multiple-versions = "warn"

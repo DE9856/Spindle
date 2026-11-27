@@ -1,0 +1,186 @@
+// Khepri desktop app (CLAUDE.md "Desktop app (Slint)"). Phase 5 step 1: skeleton.
+import { Button, ListView, Palette, AboutSlint, ScrollView } from "std-widgets.slint";
+
+export struct FileRow {
+    name: string,
+    path: string,
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 36px;
+    border-radius: 4px;
+    background: selected ? Palette.accent-background.transparentize(0.85)
+        : touch.has-hover && enabled ? Palette.alternate-background : transparent;
+    accessible-role: tab;
+    accessible-label: label;
+    accessible-item-selected: selected;
+    accessible-action-default => { if enabled { clicked(); } }
+    Rectangle {
+        x: 0; width: 3px; height: 16px; border-radius: 1.5px;
+        background: selected ? Palette.accent-background : transparent;
+    }
+    Text {
+        x: 14px;
+        text: label;
+        vertical-alignment: center;
+        color: enabled ? Palette.foreground : Palette.foreground.transparentize(0.6);
+        font-weight: selected ? 600 : 400;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Placeholder inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    VerticalLayout {
+        alignment: center;
+        spacing: 6px;
+        Text { text: title; font-size: 20px; horizontal-alignment: center; }
+        Text { text: note; horizontal-alignment: center; color: Palette.foreground.transparentize(0.4); }
+    }
+}
+
+component ConvertPage inherits Rectangle {
+    in property <[FileRow]> files;
+    in property <bool> drop-hover;
+    callback add-files();
+    callback add-folder();
+    callback remove-file(int);
+    callback clear-files();
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        Text { text: "Convert"; font-size: 22px; font-weight: 600; }
+        Rectangle {
+            min-height: files.length == 0 ? 220px : 96px;
+            vertical-stretch: files.length == 0 ? 1 : 0;
+            border-radius: 8px;
+            border-width: drop-hover ? 2px : 1px;
+            border-color: drop-hover ? Palette.accent-background : Palette.border;
+            background: drop-hover ? Palette.accent-background.transparentize(0.9) : Palette.alternate-background;
+            accessible-role: groupbox;
+            accessible-label: "Drop files or folders here";
+            VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                Text {
+                    text: drop-hover ? "Release to add" : "Drop files or folders here";
+                    horizontal-alignment: center;
+                    font-size: 16px;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Button { text: "Add files…"; clicked => { add-files(); } }
+                    Button { text: "Add folder…"; clicked => { add-folder(); } }
+                }
+            }
+        }
+        if files.length > 0: HorizontalLayout {
+            Text {
+                text: files.length == 1 ? "1 item" : "\{files.length} items";
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Button { text: "Clear"; clicked => { clear-files(); } }
+        }
+        if files.length > 0: ListView {
+            vertical-stretch: 1;
+            for row[i] in files: Rectangle {
+                height: 44px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { text: row.name; overflow: elide; }
+                        Text {
+                            text: row.path;
+                            overflow: elide;
+                            font-size: 11px;
+                            color: Palette.foreground.transparentize(0.45);
+                        }
+                    }
+                    Button {
+                        text: "Remove";
+                        accessible-label: "Remove " + row.name;
+                        clicked => { remove-file(i); }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Khepri";
+    preferred-width: 920px;
+    preferred-height: 620px;
+    min-width: 600px;
+    min-height: 420px;
+    background: Palette.background;
+
+    in property <string> version;
+    in property <[FileRow]> files;
+    in property <bool> drop-hover;
+    in-out property <int> page: 0;
+    callback add-files();
+    callback add-folder();
+    callback remove-file(int);
+    callback clear-files();
+
+    HorizontalLayout {
+        Rectangle {
+            width: 190px;
+            background: Palette.alternate-background;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 2px;
+                alignment: start;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    Text { text: "Khepri"; font-size: 18px; font-weight: 700; height: 44px; vertical-alignment: center; }
+                }
+                NavItem { label: "Convert"; selected: page == 0; clicked => { page = 0; } }
+                NavItem { label: "Queue"; selected: page == 1; clicked => { page = 1; } }
+                NavItem { label: "History"; selected: page == 2; clicked => { page = 2; } }
+                NavItem { label: "Tools"; selected: page == 3; enabled: false; }
+                NavItem { label: "Settings"; selected: page == 4; clicked => { page = 4; } }
+                NavItem { label: "About"; selected: page == 5; clicked => { page = 5; } }
+            }
+        }
+        Rectangle { width: 1px; background: Palette.border; }
+        if page == 0: ConvertPage {
+            files: root.files;
+            drop-hover: root.drop-hover;
+            add-files => { root.add-files(); }
+            add-folder => { root.add-folder(); }
+            remove-file(i) => { root.remove-file(i); }
+            clear-files => { root.clear-files(); }
+        }
+        if page == 1: Placeholder { title: "Queue"; note: "Running and finished jobs appear here."; }
+        if page == 2: Placeholder { title: "History"; note: "Past conversions appear here."; }
+        if page == 4: Placeholder { title: "Settings"; note: "Coming in a later step."; }
+        if page == 5: ScrollView {
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                alignment: start;
+                Text { text: "Khepri " + version; font-size: 22px; font-weight: 600; }
+                Text { text: "Local file converter and archive tool. No uploads, no telemetry."; wrap: word-wrap; }
+                AboutSlint { }
+            }
+        }
+    }
+}

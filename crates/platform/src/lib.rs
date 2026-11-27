@@ -349,6 +349,24 @@ pub fn ipc_endpoint() -> std::io::Result<PathBuf> {
     Os::ipc_endpoint()
 }
 
+/// Where the desktop app listens for a second launch's paths (single instance): next to the
+/// helper's endpoint, so `KHEPRI_SOCKET` isolates it too. `khepri.sock` -> `khepri-app.sock`,
+/// `\\.\pipe\khepri-<user>` -> `\\.\pipe\khepri-<user>-app`.
+pub fn app_endpoint() -> std::io::Result<PathBuf> {
+    Ok(app_endpoint_for(&ipc_endpoint()?))
+}
+
+fn app_endpoint_for(helper: &Path) -> PathBuf {
+    let mut name = helper.file_name().unwrap_or_default().to_os_string();
+    let s = name.to_string_lossy();
+    if let Some(stem) = s.strip_suffix(".sock") {
+        name = format!("{stem}-app.sock").into();
+    } else {
+        name.push("-app");
+    }
+    helper.with_file_name(name)
+}
+
 /// The name to listen/connect on for `endpoint`. Windows only takes `\\.\pipe\...` names, so
 /// any other path (tests set `KHEPRI_SOCKET` to a temp file) becomes a pipe named after a
 /// hash of the path: still one helper per distinct path. Elsewhere the path itself.
@@ -442,6 +460,17 @@ pub fn propagate_zone(archive: &Path, root: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn app_endpoint_sits_next_to_the_helpers() {
+        use std::path::Path;
+        let a = super::app_endpoint_for(Path::new("/run/user/1000/khepri.sock"));
+        assert_eq!(a, Path::new("/run/user/1000/khepri-app.sock"));
+        let a = super::app_endpoint_for(Path::new(r"\\.\pipe\khepri-deepesh"));
+        assert!(a.to_string_lossy().ends_with(r"\khepri-deepesh-app"), "{a:?}");
+        let a = super::app_endpoint_for(Path::new("/tmp/t/sock"));
+        assert_eq!(a, Path::new("/tmp/t/sock-app"));
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn available_memory_is_reported() {

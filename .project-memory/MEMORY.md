@@ -9,15 +9,15 @@ Status: Phases 1-4 done (4 on 2026-11-27). Phase 5 (Slint app) current, not star
 
 ## Current work
 - Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
-- Plan: `PLAN.md`, step 1 of 10 (drafted 2026-11-27, waiting on user review + 3 open questions).
+- Plan: `PLAN.md`, step 1 of 10 (open questions settled 2026-11-27).
 - Done: Phase 4 closed 2026-11-27: all 8 steps, both laptops checked (menus, GPU encode, extract, network path).
-- In progress: nothing; user pushing the Phase 5 plan.
+- In progress: step 1 code done on Fedora, uncommitted (`crates/app`, `platform::app_endpoint`, `khepri app`, deny.toml, ci.yml); see `PLAN.md` Progress.
 - Next:
-  1. User reviews PLAN.md (open questions: output rule options, notifications while app focused, Slint style).
-  2. Step 1 on Fedora (`fedora.md` "Next session"): Slint skeleton + spikes (drop, picker, theme, single instance).
-  Optional leftovers: OneDrive placeholder input at low IL (ask user); `phase4` perf on AC (Fedora); Explorer menu is still installed from `C:\Users\Deepesh\.khepri-menu-test\bin` (uninstall with `khepri.exe menu uninstall` when done).
+  1. User manual checks on Fedora: Nautilus drop, portal picker, raise on second launch, About; then commit.
+  2. Windows: `git pull`, window + Explorer drop + picker + khepriw start (no console); then step 2 (client layer).
+  Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC; Win menu still installed from `.khepri-menu-test\bin` (`menu uninstall` later).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-27 by Claude (Windows, Phase 5 plan; handoff to Fedora).
+- Updated: 2026-11-27 by Claude (Fedora, Phase 5 step 1 code).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
