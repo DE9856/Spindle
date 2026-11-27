@@ -13,8 +13,7 @@ Status: Phases 1-4 done (4 on 2026-11-27). Phase 5 (Slint app) current, not star
 - Done: Phase 4 closed 2026-11-27: all 8 steps, both laptops checked (menus, GPU encode, extract, network path).
 - In progress: step 1 Fedora half committed + user-checked; scrollbar padding fix + memory update uncommitted.
 - Next:
-  1. Check CI on the step 1 push (first Slint build on windows-full).
-  2. Windows: `git pull`, window + Explorer drop + picker + khepriw start (no console); then step 2 (client layer).
+  1. Windows: `git pull`, window + Explorer drop + picker + khepriw start (no console); then step 2 (client layer).
   Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC; Win menu still installed from `.khepri-menu-test\bin` (`menu uninstall` later).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
 - Updated: 2026-11-27 by Claude (Fedora, Phase 5 step 1 code).
