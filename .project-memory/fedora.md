@@ -24,3 +24,5 @@ RTX 3050 Laptop (NVENC H.264/HEVC, no AV1 encode), driver 620.70, Fedora 44, ker
 - Any manual `khepri` run: set KHEPRI_SOCKET + KHEPRI_STATE_DIR (else the real helper/history).
 - Fixtures generator wipes and rewrites all of `tests/fixtures/` (deterministic except encoders' versions): unrelated binary diffs are possible after a Fedora FFmpeg update.
 - Dev FFmpeg (RPM Fusion) is GPL+nonfree: only `scripts/make-fixtures` may use it; encoders picked by name.
+- Network-path check without a NAS: mount this laptop over SFTP (`gio mount sftp://localhost/` in a real terminal; `!` can't take the password), path under `/run/user/1000/gvfs/sftp:host=localhost/...`; menu is hidden there by design, so test via CLI.
+- Timing menu clicks: restart Nautilus with `KHEPRI_EXE=<wrapper logging date>` (the extension reads it) and `dbus-monitor --session "interface='org.freedesktop.Notifications',member='Notify'"`.

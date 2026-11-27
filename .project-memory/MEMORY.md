@@ -9,14 +9,14 @@ Status: Phases 1-3 done (3 on 2026-11-24). Phase 4 current. App crate still a st
 
 ## Current work
 - Goal: Phase 4: sandboxed workers, helper-owned outputs, limits (CLAUDE.md "Worker sandbox").
-- Plan: `PLAN.md`, step 8 of 8 (1-7b done; 6 done on Windows 2026-11-26, uncommitted).
-- Done: steps 1-5, 7, 7b committed (7756d0e, CI 45814191564 green). Step 6 built + tested on Windows (`windows.md` "Worker sandbox on Windows").
-- In progress: step 6 uncommitted (platform `win_sandbox.rs`, lib/windows.rs, helper lib/output.rs, worker hooks, `tests/sandbox`, CLAUDE.md Worker sandbox line, memory). User commits; then check windows-core/full CI.
+- Plan: `PLAN.md`, step 8 of 8 (1-7b done + committed; 8 Fedora half done 2026-11-27).
+- Done: step 6 committed (b1f999c, CI 45822297752 green on all 3 jobs). Fedora half of step 8 (see `PLAN.md`).
+- In progress: memory update uncommitted.
 - Next:
-  1. Commit step 6, check CI (all 3 jobs).
-  2. Step 8 close-out (both laptops: menus, GPU encode, extract, network path). Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC (Fedora).
+  1. On Windows: `git pull`, then step 8 Windows half (`windows.md` "Next time here": Explorer menu convert + extract sandboxed, QSV encode, SMB input). Watch for a missing toast (seen once on Fedora, not reproduced).
+  2. Then close-out: CLAUDE.md (Current -> phase 5, Worker sandbox already updated), archive `PLAN.md` to `history/plan-2026-11-26-phase4.md`. Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC (Fedora).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-26 by Claude (Windows, step 6).
+- Updated: 2026-11-27 by Claude (Fedora, step 8 Fedora half).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
