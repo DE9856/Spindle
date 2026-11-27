@@ -2,7 +2,7 @@
 Intel Arc iGPU (QSV h264/hevc/av1), 18 threads, Office COM. Phase 2b done 2026-11-23; Phase 3 steps 1-8 built + verified here 2026-11-24; Phase 4 step 6 (Job Object + low IL) 2026-11-26. Full build + tests pass here and in CI (`windows-full`, required).
 
 ## Next time here (start of session)
-- `git pull` (Phase 5 step 1 is in; CI green 2026-11-27). Then the Windows half of step 1 (`PLAN.md` Progress), all with `KHEPRI_SOCKET`/`KHEPRI_STATE_DIR` set: `khepri.exe` with no args opens the window; drag files + a folder from Explorer (hover highlight); "Add files…/Add folder…" (IFileOpenDialog); second `khepri.exe app <file>` adds it + raises the window; light/dark follows Settings > Personalization > Colors live; About shows AboutSlint; `khepriw.exe` with no args opens the app with no console flash (and the Explorer menu via khepriw still works). Then step 2.
+- `git pull`. Phase 5 step 1 done here 2026-11-27 (window, drop, picker, theme, raise, khepriw). Test app builds from `.khepri-menu-test\bin` (copy new khepri.exe there: target dir has no DLLs), or dot-source `scripts\win-env.ps1` in the same command. Next: step 2.
 - Explorer menu still installed from the staged bin (Manual checklist); uninstall when not needed.
 - Open: OneDrive online-only (placeholder) input at low IL, untested (needs a test file synced to the cloud, then `attrib +U -P` to dehydrate; ask the user first).
 - If VS updates MSVC to >= 14.52 and vcpkg rebuilds dav1d: `git -C C:\vcpkg fetch` + checkout 74f5ea45 (dav1d 1.5.5) first.

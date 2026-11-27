@@ -9,14 +9,14 @@ Status: Phases 1-4 done (4 on 2026-11-27). Phase 5 (Slint app) current, not star
 
 ## Current work
 - Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
-- Plan: `PLAN.md`, step 1 of 10 (open questions settled 2026-11-27).
-- Done: Phase 4 closed 2026-11-27: all 8 steps, both laptops checked (menus, GPU encode, extract, network path).
-- In progress: step 1 Fedora half committed + user-checked; scrollbar padding fix + memory update uncommitted.
+- Plan: `PLAN.md`, step 2 of 10 (step 1 done 2026-11-27 on both laptops).
+- Done: Phase 4 closed 2026-11-27. Phase 5 step 1 (Slint skeleton) done 2026-11-27, both laptops.
+- In progress: nothing; step 1 memory updates uncommitted.
 - Next:
-  1. Windows: `git pull`, window + Explorer drop + picker + khepriw start (no console); then step 2 (client layer).
+  1. Step 2 (app client layer, no UI): either laptop.
   Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC; Win menu still installed from `.khepri-menu-test\bin` (`menu uninstall` later).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-27 by Claude (Fedora, Phase 5 step 1 code).
+- Updated: 2026-11-27 by Claude (Windows, Phase 5 step 1 closed).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
