@@ -2,8 +2,8 @@
 Intel Arc iGPU (QSV h264/hevc/av1), 18 threads, Office COM. Phase 2b done 2026-11-23; Phase 3 steps 1-8 built + verified here 2026-11-24; Phase 4 step 6 (Job Object + low IL) 2026-11-26. Full build + tests pass here and in CI (`windows-full`, required).
 
 ## Next time here (start of session)
-- `git pull`; check CI for the step 6 commit (windows-core + windows-full now run `tests/sandbox` on Windows).
-- Phase 4 step 8 close-out (`PLAN.md`): `khepri menu install` from the staged bin (Manual checklist), Explorer: MP4 offers WebM/GIF, animated GIF offers MP4; a menu convert + extract with the sandbox on.
+- `git pull`; check CI for the Phase 4 close-out commit.
+- Phase 5 (Slint app) next: make the plan first. Explorer menu still installed from the staged bin (Manual checklist); uninstall when not needed.
 - Open: OneDrive online-only (placeholder) input at low IL, untested (needs a test file synced to the cloud, then `attrib +U -P` to dehydrate; ask the user first).
 - If VS updates MSVC to >= 14.52 and vcpkg rebuilds dav1d: `git -C C:\vcpkg fetch` + checkout 74f5ea45 (dav1d 1.5.5) first.
 
@@ -17,6 +17,7 @@ Intel Arc iGPU (QSV h264/hevc/av1), 18 threads, Office COM. Phase 2b done 2026-1
 - Build env: prepend `$env:USERPROFILE\.cargo\bin` to PATH; `CARGO_TARGET_DIR=C:\Users\Deepesh\.khepri-target` (out of OneDrive).
 - Also build a crate alone (`cargo build -p khepri-platform`): feature unification hid a missing windows-sys feature.
 - Toast shows on screen (confirmed 2026-11-23).
+- Git Bash turns a leading `\\host` into `\host` in arguments: run UNC-path checks from PowerShell.
 
 ## What exists (verified on Windows 2026-11-23)
 - `crates/platform/src/windows.rs`: `Platform` impl (pipe `\\.\pipe\khepri-<user>`, DETACHED_PROCESS / CREATE_NO_WINDOW, GlobalMemoryStatusEx, SHGetKnownFolderPath Downloads, APPDATA/LOCALAPPDATA dirs, Zone.Identifier copy) + `registry` module (HKCU set/delete/get, SHChangeNotify).

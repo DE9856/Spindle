@@ -5,18 +5,19 @@ Asked about the project's past? If the answer isn't below or in a topic file, se
 ## Overview
 Khepri: local, self-contained file converter + archive tool (replaces CloudConvert). Rust workspace, one binary `khepri` (CLI | `--helper` | `--worker`), Slint app, right-click menus for Explorer + GNOME Files. Targets Windows 11 + Fedora.
 Spec: `CLAUDE.md` (authoritative day-to-day) + `docs/Khepri — Design Doc.pdf` (full design, 35 pp).
-Status: Phases 1-3 done (3 on 2026-11-24). Phase 4 current. App crate still a stub. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (private); before going public see `design.md` Release checklist.
+Status: Phases 1-4 done (4 on 2026-11-27). Phase 5 (Slint app) current, not started. App crate still a stub. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (private); before going public see `design.md` Release checklist.
 
 ## Current work
-- Goal: Phase 4: sandboxed workers, helper-owned outputs, limits (CLAUDE.md "Worker sandbox").
-- Plan: `PLAN.md`, step 8 of 8 (1-7b done + committed; 8 Fedora half done 2026-11-27).
-- Done: step 6 committed (b1f999c, CI 45822297752 green on all 3 jobs). Fedora half of step 8 (see `PLAN.md`).
-- In progress: memory update uncommitted.
+- Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
+- Plan: none yet (Phase 4 plan archived: `history/plan-2026-11-26-phase4.md`).
+- Done: Phase 4 closed 2026-11-27: all 8 steps, both laptops checked (menus, GPU encode, extract, network path).
+- In progress: close-out uncommitted (CLAUDE.md phases/sandbox lines, memory, PLAN.md moved to history). User commits.
 - Next:
-  1. On Windows: `git pull`, then step 8 Windows half (`windows.md` "Next time here": Explorer menu convert + extract sandboxed, QSV encode, SMB input). Watch for a missing toast (seen once on Fedora, not reproduced).
-  2. Then close-out: CLAUDE.md (Current -> phase 5, Worker sandbox already updated), archive `PLAN.md` to `history/plan-2026-11-26-phase4.md`. Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC (Fedora).
+  1. User commits the close-out; check CI.
+  2. Make the Phase 5 plan with the user (plan mode).
+  Optional leftovers: OneDrive placeholder input at low IL (ask user); `phase4` perf on AC (Fedora); Explorer menu is still installed from `C:\Users\Deepesh\.khepri-menu-test\bin` (uninstall with `khepri.exe menu uninstall` when done).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-27 by Claude (Fedora, step 8 Fedora half).
+- Updated: 2026-11-27 by Claude (Windows, Phase 4 close-out).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
@@ -31,7 +32,6 @@ Status: Phases 1-3 done (3 on 2026-11-24). Phase 4 current. App crate still a st
 - GPUs: Win = Intel Arc iGPU (QSV), Fedora = RTX 3050 Laptop (NVENC, no AV1 encode). Office COM available on Windows.
 
 ## Topics
-- `PLAN.md`: the Phase 4 build plan; read before starting or finishing a step.
 - `windows.md`: Windows laptop setup, next-session checklist, manual checks. Read first on Windows.
 - `fedora.md`: Fedora laptop setup + notes. Read first on Fedora.
 - `perf.md`: Phase 1 speed measurements + bottlenecks. Read before perf work.
