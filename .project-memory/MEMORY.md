@@ -9,15 +9,15 @@ Status: Phases 1-4 done (4 on 2026-11-27). Phase 5 (Slint app) current, not star
 
 ## Current work
 - Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
-- Plan: none yet (Phase 4 plan archived: `history/plan-2026-11-26-phase4.md`).
+- Plan: `PLAN.md`, step 1 of 10 (drafted 2026-11-27, waiting on user review + 3 open questions).
 - Done: Phase 4 closed 2026-11-27: all 8 steps, both laptops checked (menus, GPU encode, extract, network path).
-- In progress: close-out uncommitted (CLAUDE.md phases/sandbox lines, memory, PLAN.md moved to history). User commits.
+- In progress: nothing; user pushing the Phase 5 plan.
 - Next:
-  1. User commits the close-out; check CI.
-  2. Make the Phase 5 plan with the user (plan mode).
+  1. User reviews PLAN.md (open questions: output rule options, notifications while app focused, Slint style).
+  2. Step 1 on Fedora (`fedora.md` "Next session"): Slint skeleton + spikes (drop, picker, theme, single instance).
   Optional leftovers: OneDrive placeholder input at low IL (ask user); `phase4` perf on AC (Fedora); Explorer menu is still installed from `C:\Users\Deepesh\.khepri-menu-test\bin` (uninstall with `khepri.exe menu uninstall` when done).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-27 by Claude (Windows, Phase 4 close-out).
+- Updated: 2026-11-27 by Claude (Windows, Phase 5 plan; handoff to Fedora).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
@@ -32,6 +32,7 @@ Status: Phases 1-4 done (4 on 2026-11-27). Phase 5 (Slint app) current, not star
 - GPUs: Win = Intel Arc iGPU (QSV), Fedora = RTX 3050 Laptop (NVENC, no AV1 encode). Office COM available on Windows.
 
 ## Topics
+- `PLAN.md`: the Phase 5 build plan; read before starting or finishing a step.
 - `windows.md`: Windows laptop setup, next-session checklist, manual checks. Read first on Windows.
 - `fedora.md`: Fedora laptop setup + notes. Read first on Fedora.
 - `perf.md`: Phase 1 speed measurements + bottlenecks. Read before perf work.
