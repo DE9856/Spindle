@@ -2,10 +2,13 @@
 //! helper client: no parsing or file writing here (Hard rules), only `settings.json` later.
 //! Phase 5 step 1: window skeleton + spikes (file drop, picker, theme, single instance).
 
+pub mod client;
+pub mod jobs;
 mod single;
 
 use slint::winit_030::{WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -78,6 +81,17 @@ pub fn run(paths: Vec<PathBuf>) -> Result<(), AppError> {
         }
     });
 
+    // Connect to the helper (starting it if needed) and keep the job list live.
+    JOBS.with(|j| {
+        let rows = Rc::new(VecModel::<JobRow>::default());
+        ui.set_jobs(ModelRc::from(rows.clone()));
+        *j.borrow_mut() = Some(Jobs { model: jobs::JobModel::default(), rows });
+    });
+    let weak = ui.as_weak();
+    let _helper = client::spawn(client::connect_helper, move |event| {
+        let _ = weak.upgrade_in_event_loop(move |ui| on_helper_event(&ui, event));
+    })?;
+
     single::serve(listener, {
         let ui = ui.as_weak();
         move |paths| {
@@ -95,14 +109,85 @@ pub fn run(paths: Vec<PathBuf>) -> Result<(), AppError> {
     Ok(())
 }
 
+/// The job list, owned by the UI thread (Slint models aren't `Send`).
+struct Jobs {
+    model: jobs::JobModel,
+    rows: Rc<VecModel<JobRow>>,
+}
+
+thread_local! {
+    static JOBS: RefCell<Option<Jobs>> = const { RefCell::new(None) };
+}
+
+fn on_helper_event(ui: &AppWindow, event: client::Event) {
+    JOBS.with(|j| {
+        let mut j = j.borrow_mut();
+        let Some(Jobs { model, rows }) = j.as_mut() else { return };
+        let changes = match event {
+            client::Event::Connected => {
+                ui.set_helper_status(SharedString::new());
+                return;
+            }
+            client::Event::Disconnected(why) => {
+                ui.set_helper_status(
+                    format!("Khepri's background helper stopped ({why}). Restarting it…").into(),
+                );
+                model.helper_lost()
+            }
+            client::Event::Msg(m) => model.apply(m),
+        };
+        for c in changes {
+            match c {
+                jobs::Change::Added(i) | jobs::Change::Updated(i) => {
+                    let row = job_row(&model.jobs()[i]);
+                    if i < rows.row_count() {
+                        rows.set_row_data(i, row);
+                    } else {
+                        rows.push(row);
+                    }
+                }
+                jobs::Change::Error(e) => ui.set_helper_status(e.into()),
+            }
+        }
+    });
+}
+
+fn job_row(job: &jobs::Job) -> JobRow {
+    use khepri_core::protocol::JobState;
+    let name = match job.input.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None if job.input.as_os_str().is_empty() => "…".to_owned(),
+        None => job.input.to_string_lossy().into_owned(),
+    };
+    let progress = match job.state {
+        JobState::Running | JobState::Finalizing => job.percent.map_or(-1.0, |p| (p / 100.0).clamp(0.0, 1.0)),
+        _ => -1.0,
+    };
+    JobRow {
+        name: name.into(),
+        target: job.target.as_deref().unwrap_or_default().to_uppercase().into(),
+        summary: jobs::summary(job).into(),
+        progress,
+        failed: job.state == JobState::Failed,
+    }
+}
+
 /// Linux: winit over X11 (XWayland under GNOME) unless `KHEPRI_APP_WAYLAND=1`, because only
-/// winit's X11 backend reports dropped files. Elsewhere the default.
+/// winit's X11 backend reports dropped files; XIM is off there (see below). Elsewhere the default.
 fn select_backend() -> Result<(), slint::PlatformError> {
     let selector = slint::BackendSelector::new().backend_name("winit".into());
     #[cfg(all(unix, not(target_vendor = "apple")))]
     let selector =
         if std::env::var_os("KHEPRI_APP_WAYLAND").is_none() && std::env::var_os("DISPLAY").is_some() {
             use winit::platform::x11::EventLoopBuilderExtX11;
+            // winit always gives an X11 window an XIM input context, even with IME off, and
+            // IBus (`ibus-x11`) then draws an empty, see-through preedit box over the window.
+            // No text field needs IME yet, so XIM stays off unless `KHEPRI_APP_IME=1`.
+            if std::env::var_os("KHEPRI_APP_IME").is_none() {
+                // SAFETY: called from `run` before the event loop, the IPC thread or the
+                // single-instance thread exist: no other thread reads the environment.
+                unsafe { std::env::set_var("XMODIFIERS", "@im=none") };
+            }
             let mut builder = winit::event_loop::EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
             builder.with_x11();
             selector.with_winit_event_loop_builder(builder)

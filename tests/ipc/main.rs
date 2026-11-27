@@ -387,3 +387,88 @@ async fn abusive_clients_do_not_hurt_the_helper() {
     c2.send(&ClientMsg::Status).await.unwrap();
     assert!(matches!(recv(&mut c2).await, HelperMsg::Status { .. }), "helper still serves");
 }
+
+/// The desktop app's client layer against the real helper: its subscription keeps the helper
+/// past the idle timeout, a killed helper is reported and replaced by a new one the app
+/// starts itself, jobs flow into the app's model, and closing the app lets the helper exit.
+#[tokio::test(flavor = "multi_thread")]
+async fn app_client_keeps_helper_alive_and_restarts_it() {
+    use khepri_app::client::{self, Command as AppCmd, Event};
+    use khepri_app::jobs::JobModel;
+    use khepri_core::protocol::JobState;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("a.sock");
+    let state = sock.with_extension("state");
+    let mut first = start_helper(&sock, &[("KHEPRI_IDLE_MS", "400")]);
+    let _ = connect(&sock).await;
+
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let (ep, st) = (sock.clone(), state.clone());
+    let handle = client::spawn(
+        move || {
+            let (ep, st) = (ep.clone(), st.clone());
+            async move {
+                Client::connect_or_start_with(&ep, Path::new(BIN), ClientKind::App, |cmd| {
+                    cmd.env("KHEPRI_IDLE_MS", "400").env("KHEPRI_STATE_DIR", &st);
+                })
+                .await
+            }
+        },
+        move |e| {
+            let _ = tx.send(e);
+        },
+    )
+    .unwrap();
+    let next = async |events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>| {
+        tokio::time::timeout(Duration::from_secs(20), events.recv()).await.expect("event in time").unwrap()
+    };
+    // Connection changes only (each connect also brings a `status` reply).
+    let link = async |events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>| loop {
+        let e = tokio::time::timeout(Duration::from_secs(20), events.recv())
+            .await
+            .expect("event in time")
+            .unwrap();
+        if !matches!(e, Event::Msg(_)) {
+            return e;
+        }
+    };
+    assert_eq!(link(&mut events).await, Event::Connected);
+
+    // Subscribed app = busy helper: still there after 3x its idle time.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(first.child.try_wait().unwrap().is_none(), "helper idled out under an open app");
+
+    // Kill it: the app says so once, starts a new helper and reconnects.
+    first.child.kill().unwrap();
+    let _ = first.child.wait();
+    assert!(matches!(link(&mut events).await, Event::Disconnected(_)));
+    assert_eq!(link(&mut events).await, Event::Connected);
+
+    // A job through the new helper lands in the app's model.
+    let input = png_in(tmp.path());
+    let mut model = JobModel::default();
+    let jobs = vec![convert(&input, "jpg")];
+    model.note_request("t1", jobs.clone());
+    assert!(handle.send(AppCmd::Enqueue { tag: "t1".into(), jobs }));
+    let job = loop {
+        if let Event::Msg(m) = next(&mut events).await {
+            model.apply(m);
+        }
+        if let Some(j) = model.jobs().first().filter(|j| j.state.is_terminal() && j.target.is_some()) {
+            break j.clone();
+        }
+    };
+    assert_eq!(job.state, JobState::Done, "{job:?}");
+    assert_eq!(job.target.as_deref(), Some("jpg"));
+    assert_eq!(job.input, input);
+    assert!(job.output.as_ref().is_some_and(|o| o.exists()));
+
+    // App closed: the new helper idles out.
+    drop(handle);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sock.exists() {
+        assert!(Instant::now() < deadline, "helper did not exit after the app closed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

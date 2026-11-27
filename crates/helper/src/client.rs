@@ -49,6 +49,18 @@ impl Client {
         khepri_platform::detach(&mut cmd);
         configure(&mut cmd);
         let mut child = cmd.spawn()?;
+        let result = Self::wait_started(endpoint, kind, &mut child).await;
+        // Reap it whenever it exits: a long-lived client (the app) would otherwise keep a
+        // zombie per helper that crashed or idled out while it was open.
+        std::thread::spawn(move || child.wait());
+        result
+    }
+
+    async fn wait_started(
+        endpoint: &Path,
+        kind: ClientKind,
+        child: &mut std::process::Child,
+    ) -> io::Result<Client> {
         let deadline = Instant::now() + START_TIMEOUT;
         let mut wait = Duration::from_millis(2);
         let mut lost_race = false;

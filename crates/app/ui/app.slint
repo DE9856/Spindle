@@ -1,9 +1,67 @@
 // Khepri desktop app (CLAUDE.md "Desktop app (Slint)"). Phase 5 step 1: skeleton.
-import { Button, ListView, Palette, AboutSlint, ScrollView } from "std-widgets.slint";
+import { Button, ListView, Palette, AboutSlint, ScrollView, ProgressIndicator } from "std-widgets.slint";
 
 export struct FileRow {
     name: string,
     path: string,
+}
+
+export struct JobRow {
+    name: string,
+    target: string,
+    summary: string,
+    // 0..1; negative = no progress to show.
+    progress: float,
+    failed: bool,
+}
+
+// Step 2: live job list (the full Queue screen with cancel/retry/show comes in step 4).
+component QueuePage inherits Rectangle {
+    in property <[JobRow]> jobs;
+    in property <string> helper-status;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        Text { text: "Queue"; font-size: 22px; font-weight: 600; }
+        if helper-status != "": Text {
+            text: helper-status;
+            color: Palette.foreground.transparentize(0.4);
+            wrap: word-wrap;
+        }
+        if jobs.length == 0: Text {
+            text: "No jobs yet.";
+            vertical-stretch: 1;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            color: Palette.foreground.transparentize(0.4);
+        }
+        if jobs.length > 0: ListView {
+            vertical-stretch: 1;
+            for job in jobs: Rectangle {
+                height: 56px;
+                VerticalLayout {
+                    padding-left: 8px;
+                    padding-right: 20px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: job.name; overflow: elide; horizontal-stretch: 1; }
+                        if job.target != "": Text { text: "→ " + job.target; }
+                    }
+                    Text {
+                        text: job.summary;
+                        overflow: elide;
+                        font-size: 11px;
+                        color: job.failed ? #d13438 : Palette.foreground.transparentize(0.45);
+                    }
+                    if job.progress >= 0: ProgressIndicator { height: 4px; progress: job.progress; }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
+            }
+        }
+    }
 }
 
 component NavItem inherits Rectangle {
@@ -134,6 +192,8 @@ export component AppWindow inherits Window {
     in property <string> version;
     in property <[FileRow]> files;
     in property <bool> drop-hover;
+    in property <[JobRow]> jobs;
+    in property <string> helper-status;
     in-out property <int> page: 0;
     callback add-files();
     callback add-folder();
@@ -169,7 +229,7 @@ export component AppWindow inherits Window {
             remove-file(i) => { root.remove-file(i); }
             clear-files => { root.clear-files(); }
         }
-        if page == 1: Placeholder { title: "Queue"; note: "Running and finished jobs appear here."; }
+        if page == 1: QueuePage { jobs: root.jobs; helper-status: root.helper-status; }
         if page == 2: Placeholder { title: "History"; note: "Past conversions appear here."; }
         if page == 4: Placeholder { title: "Settings"; note: "Coming in a later step."; }
         if page == 5: ScrollView {

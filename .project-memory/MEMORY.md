@@ -9,14 +9,14 @@ Status: Phases 1-4 done (4 on 2026-11-27). Phase 5 (Slint app) current, not star
 
 ## Current work
 - Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
-- Plan: `PLAN.md`, step 2 of 10 (step 1 done 2026-11-27 on both laptops).
-- Done: Phase 4 closed 2026-11-27. Phase 5 step 1 (Slint skeleton) done 2026-11-27, both laptops.
-- In progress: nothing; step 1 memory updates uncommitted.
+- Plan: `PLAN.md`, step 3 of 10 (steps 1-2 done 2026-11-27).
+- Done: Phase 4 closed 2026-11-27. Phase 5 step 1 (Slint skeleton, both laptops) + step 2 (client layer, Fedora) done 2026-11-27.
+- In progress: step 2 uncommitted (`crates/app/src/{jobs,client}.rs`, Queue list, helper reaper, `tests/ipc`).
 - Next:
-  1. Step 2 (app client layer, no UI): either laptop.
+  1. Step 3 (Convert screen): `targets{path}` per row, target dropdown, Start -> enqueue via `client::Handle`, password dialog.
   Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC; Win menu still installed from `.khepri-menu-test\bin` (`menu uninstall` later).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-27 by Claude (Windows, Phase 5 step 1 closed).
+- Updated: 2026-11-27 by Claude (Fedora, Phase 5 step 2).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.

@@ -2626,13 +2626,16 @@ version = "0.1.0"
 dependencies = [
  "interprocess",
  "khepri-core",
+ "khepri-helper",
  "khepri-platform",
  "rfd",
  "serde",
  "serde_json",
  "slint",
  "slint-build",
+ "tempfile",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

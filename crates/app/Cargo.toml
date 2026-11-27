@@ -13,11 +13,16 @@ slint = { version = "1.19", default-features = false, features = ["std", "backen
 
 khepri-core.workspace = true
 khepri-platform.workspace = true
+khepri-helper.workspace = true
+tokio.workspace = true
 interprocess.workspace = true
 rfd = "0.18"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [build-dependencies]
 slint-build = "1.19"
