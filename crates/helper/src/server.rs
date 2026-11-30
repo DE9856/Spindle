@@ -207,6 +207,7 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
                 reply(&HelperMsg::Cancelled { count });
             }
             ClientMsg::Status => reply(&HelperMsg::Status { jobs: helper.status() }),
+            ClientMsg::ClearHistory => reply(&HelperMsg::HistoryCleared { count: helper.clear_history() }),
             ClientMsg::Targets { mime, path } => {
                 match targets_for(&helper, mime.as_deref(), path.as_ref().map(|p| p.0.as_path())) {
                     Ok(targets) => reply(&HelperMsg::Targets { targets }),

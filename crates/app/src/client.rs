@@ -32,6 +32,8 @@ pub enum Command {
         job_id: Option<JobId>,
         all: bool,
     },
+    /// History screen: the helper deletes finished jobs (it's the only DB writer).
+    ClearHistory,
 }
 
 impl Command {
@@ -39,6 +41,7 @@ impl Command {
         match self {
             Command::Enqueue { tag, jobs } => ClientMsg::Enqueue { jobs, tag: Some(tag) },
             Command::Cancel { job_id, all } => ClientMsg::Cancel { job_id, all },
+            Command::ClearHistory => ClientMsg::ClearHistory,
         }
     }
 }

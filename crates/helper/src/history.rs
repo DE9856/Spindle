@@ -73,6 +73,48 @@ pub struct History {
     conn: Mutex<Connection>,
 }
 
+/// Which finished jobs a History page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Filter {
+    #[default]
+    All,
+    Done,
+    /// Failed or cancelled.
+    NotDone,
+}
+
+impl Filter {
+    fn states(self) -> &'static str {
+        match self {
+            Filter::All => "('done', 'failed', 'cancelled', 'queued', 'running')",
+            Filter::Done => "('done')",
+            Filter::NotDone => "('failed', 'cancelled')",
+        }
+    }
+}
+
+const COLUMNS: &str = "id, created_ms, finished_ms, op, inputs, target, state, output, method, code, detail,
+                       in_bytes, out_bytes, duration_ms";
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok(Row {
+        id: r.get(0)?,
+        created_ms: r.get(1)?,
+        finished_ms: r.get(2)?,
+        op: r.get(3)?,
+        inputs: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+        target: r.get(5)?,
+        state: r.get(6)?,
+        output: r.get::<_, Option<String>>(7)?.and_then(|s| path_from(&s)),
+        method: r.get(8)?,
+        code: r.get(9)?,
+        detail: r.get(10)?,
+        in_bytes: r.get(11)?,
+        out_bytes: r.get(12)?,
+        duration_ms: r.get(13)?,
+    })
+}
+
 fn warn(what: &str, e: rusqlite::Error) {
     eprintln!("khepri history: {what}: {e}");
 }
@@ -87,6 +129,18 @@ impl History {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
         conn.execute_batch(SCHEMA)?;
+        Ok(History { conn: Mutex::new(conn) })
+    }
+
+    /// For readers (the app's History screen): never writes, never creates the file, so the
+    /// helper stays the only writer. Reads see the helper's committed rows (WAL).
+    pub fn open_read_only(path: &Path) -> rusqlite::Result<History> {
+        use rusqlite::OpenFlags;
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(2))?;
         Ok(History { conn: Mutex::new(conn) })
     }
 
@@ -184,33 +238,39 @@ impl History {
 
     /// Newest first.
     pub fn recent(&self, limit: usize) -> Vec<Row> {
+        self.page(Filter::All, 0, limit)
+    }
+
+    /// Rows `offset..offset + limit` of `filter`, newest first.
+    pub fn page(&self, filter: Filter, offset: usize, limit: usize) -> Vec<Row> {
         self.with("read", |c| {
-            let mut stmt = c.prepare(
-                "SELECT id, created_ms, finished_ms, op, inputs, target, state, output, method, code, detail,
-                        in_bytes, out_bytes, duration_ms
-                 FROM jobs ORDER BY created_ms DESC, rowid DESC LIMIT ?1",
-            )?;
-            let rows = stmt.query_map(params![limit as i64], |r| {
-                Ok(Row {
-                    id: r.get(0)?,
-                    created_ms: r.get(1)?,
-                    finished_ms: r.get(2)?,
-                    op: r.get(3)?,
-                    inputs: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
-                    target: r.get(5)?,
-                    state: r.get(6)?,
-                    output: r.get::<_, Option<String>>(7)?.and_then(|s| path_from(&s)),
-                    method: r.get(8)?,
-                    code: r.get(9)?,
-                    detail: r.get(10)?,
-                    in_bytes: r.get(11)?,
-                    out_bytes: r.get(12)?,
-                    duration_ms: r.get(13)?,
-                })
-            })?;
+            let sql = format!(
+                "SELECT {COLUMNS} FROM jobs WHERE state IN {} ORDER BY created_ms DESC, rowid DESC LIMIT ?1 OFFSET ?2",
+                filter.states()
+            );
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt.query_map(params![limit as i64, offset as i64], row)?;
             Ok(rows.filter_map(|r| r.ok()).collect())
         })
         .unwrap_or_default()
+    }
+
+    /// How many rows `filter` has.
+    pub fn count(&self, filter: Filter) -> usize {
+        self.with("read", |c| {
+            let sql = format!("SELECT COUNT(*) FROM jobs WHERE state IN {}", filter.states());
+            c.query_row(&sql, [], |r| r.get::<_, i64>(0))
+        })
+        .map_or(0, |n| n as usize)
+    }
+
+    /// Delete finished jobs (done, failed, cancelled); queued/running ones stay. Returns how
+    /// many went.
+    pub fn clear_finished(&self) -> usize {
+        self.with("clear", |c| {
+            c.execute("DELETE FROM jobs WHERE state IN ('done', 'failed', 'cancelled')", [])
+        })
+        .unwrap_or(0)
     }
 
     pub fn state_of(&self, id: JobId) -> Option<String> {
@@ -283,6 +343,44 @@ mod tests {
         assert_eq!(h.state_of(ids[0]).as_deref(), Some("cancelled"));
         h.prune(4);
         assert_eq!(h.recent(100).len(), 4);
+    }
+
+    /// The app's reader: read-only, filtered pages, sees the writer's rows; clearing keeps
+    /// unfinished jobs.
+    #[test]
+    fn read_only_pages_filters_and_clearing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("history.db");
+        assert!(History::open_read_only(&path).is_err(), "never creates the file");
+        let h = History::open(&path).unwrap();
+        let ids: Vec<JobId> = (0..6).map(|_| JobId::new()).collect();
+        for (i, id) in ids.iter().enumerate() {
+            h.queued(*id, &spec(&format!("/x/{i}.png")));
+        }
+        for id in &ids[..3] {
+            h.finished(&HelperMsg::Done {
+                job_id: *id,
+                output: PathBuf::from("/x/o.jpg").into(),
+                duration_ms: 1,
+                in_bytes: 1,
+                out_bytes: 1,
+                method: "libvips".into(),
+                gpu_failed: None,
+            });
+        }
+        h.finished(&HelperMsg::failed(ids[3], ErrorCode::CorruptFile, None));
+        h.finished(&HelperMsg::failed(ids[4], ErrorCode::Cancelled, None));
+        // ids[5] still queued.
+        let r = History::open_read_only(&path).unwrap();
+        assert_eq!((r.count(Filter::All), r.count(Filter::Done), r.count(Filter::NotDone)), (6, 3, 2));
+        let newest: Vec<String> = r.page(Filter::All, 0, 2).into_iter().map(|row| row.id).collect();
+        assert_eq!(newest, [ids[5].to_string(), ids[4].to_string()], "newest first");
+        assert_eq!(r.page(Filter::All, 4, 10).len(), 2, "offset pages");
+        assert!(r.page(Filter::NotDone, 0, 10).iter().all(|row| row.state != "done"));
+        // A write through the reader fails (and is only logged).
+        assert_eq!(r.clear_finished(), 0);
+        assert_eq!(h.clear_finished(), 5);
+        assert_eq!(r.count(Filter::All), 1, "the queued job stays; the reader sees the change");
     }
 
     #[cfg(unix)]

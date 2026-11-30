@@ -785,3 +785,47 @@ async fn app_queue_cancel_retry_and_close_keep_running() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// History screen: the app reads `history.db` read-only; `clear_history` goes through the
+/// helper (the only writer), drops finished jobs and keeps a running one.
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_history_through_the_helper() {
+    use khepri_core::protocol::JobState;
+    use khepri_helper::history::{Filter, History};
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("h.sock");
+    let _h = start_helper(&sock, &[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let mut c = connect(&sock).await;
+    c.send(&ClientMsg::Subscribe).await.unwrap();
+    let input = png_in(tmp.path());
+    c.send(&ClientMsg::Enqueue { jobs: vec![convert(&input, "jpg")], tag: None }).await.unwrap();
+    let HelperMsg::Accepted { job_ids, .. } = recv(&mut c).await else { panic!("accepted") };
+    assert!(matches!(final_of(&mut c, job_ids[0]).await, HelperMsg::Done { .. }));
+    // A second job, still running (slow worker) while the history is cleared.
+    let second = tmp.path().join("second.png");
+    std::fs::copy(&input, &second).unwrap();
+    c.send(&ClientMsg::Enqueue { jobs: vec![convert(&second, "webp")], tag: None }).await.unwrap();
+    let running = loop {
+        if let HelperMsg::Progress { job_id, state: JobState::Running, .. } = recv(&mut c).await {
+            break job_id;
+        }
+    };
+    let db = sock.with_extension("state").join("history.db");
+    let reader = History::open_read_only(&db).unwrap();
+    assert_eq!(reader.count(Filter::Done), 1);
+    c.send(&ClientMsg::ClearHistory).await.unwrap();
+    loop {
+        match recv(&mut c).await {
+            HelperMsg::HistoryCleared { count } => {
+                assert_eq!(count, 1);
+                break;
+            }
+            HelperMsg::Done { .. } | HelperMsg::Failed { .. } => panic!("finished before the clear"),
+            _ => {}
+        }
+    }
+    assert_eq!(reader.count(Filter::All), 1, "the running job stays");
+    assert!(input.with_extension("jpg").exists(), "files are never touched");
+    assert!(matches!(final_of(&mut c, running).await, HelperMsg::Done { .. }));
+    assert_eq!(reader.count(Filter::Done), 1, "it lands in the history afterwards");
+}

@@ -897,6 +897,11 @@ impl Helper {
         Ok((out, roots))
     }
 
+    /// `clear_history`: delete finished jobs from the history (queued/running stay).
+    pub fn clear_history(&self) -> usize {
+        self.inner.history.as_ref().map_or(0, history::History::clear_finished)
+    }
+
     /// Cancel one job, or all. Returns how many were active.
     pub fn cancel(&self, id: Option<JobId>, all: bool) -> usize {
         let mut queued = Vec::new();

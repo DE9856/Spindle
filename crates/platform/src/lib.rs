@@ -20,7 +20,7 @@ mod os;
 #[path = "windows.rs"]
 mod os;
 
-pub use notify::{notify, notify_now, reveal};
+pub use notify::{notify, notify_now, open_path, reveal};
 pub use os::Os;
 
 use khepri_core::{Capabilities, PathRules};

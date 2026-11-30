@@ -46,6 +46,20 @@ pub fn reveal(paths: &[std::path::PathBuf]) {
     let _ = paths;
 }
 
+/// Open `path` with its default app, or a folder in the file manager: `ShellExecuteW`
+/// ("open") on Windows; on Linux the desktop portal's `OpenURI` (files) or FileManager1
+/// `ShowFolders` (folders), over D-Bus, so no process is started here. Callers only pass
+/// outputs Khepri made (never an extracted file: that could be a program). Blocks briefly:
+/// call it off a UI thread.
+pub fn open_path(path: &std::path::Path) {
+    #[cfg(windows)]
+    windows::open(path);
+    #[cfg(target_os = "linux")]
+    linux::open(path);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = path;
+}
+
 #[cfg(windows)]
 mod windows {
     use khepri_core::notice::Notice;
@@ -89,6 +103,34 @@ mod windows {
 
     fn wide(p: &Path) -> Vec<u16> {
         p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub(super) fn open(path: &Path) {
+        use windows_sys::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        };
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        const SW_SHOWNORMAL: i32 = 1;
+        let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: this thread is ours; balanced below. ShellExecute wants COM initialised.
+        let com = unsafe {
+            CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32)
+        } >= 0;
+        // SAFETY: NUL-terminated wide strings; no parent window.
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                wide(path).as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if com {
+            // SAFETY: matches the successful CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        }
     }
 
     /// Open each folder in Explorer with its items selected.
@@ -188,6 +230,34 @@ mod linux {
                 let uris: Vec<String> = n.reveal.iter().map(|p| file_uri(&p.0)).collect();
                 show_items(&uris);
             }
+        });
+    }
+
+    pub(super) fn open(path: &Path) {
+        let uri = file_uri(path);
+        let _ = zbus::block_on(async {
+            let c = zbus::Connection::session().await?;
+            let reply = if path.is_dir() {
+                c.call_method(
+                    Some("org.freedesktop.FileManager1"),
+                    "/org/freedesktop/FileManager1",
+                    Some("org.freedesktop.FileManager1"),
+                    "ShowFolders",
+                    &(vec![uri], ""),
+                )
+                .await
+            } else {
+                let options = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new();
+                c.call_method(
+                    Some("org.freedesktop.portal.Desktop"),
+                    "/org/freedesktop/portal/desktop",
+                    Some("org.freedesktop.portal.OpenURI"),
+                    "OpenURI",
+                    &("", uri.as_str(), options),
+                )
+                .await
+            };
+            reply.map(drop)
         });
     }
 

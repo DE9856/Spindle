@@ -3,10 +3,11 @@
 
 pub mod client;
 pub mod convert;
+pub mod history;
 pub mod jobs;
 mod single;
 
-use khepri_core::protocol::{JobId, JobSpec, Refusal};
+use khepri_core::protocol::{HelperMsg, JobId, JobSpec, Refusal};
 use slint::winit_030::{WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -40,6 +41,10 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
     ui.set_files(ModelRc::from(files.clone()));
     let jobs = Rc::new(VecModel::<JobRow>::default());
     ui.set_jobs(ModelRc::from(jobs.clone()));
+    let history_rows = Rc::new(VecModel::<HistoryRow>::default());
+    ui.set_history_rows(ModelRc::from(history_rows.clone()));
+    let filters: Vec<SharedString> = history::FILTERS.iter().map(|(_, l)| SharedString::from(*l)).collect();
+    ui.set_history_filters(ModelRc::new(VecModel::from(filters)));
 
     // Connect to the helper (starting it if needed) and keep the job list live.
     let weak = ui.as_weak();
@@ -58,6 +63,9 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
             confirms: VecDeque::new(),
             passwords: VecDeque::new(),
             password_sent: HashSet::new(),
+            history: history::View::new(khepri_platform::state_dir().map(|d| d.join("history.db"))),
+            history_rows,
+            history_timer: slint::Timer::default(),
         })
     });
     with_state(|s| {
@@ -129,6 +137,49 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
             }
         }
     });
+    let on_ui = |ui: &AppWindow, f: fn(&mut State, &AppWindow)| {
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                with_state(|s| f(s, &ui));
+            }
+        }
+    };
+    ui.on_page_changed({
+        let ui = ui.as_weak();
+        move |page| {
+            if page == HISTORY_PAGE
+                && let Some(ui) = ui.upgrade()
+            {
+                with_state(|s| s.refresh_history(&ui, true));
+            }
+        }
+    });
+    ui.on_history_set_filter({
+        let ui = ui.as_weak();
+        move |i| {
+            let Some(ui) = ui.upgrade() else { return };
+            with_state(|s| {
+                if let Some((f, _)) = history::FILTERS.get(index(i)) {
+                    s.history.set_filter(*f);
+                    ui.set_history_filter(i);
+                    s.refresh_history(&ui, false);
+                }
+            });
+        }
+    });
+    ui.on_history_more(on_ui(&ui, |s, ui| {
+        if s.history.more() {
+            s.refresh_history(ui, false);
+        }
+    }));
+    ui.on_history_clear(|| {
+        with_state(|s| {
+            s.helper.send(client::Command::ClearHistory);
+        })
+    });
+    ui.on_history_open(|i| with_state(|s| s.open_history(index(i), false)));
+    ui.on_history_show(|i| with_state(|s| s.open_history(index(i), true)));
     ui.on_cancel_job(|i| with_state(|s| s.cancel(Some(index(i)))));
     ui.on_cancel_all(|| with_state(|s| s.cancel(None)));
     ui.on_retry_job(|i| with_state(|s| s.retry(index(i))));
@@ -196,7 +247,14 @@ struct State {
     passwords: VecDeque<JobId>,
     /// Archives we already sent a password for: asking again means it was wrong.
     password_sent: HashSet<PathBuf>,
+    history: history::View,
+    history_rows: Rc<VecModel<HistoryRow>>,
+    /// Coalesces History refreshes while many jobs finish.
+    history_timer: slint::Timer,
 }
+
+/// `page` of the History screen (nav order in `app.slint`).
+const HISTORY_PAGE: i32 = 2;
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
@@ -299,6 +357,55 @@ impl State {
         ui.set_convert_status(status.into());
     }
 
+    /// Show the loaded history rows; `reload` reads the first page(s) again first.
+    fn refresh_history(&mut self, ui: &AppWindow, reload: bool) {
+        if reload {
+            self.history.reload();
+        }
+        let now = history::now_ms();
+        let rows: Vec<HistoryRow> =
+            self.history.rows.iter().map(|r| history_row(&history::entry(r, now))).collect();
+        self.history_rows.set_vec(rows);
+        ui.set_history_has_more(self.history.has_more());
+        let total = self.history.total;
+        ui.set_history_summary(match total {
+            0 => SharedString::new(),
+            1 => "1 job".into(),
+            n => format!("{n} jobs").into(),
+        });
+    }
+
+    /// Jobs finished while History is open: refresh once things settle (not per job).
+    fn history_changed(&self, ui: &AppWindow) {
+        if ui.get_page() != HISTORY_PAGE || self.history_timer.running() {
+            return;
+        }
+        let weak = ui.as_weak();
+        self.history_timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(500),
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    with_state(|s| s.refresh_history(&ui, true));
+                }
+            },
+        );
+    }
+
+    /// Open history row `i`'s output (only outputs `history::entry` allows), or show it in
+    /// its folder; off the UI thread (COM / D-Bus).
+    fn open_history(&self, i: usize, show: bool) {
+        let Some(e) = self.history.rows.get(i).map(|r| history::entry(r, 0)) else { return };
+        let Some(out) = e.output.filter(|_| show || e.can_open) else { return };
+        std::thread::spawn(move || {
+            if show {
+                khepri_platform::reveal(&[out]);
+            } else {
+                khepri_platform::open_path(&out);
+            }
+        });
+    }
+
     /// Cancel row `i`, or (`None`) everything queued or running.
     fn cancel(&mut self, i: Option<usize>) {
         let cmd = match i {
@@ -396,7 +503,12 @@ fn on_helper_event(ui: &AppWindow, event: client::Event) {
                 );
                 s.model.helper_lost()
             }
-            client::Event::Msg(m) => s.model.apply(m),
+            client::Event::Msg(m) => {
+                if matches!(m, HelperMsg::Done { .. } | HelperMsg::Failed { .. }) {
+                    s.history_changed(ui);
+                }
+                s.model.apply(m)
+            }
         };
         for c in changes {
             match c {
@@ -414,6 +526,7 @@ fn on_helper_event(ui: &AppWindow, event: client::Event) {
                     }
                 }
                 jobs::Change::Error(e) => ui.set_helper_status(e.into()),
+                jobs::Change::HistoryCleared(_) => s.refresh_history(ui, true),
                 jobs::Change::Refused { reason: Some(Refusal::TooManyFiles), jobs, .. } => {
                     s.confirms.push_back(jobs);
                     if s.confirms.len() == 1 {
@@ -483,6 +596,18 @@ fn file_row(it: &convert::Item) -> FileRow {
         categories: strings(it.categories()),
         category: i32::try_from(it.category).unwrap_or(0),
         recursive: it.recursive,
+    }
+}
+
+fn history_row(e: &history::Entry) -> HistoryRow {
+    HistoryRow {
+        name: e.name.as_str().into(),
+        what: e.what.as_str().into(),
+        when: e.when.as_str().into(),
+        outcome: e.outcome.as_str().into(),
+        failed: e.failed,
+        can_open: e.can_open,
+        can_show: e.output.is_some(),
     }
 }
 

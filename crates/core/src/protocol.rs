@@ -151,6 +151,9 @@ pub enum ClientMsg {
         path: Option<WirePath>,
     },
     Status,
+    /// Delete finished jobs from the history (the app's History screen). The helper is the
+    /// only writer of `history.db`; queued/running jobs stay. Replied to with `history_cleared`.
+    ClearHistory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +260,10 @@ pub enum HelperMsg {
     Cancelled {
         count: usize,
     },
+    /// Reply to `clear_history`: how many finished jobs were removed.
+    HistoryCleared {
+        count: usize,
+    },
     /// The request was bad (unknown type, wrong proto, missing hello) or refused (a folder
     /// job with no files or too many). `tag` echoes a tagged `enqueue`'s tag; `reason` names
     /// refusals a client can act on.
@@ -345,6 +352,7 @@ mod tests {
         round_trip(&ClientMsg::Hello { proto: PROTO_VERSION, client: ClientKind::Cli });
         round_trip(&ClientMsg::Subscribe);
         round_trip(&ClientMsg::Status);
+        round_trip(&ClientMsg::ClearHistory);
         round_trip(&ClientMsg::Cancel { job_id: Some(id), all: false });
         round_trip(&ClientMsg::Targets { mime: Some("image/png".into()), path: None });
         let mut options = serde_json::Map::new();
@@ -396,6 +404,12 @@ mod tests {
         });
         assert_eq!(to_line(&HelperMsg::error("x")), "{\"type\":\"error\",\"message\":\"x\"}\n");
         round_trip(&HelperMsg::Cancelled { count: 3 });
+        round_trip(&HelperMsg::HistoryCleared { count: 7 });
+        assert_eq!(
+            to_line(&ClientMsg::ClearHistory),
+            "{\"type\":\"clear_history\"}
+"
+        );
         round_trip(&HelperMsg::Needs { job_id: id, encode: true, duration_s: Some(1.5), out_bytes: 9 });
         let wj = WorkerJob {
             job_id: id,

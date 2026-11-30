@@ -100,6 +100,8 @@ pub enum Change {
     NeedsPassword(usize),
     /// Row `i` went away (rows after it move up by one); comes before changes to later rows.
     Removed(usize),
+    /// The helper cleared the history (`count` rows).
+    HistoryCleared(usize),
 }
 
 /// A tagged request until its reply arrives.
@@ -292,6 +294,7 @@ impl JobModel {
                 Some(noted) => changes.push(Change::Refused { message, reason, jobs: noted.jobs }),
                 None => changes.push(Change::Error(message)),
             },
+            HelperMsg::HistoryCleared { count } => changes.push(Change::HistoryCleared(count)),
             // Replies with nothing to show (`cancelled` count, `targets`), worker-only `needs`.
             HelperMsg::Cancelled { .. } | HelperMsg::Targets { .. } | HelperMsg::Needs { .. } => {}
         }
