@@ -9,16 +9,15 @@ Status: Phases 1-4 done; Phase 5 (Slint app) in progress. Build/test: `cargo tes
 
 ## Current work
 - Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
-- Plan: `PLAN.md`, step 3 of 10 (Fedora check passed 2026-11-30; Windows check left; steps 1-2 done 2026-11-27).
-- Done: Phase 5 steps 1 (both laptops), 2 (Fedora); step 3 code + tests + Fedora manual check (2026-11-30).
-- In progress: step 3 uncommitted, checked, ready to commit (app, protocol `error{tag,reason}`, helper `many_files`, `tests/ipc`, `CLAUDE.md`).
+- Plan: `PLAN.md`, step 4 of 10 (steps 1-3 done on both laptops, last 2026-11-30).
+- Done: Phase 5 steps 1-3 (Windows checks of 2 + 3 passed 2026-11-30; kit `~\.khepri-menu-test\run-app.cmd` / `run-cli.cmd`, `step3\`).
+- In progress: nothing; memory updates uncommitted.
 - Next:
-  1. User commits step 3 (if not yet), then pull on Windows.
-  2. Windows: same step 3 check + step 2 check (Queue live, helper kill -> restart).
-  3. Step 4 (Queue screen): cancel/retry (reuse `Job.spec` + `note_retry`), show in folder, speed/ETA for video.
+  1. Ask user: fix suspended-orphan worker first (helper dies between spawn and job assign; 2/2 full Windows test runs; fix idea: helper in own kill-on-close job). See history 2026-11-30.
+  2. Step 4 (Queue screen): cancel/retry (reuse `Job.spec` + `note_retry`; mind outputs committed just before a helper crash -> `name (1)`), show in folder, speed/ETA for video.
   Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC; Win menu still installed from `.khepri-menu-test\bin` (`menu uninstall` later).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-30 by Claude (Fedora).
+- Updated: 2026-11-30 by Claude (Windows, steps 2 + 3 closed).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
