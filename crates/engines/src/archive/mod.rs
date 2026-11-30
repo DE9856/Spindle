@@ -401,7 +401,7 @@ fn incompressible(head: &[u8], name: Option<&OsStr>) -> bool {
 
 /// 7z compresses everything as one stream, so choose for the whole archive from the share
 /// of incompressible bytes: LZMA2 crawls on random data (153 MB took 47 s at level 3).
-fn seven_zip_options(items: &[Item]) -> Result<&'static str, EngineError> {
+fn seven_zip_options(items: &[Item], level: u32) -> Result<String, EngineError> {
     let (mut total, mut stuck) = (0u64, 0u64);
     let mut head = vec![0u8; 64 * 1024];
     for item in items {
@@ -419,12 +419,14 @@ fn seven_zip_options(items: &[Item]) -> Result<&'static str, EngineError> {
     let share = if total == 0 { 0.0 } else { stuck as f64 / total as f64 };
     // LZMA2 is slow on random data at any level (mixed 191 MB: level 3 24 s, level 1 11 s,
     // level 0 10 s) and libarchive can't store single files inside a 7z: pick per archive.
+    // Mostly compressible: the preset's level (`quality.rs`); a mixed archive stays at 1
+    // whatever the preset (higher levels mostly spend time on the random part).
     Ok(if share >= 0.9 {
-        "7zip:compression=copy"
+        "7zip:compression=copy".to_owned()
     } else if share >= 0.1 {
-        "7zip:compression=lzma2,7zip:compression-level=1"
+        "7zip:compression=lzma2,7zip:compression-level=1".to_owned()
     } else {
-        "7zip:compression=lzma2,7zip:compression-level=3"
+        format!("7zip:compression=lzma2,7zip:compression-level={level}")
     })
 }
 
@@ -523,17 +525,30 @@ fn mtime_secs(meta: &fs::Metadata) -> i64 {
 pub fn compress(
     inputs: &[PathBuf],
     kind: ArchiveKind,
+    q: crate::quality::Quality,
     output: Box<dyn Output>,
     progress: &mut dyn Progress,
 ) -> Result<crate::Outcome, EngineError> {
+    let (deflate, lzma, zstd) = crate::quality::archive_levels(q);
     let (format, filter, options) = match kind {
-        ArchiveKind::Zip => ("zip", None, "zip:compression-level=5,zip:hdrcharset=UTF-8"),
-        ArchiveKind::SevenZ => ("7zip", None, ""),
-        ArchiveKind::TarGz => ("pax", Some("gzip"), "gzip:compression-level=5"),
-        ArchiveKind::TarZst => ("pax", Some("zstd"), "zstd:compression-level=3"),
+        ArchiveKind::Zip => ("zip", None, format!("zip:compression-level={deflate},zip:hdrcharset=UTF-8")),
+        ArchiveKind::SevenZ => ("7zip", None, String::new()),
+        ArchiveKind::TarGz => ("pax", Some("gzip"), format!("gzip:compression-level={deflate}")),
+        // High levels are single-threaded and slow (19: 80 MB in 180 s): use every core there
+        // (no gain at level 3, `perf.md`).
+        ArchiveKind::TarZst => ("pax", Some("zstd"), zstd_options(zstd)),
     };
     let method = format!("libarchive:{}", kind.ext());
-    pack(inputs, format, filter, options, kind == ArchiveKind::Zip, output, progress, method)
+    pack(inputs, format, filter, &options, lzma, kind == ArchiveKind::Zip, output, progress, method)
+}
+
+fn zstd_options(level: u32) -> String {
+    if level >= 10 {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        format!("zstd:compression-level={level},zstd:threads={threads}")
+    } else {
+        format!("zstd:compression-level={level}")
+    }
 }
 
 /// Fixture generator only: formats Khepri reads but never creates (tar, tar.bz2, tar.xz, iso).
@@ -544,7 +559,7 @@ pub fn pack_for_fixtures(
     filter: Option<&str>,
     output: Box<dyn Output>,
 ) -> Result<crate::Outcome, EngineError> {
-    pack(inputs, format, filter, "", false, output, &mut |_| {}, format!("fixture:{format}"))
+    pack(inputs, format, filter, "", 3, false, output, &mut |_| {}, format!("fixture:{format}"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -553,15 +568,16 @@ fn pack(
     format: &str,
     filter: Option<&str>,
     options: &str,
+    lzma_level: u32,
     zip_store_check: bool,
     output: Box<dyn Output>,
     progress: &mut dyn Progress,
     method: String,
 ) -> Result<crate::Outcome, EngineError> {
     let items = collect(inputs)?;
-    let options = if format == "7zip" { seven_zip_options(&items)? } else { options };
+    let options = if format == "7zip" { seven_zip_options(&items, lzma_level)? } else { options.to_owned() };
     let (output, write_errors) = TrackedOutput::new(output);
-    let mut w = Writer::new(format, filter, options, Box::new(output))?;
+    let mut w = Writer::new(format, filter, &options, Box::new(output))?;
     let total: u64 = items.len() as u64;
     let mut head = vec![0u8; 64 * 1024];
     let mut buf = vec![0u8; CHUNK];

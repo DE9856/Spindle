@@ -14,10 +14,10 @@
 //! Encoders are chosen by name only and are all LGPL-compatible (never x264/x265). Rotation
 //! (phone clips) is kept as the display-matrix flag, not re-rendered.
 
-use crate::audio;
 use crate::ff::{demuxer, err, init, input_io, open_output, require_streams};
 use crate::gpu::HwFrames;
 use crate::{EngineError, Input, Options, Outcome, Output, Progress, WriteErrors};
+use crate::{audio, quality};
 use khepri_core::{Detected, ErrorCode, Format};
 use rsmpeg::avcodec::{
     AVBSFContext, AVBSFContextUninit, AVBitStreamFilter, AVCodec, AVCodecContext, AVCodecParameters, AVPacket,
@@ -344,6 +344,8 @@ struct EncodeSpec {
     /// No B-frames (AVI): AVI has no pts, so a reorder delay becomes empty audio chunks at
     /// the start and a longer declared length (NVENC: 2.02 s -> 2.17 s).
     no_b_frames: bool,
+    /// Encoder effort (SVT-AV1 / GPU preset); bitrates don't change with it.
+    quality: quality::Quality,
 }
 
 impl EncodeSpec {
@@ -366,6 +368,7 @@ impl EncodeSpec {
             source_bitrate: bitrate,
             colour: (!rgb).then_some((dec.colorspace, dec.color_primaries, dec.color_trc)),
             no_b_frames: false,
+            quality: quality::Quality::Fast,
         }
     }
 }
@@ -435,8 +438,15 @@ fn open_encoder(
             (*c).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
         }
     }
+    // The preset replaces the encoder's fast default for its effort option.
+    let effort = preset_option(ve.name, spec.quality);
     let mut opts: Option<AVDictionary> = None;
-    for (k, v) in ve.options {
+    for (k, mut v) in ve.options.iter().copied() {
+        if let Some((ek, ev)) = effort
+            && ek == k
+        {
+            v = ev;
+        }
         opts = Some(match opts.take() {
             None => AVDictionary::new(k, v, 0),
             Some(d) => d.set(k, v, 0),
@@ -445,6 +455,26 @@ fn open_encoder(
     let unused = enc.open(opts).map_err(err(ErrorCode::EngineMissing, "open video encoder"))?;
     debug_assert!(unused.is_none(), "video encoder ignored options: {:?}", ve.options);
     Ok(enc)
+}
+
+/// The (option, value) the quality preset sets for encoder `name`: SVT-AV1 `preset`, the GPU
+/// vendor's preset (`quality.rs`); `None` for encoders without one (OpenH264, VAAPI).
+fn preset_option(name: &CStr, q: quality::Quality) -> Option<(&'static CStr, &'static CStr)> {
+    use quality::GpuApi;
+    let n = name.to_bytes();
+    if n == b"libsvtav1" {
+        return Some((c"preset", quality::svt_preset(q)));
+    }
+    let api = if n.ends_with(b"_nvenc") {
+        GpuApi::Nvenc
+    } else if n.ends_with(b"_qsv") {
+        GpuApi::Qsv
+    } else if n.ends_with(b"_amf") {
+        GpuApi::Amf
+    } else {
+        return None;
+    };
+    quality::gpu_preset(api, q)
 }
 
 /// A GPU encoder opened for one lane.
@@ -483,12 +513,14 @@ fn open_video_lane(
     target: Format,
     global_header: bool,
     gpu: Option<&str>,
+    q: quality::Quality,
 ) -> Result<(VideoLane, AVCodecParameters, &'static CStr, Option<String>), EngineError> {
     let st = &input.streams()[index];
     let par = st.codecpar();
     let (dec, fps) = open_video_decoder(input, index)?;
     let mut spec = EncodeSpec::from_decoder(&dec, st.time_base, fps, par.bit_rate);
     spec.no_b_frames = target == Format::Avi;
+    spec.quality = q;
     let mut gpu_error = None;
     let mut opened = None;
     if let Some(g) = gpu.filter(|g| gpu_fits(g, target)) {
@@ -963,6 +995,7 @@ pub fn convert_animation(
         source_bitrate: 0,
         colour: None,
         no_b_frames: target == Format::Avi,
+        quality: quality::of(options),
     };
     let (mut out, write_errors) = open_output(mux, output)?;
     let global_header = out.oformat().flags & ffi::AVFMT_GLOBALHEADER as i32 != 0;
@@ -1206,7 +1239,8 @@ pub fn convert(
             (Action::Encode, Kind::Video) => {
                 // Only the main video stream goes to the GPU.
                 let g = if main_video.is_none() { gpu } else { None };
-                let (mut lane, par, name, gpu_error) = open_video_lane(&input, i, target, global_header, g)?;
+                let (mut lane, par, name, gpu_error) =
+                    open_video_lane(&input, i, target, global_header, g, quality::of(options))?;
                 lane.out = next_out;
                 let name = name.to_string_lossy();
                 match (gpu_error, g) {
@@ -1223,7 +1257,7 @@ pub fn convert(
                 let par = st.codecpar().clone();
                 let dec = audio::open_decoder(&par, tb)?;
                 let t = audio::target(audio_format(target), false).expect("audio target");
-                let enc = audio::open_encoder(&t, &dec, false, global_header)?;
+                let enc = audio::open_encoder(&t, &dec, false, global_header, None)?;
                 let mut p = audio::Pipeline::new(dec, enc)?;
                 p.out_index = next_out;
                 p.keep_start = true;

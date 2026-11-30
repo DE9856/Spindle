@@ -239,7 +239,7 @@ fn option_path(job: &JobSpec, key: &str) -> Option<PathBuf> {
 }
 
 /// Job options handed to the engines as they are.
-const ENGINE_OPTIONS: &[&str] = &["gpu_encoder", "reencode"];
+const ENGINE_OPTIONS: &[&str] = &["gpu_encoder", "reencode", "quality"];
 
 /// Settings the helper put into the job (extraction caps, engine options).
 fn job_env(job: &JobSpec) -> jobs::JobEnv {
@@ -303,7 +303,7 @@ fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result
             if inputs.is_empty() {
                 return Err(Failure::new(ErrorCode::PathError, "nothing to compress"));
             }
-            jobs::compress(&inputs, kind, &output(job)?, progress)
+            jobs::compress(&inputs, kind, &output(job)?, &job_env(job), progress)
         }
         Op::Tool => Err(Failure::new(ErrorCode::UnsupportedFormat, "tools arrive in phase 8")),
     }

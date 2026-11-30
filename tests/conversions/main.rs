@@ -390,3 +390,79 @@ fn parallel_batch_finishes_every_job_with_distinct_outputs() {
     assert!(done.contains(&"a.webp".to_owned()) && done.contains(&"a (1).webp".to_owned()), "{done:?}");
     assert!(!tree(tmp.path()).iter().any(|p| p.ends_with(".part")));
 }
+
+/// Quality presets (phase 5 step 6): Balanced and Smallest on one pair per encoder family,
+/// through the CLI (`--quality`), so every preset knob is accepted by its encoder. The output
+/// is re-detected by content; sizes are the perf bench's job.
+#[test]
+fn presets_on_one_pair_per_category() {
+    let pairs: [(&str, Format); 5] = [
+        ("images/photo.png", Format::Jpeg),
+        ("images/photo.jpg", Format::WebP),
+        ("images/photo.png", Format::Avif),
+        ("audio/tone.wav", Format::Flac),
+        ("video/clip.avi", Format::WebM),
+    ];
+    let mut failures = Vec::new();
+    for preset in ["balanced", "smallest"] {
+        for (file, target) in pairs {
+            let tmp = tempfile::tempdir().unwrap();
+            let src = fixtures().join(file);
+            let name = src.file_name().unwrap();
+            fs::copy(&src, tmp.path().join(name)).unwrap();
+            let args = [
+                OsStr::new("convert"),
+                OsStr::new("--quality"),
+                OsStr::new(preset),
+                OsStr::new("--to"),
+                OsStr::new(target.ext()),
+                name,
+            ];
+            match khepri(tmp.path(), &args) {
+                Outcome::Done { output, .. } => {
+                    let got = detect(&fs::read(&output).unwrap(), None).map(|d| d.format);
+                    if got != Some(target) {
+                        failures.push(format!("{preset} {file} -> {}: detected {got:?}", target.ext()));
+                    }
+                }
+                other => failures.push(format!("{preset} {file} -> {}: {other:?}", target.ext())),
+            }
+        }
+        for kind in ["zip", "7z", "tar.zst"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("docs");
+            fs::create_dir(&dir).unwrap();
+            for f in ["docs/notes.md", "docs/data.csv", "images/photo.png"] {
+                let p = fixtures().join(f);
+                fs::copy(&p, dir.join(p.file_name().unwrap())).unwrap();
+            }
+            let args = [
+                OsStr::new("compress"),
+                OsStr::new("--quality"),
+                OsStr::new(preset),
+                OsStr::new("--to"),
+                OsStr::new(kind),
+                OsStr::new("docs"),
+            ];
+            match khepri(tmp.path(), &args) {
+                Outcome::Done { output, .. } => {
+                    let d = detect(&fs::read(&output).unwrap(), None);
+                    if d.is_none_or(|d| d.format.category() != Category::Archive) {
+                        failures.push(format!("{preset} compress {kind}: detected {d:?}"));
+                    }
+                }
+                other => failures.push(format!("{preset} compress {kind}: {other:?}")),
+            }
+        }
+    }
+    // A preset name the CLI doesn't know is refused before anything is queued.
+    let tmp = tempfile::tempdir().unwrap();
+    fs::copy(fixtures().join("images/photo.png"), tmp.path().join("photo.png")).unwrap();
+    let bad = std::process::Command::new(env!("CARGO_BIN_EXE_khepri"))
+        .current_dir(tmp.path())
+        .args(["convert", "--quality", "tiny", "--to", "jpg", "photo.png"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("unknown preset"));
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}

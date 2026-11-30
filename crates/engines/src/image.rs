@@ -7,7 +7,7 @@
 //!   refused unless the job sets `allow_large: true`. The check runs on the header, before
 //!   any pixels are decoded.
 
-use crate::{EngineError, Input, Options, Outcome, Output, Progress, TrackedOutput, io_code};
+use crate::{EngineError, Input, Options, Outcome, Output, Progress, TrackedOutput, io_code, quality};
 use image::{ExtendedColorType, ImageEncoder, ImageFormat, ImageReader};
 use khepri_core::{Detected, ErrorCode, Format};
 use rs_vips::enums::{BandFormat, Interpretation};
@@ -212,17 +212,38 @@ fn save_ico(img: &VipsImage, output: Box<dyn Output>) -> Result<(), EngineError>
     w.flush().map_err(|e| EngineError::new(io_code(&e), e.to_string()))
 }
 
-fn vips_save(img: &VipsImage, target: Format, output: Box<dyn Output>) -> Result<(), EngineError> {
+fn vips_save(
+    img: &VipsImage,
+    target: Format,
+    q: quality::Quality,
+    output: Box<dyn Output>,
+) -> Result<(), EngineError> {
     let (output, write_errors) = TrackedOutput::new(output);
     let t = VipsTarget::new_to_writer(output).map_err(vips_err(ErrorCode::IoError, "open target"))?;
+    // Knobs per preset: `quality.rs` (Fast = the measured phase 1 defaults, `perf.md`).
     let saved = match target {
-        Format::Png => img.pngsave_target_with_opts(&t, VOption::new().set("compression", 2)),
-        Format::Jpeg => img.jpegsave_target_with_opts(&t, VOption::new().set("Q", 90)),
-        // effort 2: half the time of 3 for +2% size (measured, `.project-memory/perf.md`).
-        Format::WebP => img.webpsave_target_with_opts(&t, VOption::new().set("Q", 85).set("effort", 2)),
-        Format::Avif => {
-            img.heifsave_target_with_opts(&t, VOption::new().set("compression", "av1").set("effort", 3))
+        Format::Png => {
+            img.pngsave_target_with_opts(&t, VOption::new().set("compression", quality::png_compression(q)))
         }
+        Format::Jpeg => {
+            let (jq, optimize, trellis) = quality::jpeg(q);
+            let mut o = VOption::new().set("Q", jq);
+            if optimize {
+                o = o.set("optimize_coding", true);
+            }
+            if trellis {
+                o = o.set("trellis_quant", true);
+            }
+            img.jpegsave_target_with_opts(&t, o)
+        }
+        Format::WebP => {
+            let (wq, effort) = quality::webp(q);
+            img.webpsave_target_with_opts(&t, VOption::new().set("Q", wq).set("effort", effort))
+        }
+        Format::Avif => img.heifsave_target_with_opts(
+            &t,
+            VOption::new().set("compression", "av1").set("effort", quality::avif_effort(q)),
+        ),
         Format::Tiff => img.tiffsave_target_with_opts(
             &t,
             VOption::new().set("compression", "deflate").set("predictor", "horizontal"),
@@ -313,7 +334,7 @@ pub fn convert(
     let method = match target {
         Format::Bmp => save_bmp(&img, output).map(|()| "image-rs"),
         Format::Ico => save_ico(&img, output).map(|()| "image-rs"),
-        _ => vips_save(&img, target, output).map(|()| "libvips"),
+        _ => vips_save(&img, target, quality::of(options), output).map(|()| "libvips"),
     }?;
     progress.percent(100.0);
     Ok(Outcome { method: method.to_owned(), gpu_failed: None })

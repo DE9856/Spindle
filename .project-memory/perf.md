@@ -73,3 +73,23 @@ Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phas
 - Debug on/off (`KHEPRI_SANDBOX_FORCE_MISSING=all`, debug-only): on 15.80 / 16.49 / 14.43 s vs off 14.31 / 14.46 / 14.35 s. 0-14%, noisy (sandboxed run always first). Rerun on AC.
 - Per worker: Landlock+seccomp setup within noise (40 small jobs ~70-100 ms each either way); `--sandbox-check` 88 ms; cold enqueue incl. systemd scope 0.14 s debug.
 
+
+## Phase 5 step 6: quality presets (2026-11-30, Windows laptop, Arc iGPU, 18 threads, release, on AC)
+Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase6` (`KHEPRI_BENCH_ONLY=avif,zst` filters cases). Through `khepri --worker`, unsandboxed. Inputs: 12 MP grainy photo (fixture upscaled + noise), 5 min synthetic stereo WAV, 10 s synthetic 1080p30, 8 x 10 MB log-like text.
+Final values (user-approved 2026-11-30), time / size:
+| Case | Fast | Balanced | Smallest |
+|---|---|---|---|
+| PNG -> JPG (q90; +optimize; +optimize+trellis) | 0.65 s / 1.70 MB | 0.73 s / 1.47 MB | 2.29 s / 1.23 MB |
+| JPG -> PNG (compression 2/6/9) | 1.15 s / 13.49 MB | 1.32 s / 11.73 MB | 2.12 s / 10.28 MB |
+| JPG -> WebP (q85, effort 2/4/6) | 1.08 s / 0.28 MB | 2.52 s / 0.27 MB | 3.58 s / 0.25 MB |
+| JPG -> AVIF (effort 3/4/5) | 1.21 s / 114.4 KB | 3.66 s / 76.2 KB | 4.65 s / 75.9 KB |
+| WAV -> FLAC (level 5/5/8) | 2.04 s / 22.55 MB | 1.99 s / 22.55 MB | 3.72 s / 22.14 MB |
+| 1080p -> WebM SVT-AV1 (preset 8/6/4, crf 35) | 16.66 s / 35.88 MB | 26.27 s / 34.62 MB | 48.21 s / 32.08 MB |
+| 1080p -> MP4 h264_qsv (medium/slow/veryslow) | 3.77 s / 6.10 MB | 3.69 s / 6.10 MB | 3.74 s / 6.08 MB |
+| logs -> ZIP (deflate 5/6/9) | 4.63 s / 21.40 MB | 7.24 s / 20.77 MB | 13.92 s / 20.32 MB |
+| logs -> 7z (LZMA2 3/5/9) | 92.11 s / 19.44 MB | 160.06 s / 16.28 MB | 224.90 s / 15.60 MB |
+| logs -> tar.zst (3/9/19, threads from 10) | 1.62 s / 20.49 MB | 6.30 s / 18.95 MB | 81.47 s / 15.81 MB |
+- Rejected: JPEG q85+trellis for Smallest (0.63 MB, -63%, but softer: user wants presets to keep visual quality). AVIF effort 6 (7.87 s / 75.9 KB) and 7 (15.9 s / 77.1 KB, bigger than 5). zstd 19 single-threaded 180 s (threads: 81 s); zstd 15 threaded 15.1 s / 17.75 MB (user chose 19).
+- GPU presets in bitrate mode don't change size or time (QSV): they buy visual quality at the same size, for free. NVENC to measure on Fedora.
+- Open (not presets): 7z is slow even on Fast: 80 MB of log text 92 s (0.9 MB/s; phase 1's 229 MB of repetitive logs took 1.4 s). libarchive's 7zip writer is single-threaded LZMA2. Look at it before release (phase 7 bench).
+- SVT-AV1 preset 8 = 0.6x realtime on this synthetic, noisy clip (CPU only; GPU AV1 on Arc is the fast path).

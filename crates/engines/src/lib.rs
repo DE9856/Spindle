@@ -18,6 +18,7 @@ pub mod audio;
 mod ff;
 pub mod gpu;
 pub mod image;
+pub mod quality;
 mod readahead;
 pub mod video;
 
@@ -212,12 +213,24 @@ pub fn extract(
     archive::extract(input, detected, dest, opts, progress)
 }
 
-/// Pack `inputs` (files and folders) into one archive written to `output`.
+/// Pack `inputs` (files and folders) into one archive written to `output`, at the Fast
+/// preset's levels.
 pub fn compress(
     inputs: &[PathBuf],
     kind: ArchiveKind,
     output: Box<dyn Output>,
     progress: &mut dyn Progress,
 ) -> Result<Outcome, EngineError> {
-    archive::compress(inputs, kind, output, progress)
+    archive::compress(inputs, kind, quality::Quality::Fast, output, progress)
+}
+
+/// [`compress`] at preset `q`'s levels (`quality.rs`).
+pub fn compress_with(
+    inputs: &[PathBuf],
+    kind: ArchiveKind,
+    q: quality::Quality,
+    output: Box<dyn Output>,
+    progress: &mut dyn Progress,
+) -> Result<Outcome, EngineError> {
+    archive::compress(inputs, kind, q, output, progress)
 }

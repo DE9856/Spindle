@@ -534,11 +534,14 @@ pub(crate) fn open_decoder(
 
 /// Open the encoder for `t`, matched to the decoder's rate and channels.
 /// `global_header`: the muxer wants codec headers in extradata (MP4, MKV, ...).
+/// `level`: the encoder's `compression_level` (FLAC, from the quality preset); `None` keeps
+/// its default.
 pub(crate) fn open_encoder(
     t: &Target,
     dec: &AVCodecContext,
     hi_res: bool,
     global_header: bool,
+    level: Option<i32>,
 ) -> Result<AVCodecContext, EngineError> {
     // Encoder: by name only (see module docs).
     let enc_codec = AVCodec::find_encoder_by_name(t.encoder).ok_or_else(|| {
@@ -581,6 +584,9 @@ pub(crate) fn open_encoder(
         if t.encoder == c"flac" && hi_res {
             (*c).bits_per_raw_sample = 24;
         }
+        if let Some(l) = level {
+            (*c).compression_level = l;
+        }
     }
     if global_header {
         enc.set_flags(enc.flags | ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32);
@@ -602,6 +608,7 @@ fn encode(
     mut src: Source,
     t: &Target,
     hi_res: bool,
+    level: Option<i32>,
     output: Box<dyn Output>,
     prog: &mut Progressor,
 ) -> Result<String, EngineError> {
@@ -609,7 +616,7 @@ fn encode(
     let dec = open_decoder(&par, src.time_base)?;
     let (mut out, write_errors) = open_output(t.muxer, output)?;
     let global_header = out.oformat().flags & ffi::AVFMT_GLOBALHEADER as i32 != 0;
-    let enc = open_encoder(t, &dec, hi_res, global_header)?;
+    let enc = open_encoder(t, &dec, hi_res, global_header, level)?;
     {
         let mut st = out.new_stream();
         st.set_codecpar(enc.extract_codecpar());
@@ -656,7 +663,7 @@ pub fn convert(
     input: Box<dyn Input>,
     detected: Detected,
     target_format: Format,
-    _options: &Options,
+    options: &Options,
     output: Box<dyn Output>,
     progress: &mut dyn Progress,
 ) -> Result<Outcome, EngineError> {
@@ -675,7 +682,9 @@ pub fn convert(
         remux(src, &t, output, &mut prog)?;
         "remux".to_owned()
     } else {
-        encode(src, &t, hi_res, output, &mut prog)?
+        // Bitrates are already the quality choice; only FLAC's effort follows the preset.
+        let level = (t.encoder == c"flac").then(|| crate::quality::flac_level(crate::quality::of(options)));
+        encode(src, &t, hi_res, level, output, &mut prog)?
     };
     progress_done(&mut prog);
     Ok(Outcome { method, gpu_failed: None })

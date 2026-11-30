@@ -260,6 +260,8 @@ component ConvertPage inherits Rectangle {
     in property <[string]> all-to;
     in property <bool> can-start;
     in property <string> status;
+    // Quality preset for this batch (Fast / Balanced / Smallest); starts at the setting.
+    in-out property <int> preset;
     callback add-files();
     callback add-folder();
     callback remove-file(int);
@@ -330,6 +332,12 @@ component ConvertPage inherits Rectangle {
                 }
             }
             Button { text: "Clear"; clicked => { clear-files(); } }
+            ComboBox {
+                width: 120px;
+                model: ["Fast", "Balanced", "Smallest"];
+                current-index <=> root.preset;
+                accessible-label: "Quality";
+            }
             Button {
                 text: "Start";
                 primary: true;
@@ -436,6 +444,8 @@ export component AppWindow inherits Window {
     in property <[string]> all-to;
     in property <bool> can-start;
     in property <string> convert-status;
+    // Convert screen preset: 0 Fast, 1 Balanced, 2 Smallest.
+    in-out property <int> quality-index;
     // Folder with more than 500 files: non-empty = ask.
     in property <string> confirm-message;
     // Password for an archive: non-empty = ask.
@@ -506,6 +516,7 @@ export component AppWindow inherits Window {
             all-to: root.all-to;
             can-start: root.can-start;
             status: root.convert-status;
+            preset <=> root.quality-index;
             set-choice(i, c) => { root.set-choice(i, c); }
             set-category(i, c) => { root.set-category(i, c); }
             set-recursive(i, on) => { root.set-recursive(i, on); }

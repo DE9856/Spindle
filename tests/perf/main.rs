@@ -134,6 +134,11 @@ const BENCH_FPS: i32 = 30;
 
 /// A 1080p30 H.264 clip (OpenH264, ~8 Mbps) with moving detail, made once per run.
 fn make_1080p(path: &Path) {
+    make_1080p_secs(path, BENCH_SECONDS);
+}
+
+/// The same synthetic 1080p30 pattern, `secs` long.
+fn make_1080p_secs(path: &Path, secs: i32) {
     use rsmpeg::avcodec::{AVCodec, AVCodecContext};
     use rsmpeg::avformat::AVFormatContextOutput;
     use rsmpeg::avutil::{AVFrame, ra};
@@ -178,7 +183,7 @@ fn make_1080p(path: &Path) {
             Err(e) => panic!("{e}"),
         }
     };
-    for n in 0..BENCH_SECONDS * BENCH_FPS {
+    for n in 0..secs * BENCH_FPS {
         let mut f = AVFrame::new();
         f.set_format(ffi::AV_PIX_FMT_YUV420P);
         f.set_width(w);
@@ -264,7 +269,9 @@ fn phase3_video_encode() {
 
     // The GPU encoder `khepri info` reports (same probe + cache as the helper).
     let info = cmd(d).args(["--json", "info"]).stdout(Stdio::piped()).output().unwrap();
-    let report: khepri_core::gpu::GpuReport = serde_json::from_slice(&info.stdout).unwrap();
+    // `khepri info --json` = `{gpu, sandbox}`.
+    let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    let report: khepri_core::gpu::GpuReport = serde_json::from_value(info["gpu"].clone()).unwrap();
     let best = report.best(khepri_core::gpu::VideoCodec::H264).map(|e| e.encoder.clone());
     let mut gpu = None;
     if let Some(g) = &best {
@@ -355,5 +362,222 @@ fn phase4_sandboxed_photo_batch() {
         println!("  same with every sandbox layer off: {:.2} s (debug build)", off.as_secs_f64());
     } else {
         assert!(on < Duration::from_secs(20), "{on:?}");
+    }
+}
+
+/// One `khepri --worker` job into a fresh `.part` (the worker never creates its output; the
+/// helper normally does). Returns (wall time, output bytes, method). The output is deleted.
+fn worker_job(
+    dir: &Path,
+    op: &str,
+    inputs: &[&Path],
+    target: &str,
+    mut options: serde_json::Value,
+) -> (Duration, u64, String) {
+    use std::io::Write;
+    let part = dir.join(format!("out-{target}.part"));
+    std::fs::write(&part, b"").unwrap();
+    options["output"] = serde_json::json!(part);
+    let job = serde_json::json!({
+        "job_id": "01KGT3ST7WRKR0000000000ABC",
+        "op": op,
+        "inputs": inputs,
+        "target": target,
+        "options": options,
+    });
+    let t = Instant::now();
+    let mut child =
+        Command::new(BIN).arg("--worker").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(format!("{job}\n").as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let wall = t.elapsed();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{op} -> {target}: {text}");
+    let done: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let bytes = std::fs::metadata(&part).unwrap().len();
+    std::fs::remove_file(&part).unwrap();
+    (wall, bytes, done["method"].as_str().unwrap_or("").to_owned())
+}
+
+/// A 16-bit stereo 44.1 kHz WAV of `secs` seconds: two tones plus a little noise (music-like
+/// enough for FLAC levels to differ).
+fn make_wav(path: &Path, secs: u32) {
+    use std::f64::consts::TAU;
+    let rate = 44_100u32;
+    let n = rate * secs;
+    let mut data = Vec::with_capacity(n as usize * 4);
+    let mut seed = 0x1234_5678u32;
+    for i in 0..n {
+        let t = f64::from(i) / f64::from(rate);
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = f64::from((seed >> 16) as u16 as i16) / 32768.0 * 0.02;
+        let l = 0.4 * (TAU * 220.0 * t).sin() + 0.2 * (TAU * 331.0 * t).sin() + noise;
+        let r = 0.4 * (TAU * 277.0 * t).sin() + 0.2 * (TAU * 440.0 * t * (1.0 + 0.001 * t)).sin() + noise;
+        for v in [l, r] {
+            data.extend_from_slice(&((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+        }
+    }
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 4).to_le_bytes());
+    w.extend_from_slice(&4u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    w.extend_from_slice(&data);
+    std::fs::write(path, w).unwrap();
+}
+
+/// Log-like text, compressible but not trivially (timestamps, ids, varied messages).
+fn make_logs(dir: &Path, files: usize, bytes_each: usize) {
+    std::fs::create_dir_all(dir).unwrap();
+    let words = [
+        "GET",
+        "POST",
+        "/api/v1/jobs",
+        "/static/app.js",
+        "200",
+        "404",
+        "500",
+        "user",
+        "cache",
+        "miss",
+        "hit",
+        "khepri",
+        "worker",
+        "queued",
+        "running",
+        "done",
+        "failed",
+        "timeout",
+        "retry",
+        "ok",
+    ];
+    let mut seed = 42u64;
+    for f in 0..files {
+        let mut s = String::with_capacity(bytes_each + 200);
+        let mut line = 0u64;
+        while s.len() < bytes_each {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            line += 1;
+            s.push_str(&format!(
+                "2026-11-30T12:{:02}:{:02}.{:03}Z [{}] id={:016x} ",
+                (line / 60) % 60,
+                line % 60,
+                seed % 1000,
+                words[(seed % 5) as usize + 15],
+                seed
+            ));
+            for k in 0..(3 + seed % 6) {
+                s.push_str(words[((seed >> (k * 5)) % words.len() as u64) as usize]);
+                s.push(' ');
+            }
+            s.push_str(&format!("{}ms\n", seed % 900));
+        }
+        std::fs::write(dir.join(format!("app-{f:02}.log")), s).unwrap();
+    }
+}
+
+/// Phase 5 step 6: each quality preset (Fast / Balanced / Smallest) on one realistic input per
+/// encoder family: time and size through `khepri --worker` (the job path users get, without
+/// the sandbox). Prints a table for `perf.md`, flagging a slower preset that made a bigger
+/// file (beyond 1% noise).
+#[test]
+#[ignore = "perf: run in release with --ignored"]
+fn phase6_quality_presets() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let presets = ["fast", "balanced", "smallest"];
+
+    // A 12 MP "photo": the fixture upscaled plus grain (pure upscales compress unrealistically).
+    let photo_png = d.join("photo.png");
+    let photo_jpg = d.join("photo.jpg");
+    {
+        khepri_engines::image::init().unwrap();
+        let src = fixtures().join("images/photo.jpg");
+        let base = rs_vips::VipsImage::new_from_file(src.to_str().unwrap()).unwrap();
+        let scale = 4000.0 / f64::from(base.get_width());
+        let big = base.resize(scale).unwrap();
+        let h = big.get_height().min(3000);
+        let big = big.extract_area(0, 0, 4000, h).unwrap();
+        let noise = rs_vips::VipsImage::gaussnoise(4000, h).unwrap();
+        // Grain: (noise - 128) * 0.08 added to every band.
+        let grain = noise.linear(&[0.08], &[-128.0 * 0.08]).unwrap();
+        let img = big.add(&grain).unwrap().cast(rs_vips::enums::BandFormat::Uchar).unwrap();
+        img.pngsave(photo_png.to_str().unwrap()).unwrap();
+        img.jpegsave(photo_jpg.to_str().unwrap()).unwrap();
+    }
+    let wav = d.join("song.wav");
+    make_wav(&wav, 300);
+    let logs = d.join("logs");
+    make_logs(&logs, 8, 10_000_000);
+    let clip = d.join("clip10.mkv");
+    make_1080p_secs(&clip, 10);
+    let info = cmd(d).args(["--json", "info"]).stdout(Stdio::piped()).output().unwrap();
+    // `khepri info --json` = `{gpu, sandbox}`.
+    let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    let report: khepri_core::gpu::GpuReport = serde_json::from_value(info["gpu"].clone()).unwrap();
+    let gpu_h264 = report.best(khepri_core::gpu::VideoCodec::H264).map(|e| e.encoder.clone());
+
+    let mut cases: Vec<(&str, &str, &Path, &str, serde_json::Value)> = vec![
+        ("12 MP PNG -> JPG", "convert", &photo_png, "jpg", json!({})),
+        ("12 MP JPG -> PNG", "convert", &photo_jpg, "png", json!({})),
+        ("12 MP JPG -> WebP", "convert", &photo_jpg, "webp", json!({})),
+        ("12 MP JPG -> AVIF", "convert", &photo_jpg, "avif", json!({})),
+        ("5 min WAV -> FLAC", "convert", &wav, "flac", json!({})),
+        ("10 s 1080p -> WebM (SVT-AV1)", "convert", &clip, "webm", json!({"gpu_encoder": "none"})),
+        ("80 MB logs -> ZIP", "compress", &logs, "zip", json!({})),
+        ("80 MB logs -> 7z", "compress", &logs, "7z", json!({})),
+        ("80 MB logs -> tar.zst", "compress", &logs, "tar.zst", json!({})),
+    ];
+    match &gpu_h264 {
+        Some(g) => cases.push((
+            "10 s 1080p -> MP4 (GPU H.264)",
+            "convert",
+            &clip,
+            "mp4",
+            json!({"gpu_encoder": g, "reencode": true}),
+        )),
+        None => println!("(no H.264 GPU encoder here: GPU presets not measured)"),
+    }
+    // `KHEPRI_BENCH_ONLY=jpg,avif` runs just the cases whose label contains one of them.
+    let only: Vec<String> = std::env::var("KHEPRI_BENCH_ONLY")
+        .map(|v| v.split(',').map(|s| s.trim().to_lowercase()).collect())
+        .unwrap_or_default();
+    cases.retain(|c| only.is_empty() || only.iter().any(|o| c.0.to_lowercase().contains(o.as_str())));
+    println!("| Case | Fast | Balanced | Smallest |");
+    println!("|---|---|---|---|");
+    for (label, op, input, target, extra) in &cases {
+        let mut cells = Vec::new();
+        let mut sizes = Vec::new();
+        for p in presets {
+            let mut options = extra.clone();
+            options["quality"] = json!(p);
+            let (wall, bytes, method) = worker_job(d, op, &[*input], target, options);
+            let size = if bytes < 1_048_576 {
+                format!("{:.1} KB", bytes as f64 / 1024.0)
+            } else {
+                format!("{:.2} MB", bytes as f64 / 1_048_576.0)
+            };
+            cells.push(format!("{:.2} s / {size}", wall.as_secs_f64()));
+            sizes.push(bytes);
+            if p == "fast" {
+                eprintln!("{label}: {method}");
+            }
+        }
+        println!("| {label} | {} |", cells.join(" | "));
+        // Reported, not asserted: the table is for choosing the values.
+        if sizes.windows(2).any(|w| w[1] as f64 > w[0] as f64 * 1.01) {
+            println!("  ^ {label}: a slower preset made a bigger file {sizes:?}");
+        }
     }
 }

@@ -7,7 +7,8 @@ pub mod history;
 pub mod jobs;
 mod single;
 
-use khepri_core::protocol::{HelperMsg, JobId, JobSpec, Refusal};
+use khepri_core::protocol::{HelperMsg, JobId, JobSpec, Op, Refusal};
+use khepri_core::settings::Quality;
 use slint::winit_030::{WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -37,6 +38,10 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
 
     let ui = AppWindow::new()?;
     ui.set_version(env!("CARGO_PKG_VERSION").into());
+    // The Convert screen's preset starts at the `quality` setting.
+    let quality = khepri_platform::load_settings().0.quality;
+    let qi = Quality::ALL.iter().position(|q| *q == quality).unwrap_or(0);
+    ui.set_quality_index(i32::try_from(qi).unwrap_or(0));
     let files = Rc::new(VecModel::<FileRow>::default());
     ui.set_files(ModelRc::from(files.clone()));
     let jobs = Rc::new(VecModel::<JobRow>::default());
@@ -335,9 +340,15 @@ impl State {
 
     /// Start: send every runnable row, then clear the list (the Queue shows them now).
     fn start(&mut self, ui: &AppWindow) {
-        let requests = self.list.requests();
+        let mut requests = self.list.requests();
         if requests.is_empty() {
             return;
+        }
+        let quality = Quality::ALL.get(index(ui.get_quality_index())).copied().unwrap_or_default();
+        for job in requests.iter_mut().flat_map(|r| r.jobs.iter_mut()) {
+            if matches!(job.op, Op::Convert | Op::Compress) {
+                job.options.insert("quality".into(), quality.as_str().into());
+            }
         }
         let n: usize = requests.iter().flat_map(|r| &r.jobs).map(|j| j.inputs.len()).sum();
         for r in requests {

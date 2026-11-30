@@ -11,6 +11,7 @@ mod worker;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use khepri_core::protocol::{HelperMsg, JobId, JobSpec, Op, to_line};
+use khepri_core::settings::Quality;
 use khepri_core::{ArchiveKind, Category, Detected, Format, convert_targets, matrix::can_extract};
 use khepri_platform::capabilities;
 use report::Reporter;
@@ -97,6 +98,9 @@ enum Cmd {
         files: Vec<PathBuf>,
         #[command(flatten)]
         folder: FolderArgs,
+        /// Encoder effort: fast, balanced, smallest (default: the `quality` setting).
+        #[arg(long, value_name = "PRESET", value_parser = parse_quality)]
+        quality: Option<Quality>,
         /// Return once the jobs are queued (don't wait for them).
         #[arg(long)]
         no_wait: bool,
@@ -158,6 +162,9 @@ enum Cmd {
         to: ArchiveKind,
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+        /// Compression effort: fast, balanced, smallest (default: the `quality` setting).
+        #[arg(long, value_name = "PRESET", value_parser = parse_quality)]
+        quality: Option<Quality>,
         /// Return once the job is queued (don't wait for it).
         #[arg(long)]
         no_wait: bool,
@@ -196,6 +203,21 @@ enum Cmd {
 
 fn parse_format(s: &str) -> Result<Format, String> {
     Format::from_name(s).ok_or_else(|| format!("unknown format `{s}`"))
+}
+
+fn parse_quality(s: &str) -> Result<Quality, String> {
+    Quality::from_name(s).ok_or_else(|| format!("unknown preset `{s}` (use fast, balanced, smallest)"))
+}
+
+/// `options` plus `quality` when given (else the helper uses the setting).
+fn with_quality(
+    mut options: serde_json::Map<String, serde_json::Value>,
+    q: Option<Quality>,
+) -> serde_json::Map<String, serde_json::Value> {
+    if let Some(q) = q {
+        options.insert("quality".into(), q.as_str().into());
+    }
+    options
 }
 
 fn parse_archive(s: &str) -> Result<ArchiveKind, String> {
@@ -598,10 +620,10 @@ fn main() -> ExitCode {
     let rep = Reporter { json: cli.json };
     let no_options = serde_json::Map::new;
     let ok = match &cli.cmd {
-        Cmd::Convert { to, files, folder, no_wait } => {
+        Cmd::Convert { to, files, folder, quality, no_wait } => {
             return remote::run(
                 rep,
-                vec![spec(Op::Convert, files, Some(to.ext()), folder.options())],
+                vec![spec(Op::Convert, files, Some(to.ext()), with_quality(folder.options(), *quality))],
                 files.clone(),
                 remote::Mode::cli(*no_wait),
             );
@@ -640,10 +662,10 @@ fn main() -> ExitCode {
                 remote::Mode::cli(*no_wait),
             );
         }
-        Cmd::Compress { to, paths, no_wait } => {
+        Cmd::Compress { to, paths, quality, no_wait } => {
             return remote::run(
                 rep,
-                vec![spec(Op::Compress, paths, Some(to.ext()), no_options())],
+                vec![spec(Op::Compress, paths, Some(to.ext()), with_quality(no_options(), *quality))],
                 paths.clone(),
                 remote::Mode::cli(*no_wait),
             );

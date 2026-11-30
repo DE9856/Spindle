@@ -296,11 +296,12 @@ pub fn extract(
     })
 }
 
-/// Compress `paths` into the `.part` file `out`.
+/// Compress `paths` into the `.part` file `out` at the job's quality preset (`env`).
 pub fn compress(
     paths: &[PathBuf],
     kind: ArchiveKind,
     out: &Path,
+    env: &JobEnv,
     progress: &mut dyn Progress,
 ) -> Result<Done, Failure> {
     let start = Instant::now();
@@ -315,7 +316,8 @@ pub fn compress(
     let file = open_part(out)?;
     let (limit, _reserved) = preflight(parent_dir(out), space::Job::Compress { total: in_bytes })?;
     let writer = Box::new(LimitedOutput::new(file.try_clone()?, limit.unwrap_or(u64::MAX))?);
-    let outcome = engines::compress(paths, kind, writer, progress)?;
+    let q = engines::quality::of(&env.engine);
+    let outcome = engines::compress_with(paths, kind, q, writer, progress)?;
     let out_bytes = file.metadata()?.len();
     Ok(Done {
         output: out.to_path_buf(),
@@ -376,7 +378,7 @@ mod tests {
         let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
         let p =
             prepare(&spec(Op::Compress, &refs, Some(kind.ext()), None), None, PATH_RULES).unwrap().unwrap();
-        let r = compress(paths, kind, p.part(), &mut noop());
+        let r = compress(paths, kind, p.part(), &JobEnv::default(), &mut noop());
         finish(p, r)
     }
 
@@ -420,6 +422,7 @@ mod tests {
             std::slice::from_ref(&src),
             ArchiveKind::Zip,
             &tmp.path().join("a.zip.part"),
+            &JobEnv::default(),
             &mut noop(),
         )
         .unwrap_err();

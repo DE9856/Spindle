@@ -85,6 +85,8 @@ pub struct Config {
     pub recursive_folders: bool,
     /// Settings: extraction limits, sent to every extract job.
     pub caps: khepri_core::safety::Caps,
+    /// Settings: quality preset for jobs that don't name one (`options.quality`).
+    pub quality: khepri_core::settings::Quality,
     /// `Downloads/Khepri`: outputs go here when the source folder can't be written.
     pub fallback_dir: Option<PathBuf>,
     /// Menu requests for the same action this close together share one batch (Explorer
@@ -172,6 +174,7 @@ impl Config {
             offer: |_, _| true,
             recursive_folders: false,
             caps: khepri_core::safety::Caps::default(),
+            quality: khepri_core::settings::Quality::default(),
             fallback_dir: None,
             menu_join: Duration::from_secs(1),
             menu_gather: Duration::from_millis(400),
@@ -1096,6 +1099,12 @@ impl Helper {
         let deadline = Instant::now() + self.timeout_for(pool, bytes);
         if spec.op == Op::Extract && !spec.options.contains_key("caps") {
             spec.options.insert("caps".into(), serde_json::to_value(cfg.caps).unwrap_or_default());
+        }
+        // The preset: the job's own (app/CLI `--quality`) if valid, else the setting.
+        if matches!(spec.op, Op::Convert | Op::Compress)
+            && khepri_core::settings::Quality::of(&spec.options).is_none()
+        {
+            spec.options.insert("quality".into(), cfg.quality.as_str().into());
         }
         if spec.op == Op::Convert
             && !spec.options.contains_key("gpu_encoder")

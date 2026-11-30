@@ -73,6 +73,7 @@ pub fn run() -> ExitCode {
         }
         cfg.recursive_folders = settings.recursive_folders;
         cfg.caps = settings.extraction;
+        cfg.quality = settings.quality;
         cfg.fallback_dir = khepri_platform::downloads_dir().map(|d| d.join("Khepri"));
         cfg.history = khepri_platform::state_dir().map(|d| d.join("history.db"));
         // Debug builds: tests fake the free space (workers read the same variable).
