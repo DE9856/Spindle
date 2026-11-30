@@ -155,15 +155,15 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
         Line::Text(l) => match from_line::<ClientMsg>(&l) {
             Ok(ClientMsg::Hello { proto, client }) if proto == PROTO_VERSION => client,
             Ok(ClientMsg::Hello { proto, .. }) => {
-                reply(&HelperMsg::Error {
-                    message: format!("protocol {proto} not supported (helper speaks {PROTO_VERSION})"),
-                });
+                reply(&HelperMsg::error(format!(
+                    "protocol {proto} not supported (helper speaks {PROTO_VERSION})"
+                )));
                 drop(tx);
                 let _ = writer.await;
                 return;
             }
             _ => {
-                reply(&HelperMsg::Error { message: "first message must be hello".into() });
+                reply(&HelperMsg::error("first message must be hello"));
                 drop(tx);
                 let _ = writer.await;
                 return;
@@ -177,11 +177,11 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
         let line = match read_line(&mut reader, &mut buf).await {
             Line::Text(l) => l,
             Line::Garbage => {
-                reply(&HelperMsg::Error { message: "bad request: not UTF-8".into() });
+                reply(&HelperMsg::error("bad request: not UTF-8"));
                 continue;
             }
             Line::TooLong => {
-                reply(&HelperMsg::Error { message: format!("request longer than {MAX_LINE} bytes") });
+                reply(&HelperMsg::error(format!("request longer than {MAX_LINE} bytes")));
                 break;
             }
             Line::End => break,
@@ -192,15 +192,15 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
         let msg = match from_line::<ClientMsg>(&line) {
             Ok(m) => m,
             Err(e) => {
-                reply(&HelperMsg::Error { message: format!("bad request: {e}") });
+                reply(&HelperMsg::error(format!("bad request: {e}")));
                 continue;
             }
         };
         match msg {
-            ClientMsg::Hello { .. } => reply(&HelperMsg::Error { message: "already said hello".into() }),
+            ClientMsg::Hello { .. } => reply(&HelperMsg::error("already said hello")),
             ClientMsg::Enqueue { jobs, tag } => match helper.submit(jobs, client) {
                 Ok(s) => reply(&HelperMsg::Accepted { job_ids: s.ids, tag, inputs: s.inputs }),
-                Err(message) => reply(&HelperMsg::Error { message }),
+                Err(r) => reply(&HelperMsg::Error { message: r.message, tag, reason: r.reason }),
             },
             ClientMsg::Cancel { job_id, all } => {
                 let count = helper.cancel(job_id, all);
@@ -210,7 +210,7 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
             ClientMsg::Targets { mime, path } => {
                 match targets_for(&helper, mime.as_deref(), path.as_ref().map(|p| p.0.as_path())) {
                     Ok(targets) => reply(&HelperMsg::Targets { targets }),
-                    Err(message) => reply(&HelperMsg::Error { message }),
+                    Err(message) => reply(&HelperMsg::error(message)),
                 }
             }
             ClientMsg::Subscribe => {
@@ -229,9 +229,7 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
                                     }
                                 }
                                 Err(broadcast::error::RecvError::Lagged(n)) => {
-                                    let m = HelperMsg::Error {
-                                        message: format!("missed {n} events (client too slow)"),
-                                    };
+                                    let m = HelperMsg::error(format!("missed {n} events (client too slow)"));
                                     let _ = tx.send(to_line(&m));
                                 }
                                 Err(broadcast::error::RecvError::Closed) => return,

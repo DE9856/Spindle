@@ -257,13 +257,33 @@ pub enum HelperMsg {
     Cancelled {
         count: usize,
     },
-    /// The request itself was bad (unknown type, wrong proto, missing hello).
+    /// The request was bad (unknown type, wrong proto, missing hello) or refused (a folder
+    /// job with no files or too many). `tag` echoes a tagged `enqueue`'s tag; `reason` names
+    /// refusals a client can act on.
     Error {
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<Refusal>,
     },
 }
 
+/// Why an `enqueue` was refused, when a client can do something about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// A folder job lists more than `MAX_FOLDER_FILES` files. The app asks the user, then
+    /// resends with `options.many_files: true` (honoured for `client: app` only).
+    TooManyFiles,
+}
+
 impl HelperMsg {
+    /// A plain `error` reply (no tag, no reason).
+    pub fn error(message: impl Into<String>) -> Self {
+        HelperMsg::Error { message: message.into(), tag: None, reason: None }
+    }
+
     pub fn failed(job_id: JobId, code: ErrorCode, detail: impl Into<Option<String>>) -> Self {
         HelperMsg::Failed { job_id, code, message: code.sentence().to_owned(), detail: detail.into() }
     }
@@ -368,7 +388,13 @@ mod tests {
         round_trip(&HelperMsg::Status {
             jobs: vec![JobStatus { job_id: id, state: JobState::Queued, inputs: vec![], percent: None }],
         });
-        round_trip(&HelperMsg::Error { message: "bad".into() });
+        round_trip(&HelperMsg::error("bad"));
+        round_trip(&HelperMsg::Error {
+            message: "too many".into(),
+            tag: Some("t2".into()),
+            reason: Some(Refusal::TooManyFiles),
+        });
+        assert_eq!(to_line(&HelperMsg::error("x")), "{\"type\":\"error\",\"message\":\"x\"}\n");
         round_trip(&HelperMsg::Cancelled { count: 3 });
         round_trip(&HelperMsg::Needs { job_id: id, encode: true, duration_s: Some(1.5), out_bytes: 9 });
         let wj = WorkerJob {

@@ -574,7 +574,7 @@ fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Re
 
 /// The desktop app; a second launch hands its paths to the open window.
 fn app(paths: Vec<PathBuf>) -> ExitCode {
-    match khepri_app::run(paths) {
+    match khepri_app::run(paths, offered) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("khepri: {e}");

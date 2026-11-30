@@ -197,13 +197,13 @@ async fn targets_and_bad_input() {
 
     let mut raw = Client::connect_raw(&sock).await.unwrap();
     raw.send(&ClientMsg::Status).await.unwrap();
-    let HelperMsg::Error { message } = recv(&mut raw).await else { panic!() };
+    let HelperMsg::Error { message, .. } = recv(&mut raw).await else { panic!() };
     assert!(message.contains("hello"), "{message}");
     assert!(raw.recv().await.unwrap().is_none(), "closed after a missing hello");
 
     let mut old = Client::connect_raw(&sock).await.unwrap();
     old.send_raw(r#"{"type":"hello","proto":99,"client":"cli"}"#).await.unwrap();
-    let HelperMsg::Error { message } = recv(&mut old).await else { panic!() };
+    let HelperMsg::Error { message, .. } = recv(&mut old).await else { panic!() };
     assert!(message.contains("99"), "{message}");
 }
 
@@ -471,4 +471,230 @@ async fn app_client_keeps_helper_alive_and_restarts_it() {
         assert!(Instant::now() < deadline, "helper did not exit after the app closed");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// A one-file ZIP with legacy PKWARE encryption (ZipCrypto, stored), which libarchive reads.
+/// Built here because no fixture is encrypted (the AES tool comes in phase 10).
+fn zipcrypto(name: &str, data: &[u8], password: &str) -> Vec<u8> {
+    let table: Vec<u32> = (0..256u32)
+        .map(|n| (0..8).fold(n, |c, _| if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 }))
+        .collect();
+    let crc_byte = |crc: u32, b: u8| table[((crc ^ u32::from(b)) & 0xff) as usize] ^ (crc >> 8);
+    let crc = !data.iter().fold(!0u32, |c, b| crc_byte(c, *b));
+    let mut k = [0x1234_5678u32, 0x2345_6789, 0x3456_7890];
+    let update = |k: &mut [u32; 3], p: u8| {
+        k[0] = crc_byte(k[0], p);
+        k[1] = (k[1].wrapping_add(k[0] & 0xff)).wrapping_mul(134_775_813).wrapping_add(1);
+        k[2] = crc_byte(k[2], (k[1] >> 24) as u8);
+    };
+    for b in password.bytes() {
+        update(&mut k, b);
+    }
+    let mut header = [0x5Au8; 12];
+    header[11] = (crc >> 24) as u8; // check byte
+    let mut enc = Vec::new();
+    for p in header.iter().chain(data) {
+        let t = (k[2] | 2) & 0xffff;
+        enc.push(p ^ ((t.wrapping_mul(t ^ 1) >> 8) & 0xff) as u8);
+        update(&mut k, *p);
+    }
+    let (n, size, usize_) = (name.len() as u16, enc.len() as u32, data.len() as u32);
+    let mut z = Vec::new();
+    let common = |z: &mut Vec<u8>| {
+        // version needed, flags (encrypted), method (stored), time, date, crc, sizes, name len
+        for v in [20u16, 1, 0, 0, 0x5021] {
+            z.extend(v.to_le_bytes());
+        }
+        z.extend(crc.to_le_bytes());
+        z.extend(size.to_le_bytes());
+        z.extend(usize_.to_le_bytes());
+        z.extend(n.to_le_bytes());
+        z.extend(0u16.to_le_bytes()); // extra len
+    };
+    z.extend(0x0403_4b50u32.to_le_bytes());
+    common(&mut z);
+    z.extend(name.as_bytes());
+    z.extend(&enc);
+    let cd = z.len() as u32;
+    z.extend(0x0201_4b50u32.to_le_bytes());
+    z.extend(20u16.to_le_bytes()); // version made by
+    common(&mut z);
+    for v in [0u16, 0, 0] {
+        z.extend(v.to_le_bytes()); // comment len, disk, internal attrs
+    }
+    z.extend(0u32.to_le_bytes()); // external attrs
+    z.extend(0u32.to_le_bytes()); // local header offset
+    z.extend(name.as_bytes());
+    let cd_len = z.len() as u32 - cd;
+    z.extend(0x0605_4b50u32.to_le_bytes());
+    for v in [0u16, 0, 1, 1] {
+        z.extend(v.to_le_bytes());
+    }
+    z.extend(cd_len.to_le_bytes());
+    z.extend(cd.to_le_bytes());
+    z.extend(0u16.to_le_bytes());
+    z
+}
+
+/// Step 3 (Convert screen) end to end, without the window: rows from `convert::List`, Start's
+/// requests through the app's connection, events into `JobModel`. A mixed drop (image, audio,
+/// folder, encrypted ZIP): conversions finish, the ZIP asks for a password (wrong -> asks
+/// again on the same row, right -> extracted), and a folder over 500 files is refused until
+/// the app confirms (`many_files`, honoured for the app only).
+#[tokio::test(flavor = "multi_thread")]
+async fn app_convert_screen_requests_end_to_end() {
+    use khepri_app::client::{self, Command as AppCmd, Event};
+    use khepri_app::convert::{self as conv, List};
+    use khepri_app::jobs::{Change, JobModel};
+    use khepri_core::protocol::{JobState, Refusal};
+    use khepri_core::{Capabilities, Detected, Format};
+
+    fn every_pair(d: Detected) -> Vec<Format> {
+        khepri_core::convert_targets(d, Capabilities { office: false })
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("c.sock");
+    let _helper = start_helper(&sock, &[]);
+    let _ = connect(&sock).await;
+    let work = tmp.path().join("in");
+    std::fs::create_dir(&work).unwrap();
+    let png = png_in(&work);
+    let mp3 = work.join("tone.mp3");
+    std::fs::copy(fixtures().join("audio/tone.mp3"), &mp3).unwrap();
+    let pics = work.join("Pics");
+    std::fs::create_dir(&pics).unwrap();
+    for n in ["a.png", "b.png"] {
+        std::fs::copy(fixtures().join("images/photo.png"), pics.join(n)).unwrap();
+    }
+    let zip = work.join("secret.zip");
+    std::fs::write(&zip, zipcrypto("note.txt", b"hello from the vault\n", "open sesame")).unwrap();
+
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let ep = sock.clone();
+    let handle = client::spawn(
+        move || {
+            let ep = ep.clone();
+            async move { Client::connect(&ep, ClientKind::App).await }
+        },
+        move |e| {
+            let _ = tx.send(e);
+        },
+    )
+    .unwrap();
+
+    // The screen: add the drop, "All to JPG" (image + folder), MP3 row to WAV, Start.
+    let mut list = List::new(every_pair);
+    assert_eq!(list.add([png.clone(), mp3.clone(), pics.clone(), zip.clone()]), 4);
+    list.set_all(Format::Jpeg);
+    let wav = list.items()[1].choices().iter().position(|c| c == "WAV").unwrap();
+    list.set_choice(1, wav);
+    let requests = list.requests();
+    assert_eq!(requests.len(), 4, "jpg files, wav, extract, folder: {requests:#?}");
+    let mut model = JobModel::default();
+    for (n, r) in requests.into_iter().enumerate() {
+        let tag = format!("s{n}");
+        model.note_request(tag.clone(), r.jobs.clone());
+        assert!(handle.send(AppCmd::Enqueue { tag, jobs: r.jobs }));
+    }
+
+    // Feed events until `done(model, change)` says so.
+    let mut pump = async |model: &mut JobModel, done: &mut dyn FnMut(&JobModel, &Change) -> bool| loop {
+        let e = tokio::time::timeout(Duration::from_secs(30), events.recv())
+            .await
+            .expect("event in time")
+            .unwrap();
+        let Event::Msg(m) = e else { continue };
+        for c in model.apply(m) {
+            if done(model, &c) {
+                return c;
+            }
+        }
+    };
+    let finished = |m: &JobModel| m.jobs().iter().filter(|j| j.state.is_terminal()).count();
+
+    // 5 jobs: photo, tone, Pics/a, Pics/b, secret.zip (asks for a password).
+    let mut asked = None;
+    pump(&mut model, &mut |m, c| {
+        if let Change::NeedsPassword(i) = c {
+            asked = Some(*i);
+        }
+        asked.is_some() && m.jobs().len() == 5 && finished(m) == 5
+    })
+    .await;
+    let row = asked.unwrap();
+    let zip_job = model.jobs()[row].clone();
+    assert_eq!(zip_job.input, zip);
+    for j in model.jobs().iter().filter(|j| j.input != zip) {
+        assert_eq!(j.state, JobState::Done, "{j:?}");
+        assert!(j.output.as_ref().is_some_and(|o| o.exists()), "{j:?}");
+    }
+    let folder_jobs: Vec<_> = model.jobs().iter().filter(|j| j.input.starts_with(&pics)).collect();
+    assert_eq!(folder_jobs.len(), 2);
+    assert!(folder_jobs.iter().all(|j| j.target.as_deref() == Some("jpg") && j.spec.is_none()));
+    assert!(work.join("Pics (JPG)/a.jpg").exists());
+    assert!(work.join("photo.jpg").exists() && work.join("tone.wav").exists());
+
+    // Wrong password: asked again, same row, nothing extracted.
+    let spec = zip_job.spec.clone().expect("our extraction keeps its spec");
+    assert!(!spec.options.contains_key("password"));
+    model.note_retry("p1", spec.clone(), zip_job.id);
+    handle.send(AppCmd::Enqueue { tag: "p1".into(), jobs: vec![conv::with_password(spec.clone(), "nope")] });
+    let c = pump(&mut model, &mut |_, c| matches!(c, Change::NeedsPassword(_))).await;
+    assert_eq!(c, Change::NeedsPassword(row));
+    assert_eq!(model.jobs().len(), 5, "a retry reuses its row");
+    let again = model.jobs()[row].clone();
+    assert_ne!(again.id, zip_job.id);
+    assert!(!work.join("secret").exists() && !work.join("note.txt").exists());
+
+    // Right password: extracted (smart: the single file lands next to the archive).
+    model.note_retry("p2", spec.clone(), again.id);
+    handle.send(AppCmd::Enqueue { tag: "p2".into(), jobs: vec![conv::with_password(spec, "open sesame")] });
+    pump(&mut model, &mut |m, _| m.jobs()[row].state.is_terminal() && m.jobs()[row].id != again.id).await;
+    let done = &model.jobs()[row];
+    assert_eq!(done.state, JobState::Done, "{done:?}");
+    let out = done.output.clone().unwrap();
+    let text = if out.is_dir() { out.join("note.txt") } else { out };
+    assert_eq!(std::fs::read(text).unwrap(), b"hello from the vault\n");
+
+    // A folder over 500 files: refused with a reason the app acts on; a menu client asking
+    // for `many_files` is still refused; the app's confirmed resend is accepted.
+    let big = work.join("Big");
+    std::fs::create_dir(&big).unwrap();
+    for i in 0..=khepri_helper::folder::MAX_FOLDER_FILES {
+        std::fs::write(big.join(format!("{i}.png")), b"").unwrap();
+    }
+    let mut list = List::new(every_pair);
+    list.add([big.clone()]);
+    list.set_all(Format::Jpeg);
+    let jobs = list.requests().remove(0).jobs;
+    assert_eq!(
+        (jobs[0].target.as_deref(), jobs[0].options["contents"].as_str()),
+        (Some("jpg"), Some("image"))
+    );
+    model.note_request("big", jobs.clone());
+    handle.send(AppCmd::Enqueue { tag: "big".into(), jobs: jobs.clone() });
+    let c = pump(&mut model, &mut |_, c| matches!(c, Change::Refused { .. })).await;
+    let Change::Refused { reason, jobs: back, .. } = c else { unreachable!() };
+    assert_eq!(reason, Some(Refusal::TooManyFiles));
+    assert_eq!(back, jobs);
+    assert!(!work.join("Big (JPG)").exists(), "nothing created for a refusal");
+
+    let mut confirmed = back;
+    conv::confirm_many(&mut confirmed);
+    let mut menu = connect(&sock).await;
+    let mut as_menu = Client::connect(&sock, ClientKind::Menu).await.unwrap();
+    as_menu.send(&ClientMsg::Enqueue { jobs: confirmed.clone(), tag: None }).await.unwrap();
+    assert!(
+        matches!(recv(&mut as_menu).await, HelperMsg::Error { reason: Some(Refusal::TooManyFiles), .. }),
+        "many_files is for the app only"
+    );
+    let rows_before = model.jobs().len();
+    model.note_request("big2", confirmed.clone());
+    handle.send(AppCmd::Enqueue { tag: "big2".into(), jobs: confirmed });
+    pump(&mut model, &mut |m, _| m.jobs().len() == rows_before + khepri_helper::folder::MAX_FOLDER_FILES + 1)
+        .await;
+    // Don't convert 501 empty files: cancel them.
+    menu.send(&ClientMsg::Cancel { job_id: None, all: true }).await.unwrap();
+    drop(handle);
 }

@@ -336,13 +336,13 @@ fn probe_only(job: &JobSpec, id: JobId) -> ExitCode {
 pub fn run() -> ExitCode {
     let mut line = String::new();
     if let Err(e) = std::io::stdin().lock().read_line(&mut line) {
-        emit(&HelperMsg::Error { message: format!("worker: reading stdin: {e}") });
+        emit(&HelperMsg::error(format!("worker: reading stdin: {e}")));
         return ExitCode::from(2);
     }
     let wj: WorkerJob = match from_line(&line) {
         Ok(j) => j,
         Err(e) => {
-            emit(&HelperMsg::Error { message: format!("worker: bad job: {e}") });
+            emit(&HelperMsg::error(format!("worker: bad job: {e}")));
             return ExitCode::from(2);
         }
     };

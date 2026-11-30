@@ -105,7 +105,7 @@ pub fn run(rep: Reporter, specs: Vec<JobSpec>, labels: Vec<PathBuf>, mode: Mode)
                 Ok(Some(HelperMsg::Accepted { job_ids, tag: Some(t), inputs })) if t == tag => {
                     break (job_ids, inputs);
                 }
-                Ok(Some(HelperMsg::Error { message })) => return exit_err(&message),
+                Ok(Some(HelperMsg::Error { message, .. })) => return exit_err(&message),
                 Ok(Some(other)) => early.push(other),
                 Ok(None) => return exit_err(&"helper closed the connection"),
                 Err(e) => return exit_err(&format!("helper: {e}")),

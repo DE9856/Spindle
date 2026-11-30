@@ -6,16 +6,19 @@
 //! whose name lies. Outputs go to a new sibling folder `Name (FMT)/` that mirrors the
 //! structure (subfolders only with `recursive`).
 
-use crate::ext_format;
+use crate::{Refused, ext_format};
 use khepri_core::paths::free_path;
-use khepri_core::protocol::{JobSpec, Op, WirePath};
+use khepri_core::protocol::{JobSpec, Op, Refusal, WirePath};
 use khepri_core::{Category, Detected, Format};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// More than this many files in one action is refused until the app can ask first.
+/// More than this many files in one action is refused (menu, CLI); the app asks the user
+/// first and then sends `options.many_files` (`Refusal::TooManyFiles`).
 pub const MAX_FOLDER_FILES: usize = 500;
+/// The cap for an app request the user confirmed: still bounded (job table, history rows).
+pub const MAX_FOLDER_FILES_CONFIRMED: usize = 10_000;
 
 /// `options.contents` of a convert job: `image`, `video` or `audio`.
 pub fn parse_contents(s: &str) -> Option<Category> {
@@ -131,15 +134,17 @@ fn create_root_in(parent: &Path, dir: &Path, target: Format) -> io::Result<PathB
 }
 
 /// Expand a `convert` job with `options.contents` (inputs are folders) into one job per file.
-/// `offered(d, target)` says whether this build converts `d` to the target. Errors are one
-/// line for the user (nothing is created then).
+/// `offered(d, target)` says whether this build converts `d` to the target; more than `limit`
+/// files in all is refused (`Refusal::TooManyFiles`). Errors are one line for the user
+/// (nothing is created then).
 pub fn expand(
     spec: &JobSpec,
     category: Category,
     recursive: bool,
     fallback: Option<&Path>,
     offered: &dyn Fn(Detected, Format) -> bool,
-) -> Result<Vec<Expanded>, String> {
+    limit: usize,
+) -> Result<Vec<Expanded>, Refused> {
     let t = spec.target.as_deref().unwrap_or("");
     let target = Format::from_name(t).ok_or_else(|| format!("unknown target `{t}`"))?;
     let take = |f: Format| {
@@ -151,29 +156,30 @@ pub fn expand(
     for input in &spec.inputs {
         let dir = &input.0;
         if !dir.is_dir() {
-            return Err(format!("{} is not a folder", shown(dir)));
+            return Err(format!("{} is not a folder", shown(dir)).into());
         }
-        let files = list(dir, &take, recursive, MAX_FOLDER_FILES - total)
-            .map_err(|e| format!("can't read {}: {e}", shown(dir)))?;
+        let files = list(dir, &take, recursive, limit - total)
+            .map_err(|e| Refused::from(format!("can't read {}: {e}", shown(dir))))?;
         total += files.len();
-        if total > MAX_FOLDER_FILES {
-            return Err(format!(
-                "{} has more than {MAX_FOLDER_FILES} {} to convert; that many at once needs the Khepri app",
-                shown(dir),
-                noun(category),
-            ));
+        if total > limit {
+            let hint =
+                if limit == MAX_FOLDER_FILES { "; that many at once needs the Khepri app" } else { "" };
+            return Err(Refused {
+                message: format!("{} has more than {limit} {} to convert{hint}", shown(dir), noun(category)),
+                reason: Some(Refusal::TooManyFiles),
+            });
         }
         listed.push((dir, files));
     }
     if total == 0 {
         let names: Vec<String> = listed.iter().map(|(d, _)| shown(d)).collect();
         let what = if recursive { "" } else { " (subfolders aren't included)" };
-        return Err(format!(
+        return Err(Refused::from(format!(
             "no {} to convert to {} in {}{what}",
             noun(category),
             t.to_ascii_uppercase(),
             names.join(", ")
-        ));
+        )));
     }
     let mut out = Vec::new();
     for (dir, files) in listed {
@@ -255,7 +261,7 @@ mod tests {
         {
             touch(&d.join(f));
         }
-        let top = expand(&spec(&[&d], "jpg"), Category::Image, false, None, &all).unwrap();
+        let top = expand(&spec(&[&d], "jpg"), Category::Image, false, None, &all, MAX_FOLDER_FILES).unwrap();
         assert_eq!(top.len(), 1);
         assert_eq!(top[0].root, t.path().join("Photos (JPG)"));
         assert!(top[0].root.is_dir());
@@ -268,7 +274,7 @@ mod tests {
         );
         assert!(top[0].jobs.iter().all(|j| into(j) == top[0].root && j.target.as_deref() == Some("jpg")));
 
-        let deep = expand(&spec(&[&d], "jpg"), Category::Image, true, None, &all).unwrap();
+        let deep = expand(&spec(&[&d], "jpg"), Category::Image, true, None, &all, MAX_FOLDER_FILES).unwrap();
         assert_eq!(deep[0].root, t.path().join("Photos (JPG) (1)"), "existing output folder is not reused");
         let last = deep[0].jobs.last().unwrap();
         assert_eq!(last.inputs[0].0, d.join("sub/e.webp"));
@@ -282,20 +288,34 @@ mod tests {
         let d = t.path().join("Music");
         touch(&d.join("a.mp3"));
         touch(&d.join("sub/b.flac"));
-        let e = expand(&spec(&[&d], "mp3"), Category::Audio, false, None, &all).unwrap_err();
+        let e = expand(&spec(&[&d], "mp3"), Category::Audio, false, None, &all, MAX_FOLDER_FILES)
+            .unwrap_err()
+            .message;
         assert!(e.contains("no audio files to convert to MP3 in Music (subfolders"), "{e}");
-        let e = expand(&spec(&[&d.join("a.mp3")], "wav"), Category::Audio, false, None, &all).unwrap_err();
+        let e =
+            expand(&spec(&[&d.join("a.mp3")], "wav"), Category::Audio, false, None, &all, MAX_FOLDER_FILES)
+                .unwrap_err()
+                .message;
         assert!(e.contains("not a folder"), "{e}");
         let none = |_: Detected, _: Format| false;
-        assert!(expand(&spec(&[&d], "wav"), Category::Audio, true, None, &none).is_err(), "pair not offered");
+        assert!(
+            expand(&spec(&[&d], "wav"), Category::Audio, true, None, &none, MAX_FOLDER_FILES).is_err(),
+            "pair not offered"
+        );
 
         let big = t.path().join("Big");
         fs::create_dir(&big).unwrap();
         for i in 0..=MAX_FOLDER_FILES {
             fs::write(big.join(format!("{i}.png")), b"x").unwrap();
         }
-        let e = expand(&spec(&[&big], "jpg"), Category::Image, false, None, &all).unwrap_err();
-        assert!(e.contains("more than 500 images"), "{e}");
+        let e =
+            expand(&spec(&[&big], "jpg"), Category::Image, false, None, &all, MAX_FOLDER_FILES).unwrap_err();
+        assert!(e.message.contains("more than 500 images"), "{}", e.message);
+        assert_eq!(e.reason, Some(Refusal::TooManyFiles));
+        let ok =
+            expand(&spec(&[&big], "jpg"), Category::Image, false, None, &all, MAX_FOLDER_FILES + 1).unwrap();
+        assert_eq!(ok[0].jobs.len(), MAX_FOLDER_FILES + 1, "a confirmed request takes them all");
+        fs::remove_dir(&ok[0].root).unwrap();
         let mut left: Vec<_> = fs::read_dir(t.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         left.sort();
         assert_eq!(left, ["Big", "Music"], "no output folder created");

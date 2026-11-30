@@ -188,8 +188,9 @@ impl Config {
     }
 }
 
-/// Format guessed from a file name, for scheduling and estimates only (never opened here).
-pub(crate) fn ext_format(p: &Path) -> Option<Format> {
+/// Format guessed from a file name, for scheduling, estimates and the app's target lists only
+/// (never opened here; the worker detects by content).
+pub fn ext_format(p: &Path) -> Option<Format> {
     let name = p.file_name()?.to_str()?.to_ascii_lowercase();
     for double in ["tar.gz", "tar.bz2", "tar.xz", "tar.zst"] {
         if name.ends_with(double) {
@@ -525,13 +526,13 @@ impl Helper {
     /// file of a folder job) and inputs. Jobs from the menu or the app notify (`CLAUDE.md`);
     /// the CLI prints instead. A folder job that can't run (no files, too many) refuses the
     /// whole request with a one-line reason. Must be called from inside a tokio runtime.
-    pub fn submit(&self, specs: Vec<JobSpec>, client: ClientKind) -> Result<Submitted, String> {
+    pub fn submit(&self, specs: Vec<JobSpec>, client: ClientKind) -> Result<Submitted, Refused> {
         let first = specs.first().map(|s| (s.op, s.target.clone()));
         let notify = client != ClientKind::Cli && self.inner.cfg.notify != Notify::Off;
         if client == ClientKind::Menu && !specs.is_empty() && specs.iter().all(|s| s.op == Op::Compress) {
             return Ok(self.gather_compress(specs, notify));
         }
-        let (specs, roots) = self.expand_folders(specs)?;
+        let (specs, roots) = self.expand_folders(specs, client)?;
         let batch: Vec<(JobId, JobSpec, Pool, u64)> = specs
             .into_iter()
             .flat_map(split)
@@ -836,8 +837,14 @@ impl Helper {
         answer
     }
 
-    /// Replace folder jobs (`convert` with `options.contents`) by one job per file.
-    fn expand_folders(&self, specs: Vec<JobSpec>) -> Result<(Vec<JobSpec>, Vec<PathBuf>), String> {
+    /// Replace folder jobs (`convert` with `options.contents`) by one job per file. Over
+    /// `MAX_FOLDER_FILES` is refused, except an app job with `options.many_files` (the user
+    /// confirmed), which goes up to `MAX_FOLDER_FILES_CONFIRMED`.
+    fn expand_folders(
+        &self,
+        specs: Vec<JobSpec>,
+        client: ClientKind,
+    ) -> Result<(Vec<JobSpec>, Vec<PathBuf>), Refused> {
         let mut out = Vec::with_capacity(specs.len());
         let mut roots = Vec::new();
         let offered = |d, t| self.targets(d).contains(&t);
@@ -847,14 +854,18 @@ impl Helper {
                 out.push(spec);
                 continue;
             };
-            let category = folder::parse_contents(c).ok_or_else(|| format!("unknown contents `{c}`"))?;
+            let category =
+                folder::parse_contents(c).ok_or_else(|| Refused::from(format!("unknown contents `{c}`")))?;
             let recursive = spec
                 .options
                 .get("recursive")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(self.inner.cfg.recursive_folders);
             let fallback = self.inner.cfg.fallback_dir.as_deref();
-            match folder::expand(&spec, category, recursive, fallback, &offered) {
+            let confirmed = client == ClientKind::App
+                && spec.options.get("many_files").and_then(|v| v.as_bool()).unwrap_or(false);
+            let limit = if confirmed { folder::MAX_FOLDER_FILES_CONFIRMED } else { folder::MAX_FOLDER_FILES };
+            match folder::expand(&spec, category, recursive, fallback, &offered, limit) {
                 Ok(expanded) => {
                     for e in expanded {
                         out.extend(e.jobs);
@@ -1281,6 +1292,20 @@ impl Helper {
         if tokio::time::timeout(self.inner.cfg.stop_grace, child.wait()).await.is_err() {
             let _ = child.kill().await;
         }
+    }
+}
+
+/// Why `submit` refused a whole request: one line for the user, plus a reason a client can
+/// act on (`Refusal::TooManyFiles`: the app asks, then resends with `options.many_files`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refused {
+    pub message: String,
+    pub reason: Option<khepri_core::protocol::Refusal>,
+}
+
+impl From<String> for Refused {
+    fn from(message: String) -> Self {
+        Refused { message, reason: None }
     }
 }
 

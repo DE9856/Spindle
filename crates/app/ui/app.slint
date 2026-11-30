@@ -1,9 +1,19 @@
-// Khepri desktop app (CLAUDE.md "Desktop app (Slint)"). Phase 5 step 1: skeleton.
-import { Button, ListView, Palette, AboutSlint, ScrollView, ProgressIndicator } from "std-widgets.slint";
+// Khepri desktop app (CLAUDE.md "Desktop app (Slint)").
+import { Button, ListView, Palette, AboutSlint, ScrollView, ProgressIndicator, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
 
 export struct FileRow {
     name: string,
     path: string,
+    // "PNG image", "Folder", "Unsupported file type".
+    kind: string,
+    folder: bool,
+    // Main dropdown: actions (file) or targets of the chosen category (folder); empty = nothing to do.
+    choices: [string],
+    choice: int,
+    // Folder only: "All images", "All videos", "All audio".
+    categories: [string],
+    category: int,
+    recursive: bool,
 }
 
 export struct JobRow {
@@ -108,10 +118,20 @@ component Placeholder inherits Rectangle {
 component ConvertPage inherits Rectangle {
     in property <[FileRow]> files;
     in property <bool> drop-hover;
+    // "All to" dropdown: first entry is the prompt; empty = hidden.
+    in property <[string]> all-to;
+    in property <bool> can-start;
+    in property <string> status;
     callback add-files();
     callback add-folder();
     callback remove-file(int);
     callback clear-files();
+    callback set-choice(int, int);
+    callback set-category(int, int);
+    callback set-recursive(int, bool);
+    callback set-all(int);
+    callback start-jobs();
+    callback show-queue();
 
     VerticalLayout {
         padding: 20px;
@@ -142,18 +162,47 @@ component ConvertPage inherits Rectangle {
                 }
             }
         }
+        if status != "": HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: status;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                color: Palette.foreground.transparentize(0.3);
+            }
+            Button { text: "Show queue"; clicked => { show-queue(); } }
+        }
         if files.length > 0: HorizontalLayout {
+            spacing: 8px;
             Text {
                 text: files.length == 1 ? "1 item" : "\{files.length} items";
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
+            if all-to.length > 1: all := ComboBox {
+                model: all-to;
+                current-index: 0;
+                accessible-label: "Convert all to";
+                selected => {
+                    if self.current-index > 0 {
+                        set-all(self.current-index - 1);
+                        self.current-index = 0;
+                    }
+                }
+            }
             Button { text: "Clear"; clicked => { clear-files(); } }
+            Button {
+                text: "Start";
+                primary: true;
+                enabled: can-start;
+                clicked => { start-jobs(); }
+            }
         }
         if files.length > 0: ListView {
             vertical-stretch: 1;
             for row[i] in files: Rectangle {
-                height: 44px;
+                height: 52px;
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 20px; // clear of the ListView scrollbar
@@ -163,20 +212,74 @@ component ConvertPage inherits Rectangle {
                         horizontal-stretch: 1;
                         Text { text: row.name; overflow: elide; }
                         Text {
-                            text: row.path;
+                            text: row.kind + " · " + row.path;
                             overflow: elide;
                             font-size: 11px;
-                            color: Palette.foreground.transparentize(0.45);
+                            color: row.choices.length == 0 ? #d13438 : Palette.foreground.transparentize(0.45);
                         }
                     }
-                    Button {
-                        text: "Remove";
-                        accessible-label: "Remove " + row.name;
-                        clicked => { remove-file(i); }
+                    if row.folder: VerticalLayout {
+                        alignment: center;
+                        ComboBox {
+                            width: 130px;
+                            model: row.categories;
+                            current-index: row.category;
+                            accessible-label: "What to convert in " + row.name;
+                            selected => { set-category(i, self.current-index); }
+                        }
+                    }
+                    if row.choices.length > 0: VerticalLayout {
+                        alignment: center;
+                        ComboBox {
+                            width: 150px;
+                            model: row.choices;
+                            current-index: row.choice;
+                            accessible-label: (row.folder ? "Convert contents of " : "Convert ") + row.name + " to";
+                            selected => { set-choice(i, self.current-index); }
+                        }
+                    }
+                    if row.folder: CheckBox {
+                        text: "Subfolders";
+                        checked: row.recursive;
+                        toggled => { set-recursive(i, self.checked); }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Remove";
+                            accessible-label: "Remove " + row.name;
+                            clicked => { remove-file(i); }
+                        }
                     }
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
             }
+        }
+    }
+}
+
+// A modal card over the whole window (Slint has no native dialogs).
+component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <string> message;
+    width: 100%;
+    height: 100%;
+    background: #00000080;
+    // Swallow clicks on the dimmed area.
+    TouchArea { }
+    Rectangle {
+        width: min(440px, root.width - 40px);
+        height: card.preferred-height;
+        border-radius: 8px;
+        background: Palette.background;
+        border-width: 1px;
+        border-color: Palette.border;
+        card := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Text { text: title; font-size: 16px; font-weight: 600; wrap: word-wrap; }
+            Text { text: message; wrap: word-wrap; }
+            @children
         }
     }
 }
@@ -192,6 +295,14 @@ export component AppWindow inherits Window {
     in property <string> version;
     in property <[FileRow]> files;
     in property <bool> drop-hover;
+    in property <[string]> all-to;
+    in property <bool> can-start;
+    in property <string> convert-status;
+    // Folder with more than 500 files: non-empty = ask.
+    in property <string> confirm-message;
+    // Password for an archive: non-empty = ask.
+    in property <string> password-message;
+    in property <bool> password-retry;
     in property <[JobRow]> jobs;
     in property <string> helper-status;
     in-out property <int> page: 0;
@@ -199,6 +310,14 @@ export component AppWindow inherits Window {
     callback add-folder();
     callback remove-file(int);
     callback clear-files();
+    callback set-choice(int, int);
+    callback set-category(int, int);
+    callback set-recursive(int, bool);
+    callback set-all(int);
+    callback start-jobs();
+    callback confirm-many(bool);
+    callback password-entered(string);
+    callback password-cancelled();
 
     HorizontalLayout {
         Rectangle {
@@ -228,6 +347,15 @@ export component AppWindow inherits Window {
             add-folder => { root.add-folder(); }
             remove-file(i) => { root.remove-file(i); }
             clear-files => { root.clear-files(); }
+            all-to: root.all-to;
+            can-start: root.can-start;
+            status: root.convert-status;
+            set-choice(i, c) => { root.set-choice(i, c); }
+            set-category(i, c) => { root.set-category(i, c); }
+            set-recursive(i, on) => { root.set-recursive(i, on); }
+            set-all(t) => { root.set-all(t); }
+            start-jobs => { root.start-jobs(); }
+            show-queue => { root.page = 1; }
         }
         if page == 1: QueuePage { jobs: root.jobs; helper-status: root.helper-status; }
         if page == 2: Placeholder { title: "History"; note: "Past conversions appear here."; }
@@ -241,6 +369,35 @@ export component AppWindow inherits Window {
                 Text { text: "Local file converter and archive tool. No uploads, no telemetry."; wrap: word-wrap; }
                 AboutSlint { }
             }
+        }
+    }
+
+    if confirm-message != "": Dialog {
+        title: "Convert all of them?";
+        message: confirm-message;
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: "Cancel"; clicked => { root.confirm-many(false); } }
+            Button { text: "Convert all"; primary: true; clicked => { root.confirm-many(true); } }
+        }
+    }
+    if password-message != "": Dialog {
+        title: "Password needed";
+        message: password-message;
+        if password-retry: Text { text: "That password didn't work. Try again."; color: #d13438; }
+        pw := LineEdit {
+            input-type: password;
+            placeholder-text: "Password";
+            accessible-label: "Archive password";
+            accepted(text) => { root.password-entered(text); }
+            init => { self.focus(); }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: "Cancel"; clicked => { root.password-cancelled(); } }
+            Button { text: "Extract"; primary: true; enabled: pw.text != ""; clicked => { root.password-entered(pw.text); } }
         }
     }
 }

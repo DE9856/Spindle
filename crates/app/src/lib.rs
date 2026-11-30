@@ -1,15 +1,17 @@
 //! Khepri desktop app (Slint), `CLAUDE.md` "Desktop app (Slint)". The app is just another
 //! helper client: no parsing or file writing here (Hard rules), only `settings.json` later.
-//! Phase 5 step 1: window skeleton + spikes (file drop, picker, theme, single instance).
 
 pub mod client;
+pub mod convert;
 pub mod jobs;
 mod single;
 
+use khepri_core::protocol::{JobId, JobSpec, Refusal};
 use slint::winit_030::{WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 slint::include_modules!();
@@ -23,8 +25,9 @@ pub enum AppError {
 }
 
 /// Open the window with `paths` added, or hand them to the window that's already open
-/// (single instance: that one comes to the front and this returns at once).
-pub fn run(paths: Vec<PathBuf>) -> Result<(), AppError> {
+/// (single instance: that one comes to the front and this returns at once). `offer` lists
+/// the conversion targets this build produces (the binary's engines).
+pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
     let listener = match single::claim(&paths)? {
         single::Claim::Forwarded => return Ok(()),
         single::Claim::First(l) => l,
@@ -35,21 +38,96 @@ pub fn run(paths: Vec<PathBuf>) -> Result<(), AppError> {
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     let files = Rc::new(VecModel::<FileRow>::default());
     ui.set_files(ModelRc::from(files.clone()));
-    add_paths(&files, paths);
+    let jobs = Rc::new(VecModel::<JobRow>::default());
+    ui.set_jobs(ModelRc::from(jobs.clone()));
+
+    // Connect to the helper (starting it if needed) and keep the job list live.
+    let weak = ui.as_weak();
+    let helper = client::spawn(client::connect_helper, move |event| {
+        let _ = weak.upgrade_in_event_loop(move |ui| on_helper_event(&ui, event));
+    })?;
+    STATE.with(|s| {
+        *s.borrow_mut() = Some(State {
+            list: convert::List::new(offer),
+            files,
+            model: jobs::JobModel::default(),
+            jobs,
+            helper,
+            next_tag: 0,
+            all_to: Vec::new(),
+            confirms: VecDeque::new(),
+            passwords: VecDeque::new(),
+            password_sent: HashSet::new(),
+        })
+    });
+    with_state(|s| {
+        s.list.add(paths);
+        s.refresh_files(&ui);
+    });
 
     ui.on_remove_file({
-        let files = files.clone();
-        move |i| {
-            if let Ok(i) = usize::try_from(i)
-                && i < files.row_count()
-            {
-                files.remove(i);
+        let ui = ui.as_weak();
+        move |i| edit_list(&ui, |l| l.remove(index(i)))
+    });
+    ui.on_clear_files({
+        let ui = ui.as_weak();
+        move || edit_list(&ui, convert::List::clear)
+    });
+    ui.on_set_choice({
+        let ui = ui.as_weak();
+        move |i, c| edit_row(&ui, index(i), |l| l.set_choice(index(i), index(c)))
+    });
+    ui.on_set_category({
+        let ui = ui.as_weak();
+        move |i, c| edit_row(&ui, index(i), |l| l.set_category(index(i), index(c)))
+    });
+    ui.on_set_recursive({
+        let ui = ui.as_weak();
+        move |i, on| edit_row(&ui, index(i), |l| l.set_recursive(index(i), on))
+    });
+    ui.on_set_all({
+        let ui = ui.as_weak();
+        move |t| {
+            let Some(ui) = ui.upgrade() else { return };
+            with_state(|s| {
+                if let Some(target) = s.all_to.get(index(t)).copied() {
+                    s.list.set_all(target);
+                    s.refresh_files(&ui);
+                }
+            });
+        }
+    });
+    ui.on_start_jobs({
+        let ui = ui.as_weak();
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                with_state(|s| s.start(&ui));
             }
         }
     });
-    ui.on_clear_files({
-        let files = files.clone();
-        move || files.clear()
+    ui.on_confirm_many({
+        let ui = ui.as_weak();
+        move |yes| {
+            if let Some(ui) = ui.upgrade() {
+                with_state(|s| s.answer_confirm(&ui, yes));
+            }
+        }
+    });
+    ui.on_password_entered({
+        let ui = ui.as_weak();
+        move |pw| {
+            if let Some(ui) = ui.upgrade() {
+                with_state(|s| s.answer_password(&ui, Some(pw.as_str())));
+            }
+        }
+    });
+    ui.on_password_cancelled({
+        let ui = ui.as_weak();
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                with_state(|s| s.answer_password(&ui, None));
+            }
+        }
     });
     ui.on_add_files({
         let ui = ui.as_weak();
@@ -64,7 +142,6 @@ pub fn run(paths: Vec<PathBuf>) -> Result<(), AppError> {
     // arrive over X11 (`select_backend`); winit 0.30 has no Wayland drag and drop.
     ui.window().on_winit_window_event({
         let ui = ui.as_weak();
-        let files = files.clone();
         move |_, event| {
             let Some(ui) = ui.upgrade() else { return slint::winit_030::EventResult::Propagate };
             match event {
@@ -73,7 +150,7 @@ pub fn run(paths: Vec<PathBuf>) -> Result<(), AppError> {
                 winit::event::WindowEvent::DroppedFile(p) => {
                     ui.set_drop_hover(false);
                     ui.set_page(0);
-                    add_paths(&files, [p.clone()]);
+                    add_paths(&ui, vec![p.clone()]);
                 }
                 _ => {}
             }
@@ -81,48 +158,188 @@ pub fn run(paths: Vec<PathBuf>) -> Result<(), AppError> {
         }
     });
 
-    // Connect to the helper (starting it if needed) and keep the job list live.
-    JOBS.with(|j| {
-        let rows = Rc::new(VecModel::<JobRow>::default());
-        ui.set_jobs(ModelRc::from(rows.clone()));
-        *j.borrow_mut() = Some(Jobs { model: jobs::JobModel::default(), rows });
-    });
-    let weak = ui.as_weak();
-    let _helper = client::spawn(client::connect_helper, move |event| {
-        let _ = weak.upgrade_in_event_loop(move |ui| on_helper_event(&ui, event));
-    })?;
-
     single::serve(listener, {
         let ui = ui.as_weak();
         move |paths| {
             let _ = ui.upgrade_in_event_loop(move |ui| {
                 ui.set_page(0);
-                if let Some(files) = ui.get_files().as_any().downcast_ref::<VecModel<FileRow>>() {
-                    add_paths(files, paths);
-                }
+                add_paths(&ui, paths);
                 raise(&ui);
             });
         }
     });
 
     ui.run()?;
+    // Dropping the state drops the helper handle: the connection closes (jobs keep running).
+    STATE.with(|s| s.borrow_mut().take());
     Ok(())
 }
 
-/// The job list, owned by the UI thread (Slint models aren't `Send`).
-struct Jobs {
+/// Everything the UI thread owns (Slint models aren't `Send`).
+struct State {
+    list: convert::List,
+    files: Rc<VecModel<FileRow>>,
     model: jobs::JobModel,
-    rows: Rc<VecModel<JobRow>>,
+    jobs: Rc<VecModel<JobRow>>,
+    helper: client::Handle,
+    next_tag: u64,
+    /// Targets behind the "All to" dropdown entries (after its prompt).
+    all_to: Vec<khepri_core::Format>,
+    /// Folder requests refused for too many files, waiting for the user's answer (front shown).
+    confirms: VecDeque<Vec<JobSpec>>,
+    /// Extractions waiting for a password (front shown).
+    passwords: VecDeque<JobId>,
+    /// Archives we already sent a password for: asking again means it was wrong.
+    password_sent: HashSet<PathBuf>,
 }
 
 thread_local! {
-    static JOBS: RefCell<Option<Jobs>> = const { RefCell::new(None) };
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+fn with_state(f: impl FnOnce(&mut State)) {
+    STATE.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            f(s);
+        }
+    });
+}
+
+fn index(i: i32) -> usize {
+    usize::try_from(i).unwrap_or(usize::MAX)
+}
+
+/// Add/remove/clear: the row set changes, so rebuild.
+fn edit_list(ui: &slint::Weak<AppWindow>, f: impl FnOnce(&mut convert::List)) {
+    let Some(ui) = ui.upgrade() else { return };
+    with_state(|s| {
+        f(&mut s.list);
+        s.refresh_files(&ui);
+    });
+}
+
+/// A choice in one row: update that row (rebuilding would reset the list's scroll and the
+/// open dropdown) and the "All to" list.
+fn edit_row(ui: &slint::Weak<AppWindow>, i: usize, f: impl FnOnce(&mut convert::List)) {
+    let Some(ui) = ui.upgrade() else { return };
+    with_state(|s| {
+        f(&mut s.list);
+        if let Some(item) = s.list.items().get(i)
+            && i < s.files.row_count()
+        {
+            s.files.set_row_data(i, file_row(item));
+        }
+        s.refresh_all_to(&ui);
+    });
+}
+
+fn add_paths(ui: &AppWindow, paths: Vec<PathBuf>) {
+    with_state(|s| {
+        if s.list.add(paths) > 0 {
+            s.refresh_files(ui);
+        }
+    });
+}
+
+impl State {
+    fn refresh_files(&mut self, ui: &AppWindow) {
+        let rows: Vec<FileRow> = self.list.items().iter().map(file_row).collect();
+        self.files.set_vec(rows);
+        self.refresh_all_to(ui);
+    }
+
+    fn refresh_all_to(&mut self, ui: &AppWindow) {
+        self.all_to = self.list.common_targets();
+        let mut labels: Vec<SharedString> = vec!["All to…".into()];
+        labels.extend(self.all_to.iter().map(|t| SharedString::from(t.ext().to_ascii_uppercase())));
+        if self.all_to.is_empty() {
+            labels.clear();
+        }
+        ui.set_all_to(ModelRc::new(VecModel::from(labels)));
+        ui.set_can_start(self.list.items().iter().any(convert::Item::runnable));
+    }
+
+    fn tag(&mut self) -> String {
+        self.next_tag += 1;
+        format!("app-{}", self.next_tag)
+    }
+
+    fn send(&mut self, jobs: Vec<JobSpec>) {
+        let tag = self.tag();
+        self.model.note_request(tag.clone(), jobs.clone());
+        self.helper.send(client::Command::Enqueue { tag, jobs });
+    }
+
+    /// Start: send every runnable row, then clear the list (the Queue shows them now).
+    fn start(&mut self, ui: &AppWindow) {
+        let requests = self.list.requests();
+        if requests.is_empty() {
+            return;
+        }
+        let n: usize = requests.iter().flat_map(|r| &r.jobs).map(|j| j.inputs.len()).sum();
+        for r in requests {
+            self.send(r.jobs);
+        }
+        let skipped = self.list.items().iter().filter(|i| !i.runnable()).count();
+        self.list.clear();
+        self.refresh_files(ui);
+        let mut status = if n == 1 {
+            "Added 1 item to the queue.".to_owned()
+        } else {
+            format!("Added {n} items to the queue.")
+        };
+        if skipped > 0 {
+            status.push_str(&format!(" Skipped {skipped} unsupported."));
+        }
+        ui.set_convert_status(status.into());
+    }
+
+    fn answer_confirm(&mut self, ui: &AppWindow, yes: bool) {
+        if let Some(mut jobs) = self.confirms.pop_front()
+            && yes
+        {
+            convert::confirm_many(&mut jobs);
+            self.send(jobs);
+        }
+        self.show_next_confirm(ui);
+    }
+
+    fn show_next_confirm(&self, ui: &AppWindow) {
+        let msg = self.confirms.front().map(|jobs| confirm_text(jobs)).unwrap_or_default();
+        ui.set_confirm_message(msg.into());
+    }
+
+    fn answer_password(&mut self, ui: &AppWindow, password: Option<&str>) {
+        if let Some(id) = self.passwords.pop_front()
+            && let Some(pw) = password
+            && let Some(job) = self.model.get(id)
+            && let Some(spec) = job.spec.clone()
+        {
+            self.password_sent.insert(job.input.clone());
+            let tag = self.tag();
+            self.model.note_retry(tag.clone(), spec.clone(), id);
+            let jobs = vec![convert::with_password(spec, pw)];
+            self.helper.send(client::Command::Enqueue { tag, jobs });
+        }
+        self.show_next_password(ui);
+    }
+
+    fn show_next_password(&self, ui: &AppWindow) {
+        let job = self.passwords.front().and_then(|id| self.model.get(*id));
+        let (msg, retry) = match job {
+            Some(j) => (
+                format!("“{}” is password-protected. Enter its password to extract it.", file_name(&j.input)),
+                self.password_sent.contains(&j.input),
+            ),
+            None => (String::new(), false),
+        };
+        ui.set_password_message(msg.into());
+        ui.set_password_retry(retry);
+    }
 }
 
 fn on_helper_event(ui: &AppWindow, event: client::Event) {
-    JOBS.with(|j| {
-        let mut j = j.borrow_mut();
-        let Some(Jobs { model, rows }) = j.as_mut() else { return };
+    with_state(|s| {
         let changes = match event {
             client::Event::Connected => {
                 ui.set_helper_status(SharedString::new());
@@ -132,24 +349,96 @@ fn on_helper_event(ui: &AppWindow, event: client::Event) {
                 ui.set_helper_status(
                     format!("Khepri's background helper stopped ({why}). Restarting it…").into(),
                 );
-                model.helper_lost()
+                s.model.helper_lost()
             }
-            client::Event::Msg(m) => model.apply(m),
+            client::Event::Msg(m) => s.model.apply(m),
         };
         for c in changes {
             match c {
                 jobs::Change::Added(i) | jobs::Change::Updated(i) => {
-                    let row = job_row(&model.jobs()[i]);
-                    if i < rows.row_count() {
-                        rows.set_row_data(i, row);
+                    let row = job_row(&s.model.jobs()[i]);
+                    if i < s.jobs.row_count() {
+                        s.jobs.set_row_data(i, row);
                     } else {
-                        rows.push(row);
+                        s.jobs.push(row);
+                    }
+                }
+                jobs::Change::Removed(i) => {
+                    if i < s.jobs.row_count() {
+                        s.jobs.remove(i);
                     }
                 }
                 jobs::Change::Error(e) => ui.set_helper_status(e.into()),
+                jobs::Change::Refused { reason: Some(Refusal::TooManyFiles), jobs, .. } => {
+                    s.confirms.push_back(jobs);
+                    if s.confirms.len() == 1 {
+                        s.show_next_confirm(ui);
+                    }
+                }
+                jobs::Change::Refused { message, .. } => {
+                    ui.set_convert_status(sentence(&message).into());
+                }
+                jobs::Change::NeedsPassword(i) => {
+                    let id = s.model.jobs()[i].id;
+                    if !s.passwords.contains(&id) {
+                        s.passwords.push_back(id);
+                        if s.passwords.len() == 1 {
+                            s.show_next_password(ui);
+                        }
+                    }
+                }
             }
         }
     });
+}
+
+/// "Photos has more than 500 images to convert. Convert all of them?"
+fn confirm_text(jobs: &[JobSpec]) -> String {
+    let what = match jobs.first().and_then(|j| j.options.get("contents")).and_then(|v| v.as_str()) {
+        Some("image") => "images",
+        Some("video") => "videos",
+        _ => "audio files",
+    };
+    let folder = jobs.first().and_then(|j| j.inputs.first()).map(|p| file_name(&p.0)).unwrap_or_default();
+    format!(
+        "“{folder}” has more than {} {what} to convert. Convert all of them (up to {})? They are queued one by one; you can cancel them in Queue.",
+        khepri_helper::folder::MAX_FOLDER_FILES,
+        khepri_helper::folder::MAX_FOLDER_FILES_CONFIRMED,
+    )
+}
+
+/// The helper's one-line refusals start lower-case ("no images to convert ..."): capitalise.
+fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect::<String>() + if s.ends_with('.') { "" } else { "." },
+        None => String::new(),
+    }
+}
+
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.to_string_lossy().into_owned())
+}
+
+fn file_row(it: &convert::Item) -> FileRow {
+    let strings = |v: Vec<String>| {
+        ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()))
+    };
+    FileRow {
+        name: it.name().into(),
+        // Display only: the real `PathBuf` stays in `convert::List` (paths stay `OsString`
+        // end to end; this lossy string never goes back to the helper).
+        path: it.path.to_string_lossy().as_ref().into(),
+        kind: it.kind_label().into(),
+        folder: it.is_folder(),
+        choices: strings(it.choices()),
+        choice: i32::try_from(it.choice).unwrap_or(0),
+        categories: strings(it.categories()),
+        category: i32::try_from(it.category).unwrap_or(0),
+        recursive: it.recursive,
+    }
 }
 
 fn job_row(job: &jobs::Job) -> JobRow {
@@ -163,9 +452,14 @@ fn job_row(job: &jobs::Job) -> JobRow {
         JobState::Running | JobState::Finalizing => job.percent.map_or(-1.0, |p| (p / 100.0).clamp(0.0, 1.0)),
         _ => -1.0,
     };
+    let target = match (&job.target, &job.spec) {
+        (Some(t), _) => t.to_uppercase(),
+        (None, Some(s)) if s.op == khepri_core::protocol::Op::Extract => "Extract".into(),
+        _ => String::new(),
+    };
     JobRow {
         name: name.into(),
-        target: job.target.as_deref().unwrap_or_default().to_uppercase().into(),
+        target: target.into(),
         summary: jobs::summary(job).into(),
         progress,
         failed: job.state == JobState::Failed,
@@ -182,7 +476,8 @@ fn select_backend() -> Result<(), slint::PlatformError> {
             use winit::platform::x11::EventLoopBuilderExtX11;
             // winit always gives an X11 window an XIM input context, even with IME off, and
             // IBus (`ibus-x11`) then draws an empty, see-through preedit box over the window.
-            // No text field needs IME yet, so XIM stays off unless `KHEPRI_APP_IME=1`.
+            // The only text field (archive password) needs no IME, so XIM stays off unless
+            // `KHEPRI_APP_IME=1`.
             if std::env::var_os("KHEPRI_APP_IME").is_none() {
                 // SAFETY: called from `run` before the event loop, the IPC thread or the
                 // single-instance thread exist: no other thread reads the environment.
@@ -218,29 +513,6 @@ fn pick(ui: slint::Weak<AppWindow>, folders: bool) {
             dialog.set_title("Add files").pick_files()
         };
         let Some(paths) = picked.filter(|p| !p.is_empty()) else { return };
-        let _ = ui.upgrade_in_event_loop(move |ui| {
-            if let Some(files) = ui.get_files().as_any().downcast_ref::<VecModel<FileRow>>() {
-                add_paths(files, paths);
-            }
-        });
+        let _ = ui.upgrade_in_event_loop(move |ui| add_paths(&ui, paths));
     });
-}
-
-/// Add paths not already listed (same path twice = once).
-fn add_paths(files: &VecModel<FileRow>, paths: impl IntoIterator<Item = PathBuf>) {
-    for p in paths {
-        let path = display(&p);
-        if files.iter().any(|r| r.path == path) {
-            continue;
-        }
-        let name =
-            p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
-        files.push(FileRow { name: name.into(), path });
-    }
-}
-
-/// For display only: the real `PathBuf` is kept separately from step 3 (paths stay
-/// `OsString` end to end; this lossy string never goes back to the helper).
-fn display(p: &Path) -> SharedString {
-    p.to_string_lossy().as_ref().into()
 }

@@ -2,7 +2,7 @@
 //! on its own). `apply` returns which rows changed so the Slint model updates only those.
 
 use khepri_core::ErrorCode;
-use khepri_core::protocol::{HelperMsg, JobId, JobSpec, JobState, JobStatus};
+use khepri_core::protocol::{HelperMsg, JobId, JobSpec, JobState, JobStatus, Op, Refusal};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +21,9 @@ pub struct Job {
     pub input: PathBuf,
     /// Target format, when this app asked for the job (other clients' jobs: unknown).
     pub target: Option<String>,
+    /// What this app asked for, one input, without any password (to ask again / retry).
+    /// `None` for other clients' jobs and files of a folder job.
+    pub spec: Option<JobSpec>,
     pub state: JobState,
     pub percent: Option<f32>,
     /// Input bytes per second.
@@ -43,6 +46,7 @@ impl Job {
             id,
             input: PathBuf::new(),
             target: None,
+            spec: None,
             state: JobState::Queued,
             percent: None,
             speed: None,
@@ -67,8 +71,26 @@ impl Job {
 pub enum Change {
     Added(usize),
     Updated(usize),
-    /// The helper refused a request (bad enqueue, ...): show it, no row changes.
+    /// The helper reported an error not tied to a request of ours: show it.
     Error(String),
+    /// The helper refused a request this app sent (tagged): nothing was queued. `jobs` is
+    /// what was asked, to send again (e.g. with `many_files` once the user confirms).
+    Refused {
+        message: String,
+        reason: Option<Refusal>,
+        jobs: Vec<JobSpec>,
+    },
+    /// An extraction of ours needs a (different) password: ask, then `note_retry`.
+    NeedsPassword(usize),
+    /// Row `i` went away (rows after it move up by one); comes before changes to later rows.
+    Removed(usize),
+}
+
+/// A tagged request until its reply arrives.
+struct Noted {
+    jobs: Vec<JobSpec>,
+    /// A retry: its one new job takes over this job's row.
+    replaces: Option<JobId>,
 }
 
 #[derive(Default)]
@@ -76,7 +98,7 @@ pub struct JobModel {
     jobs: Vec<Job>,
     index: HashMap<JobId, usize>,
     /// Requests sent with a tag, until the tagged `accepted` reply names their jobs.
-    requests: HashMap<String, Vec<JobSpec>>,
+    requests: HashMap<String, Noted>,
 }
 
 impl JobModel {
@@ -90,7 +112,41 @@ impl JobModel {
 
     /// Remember what an `enqueue` with `tag` asked for (the reply carries only ids + inputs).
     pub fn note_request(&mut self, tag: impl Into<String>, jobs: Vec<JobSpec>) {
-        self.requests.insert(tag.into(), jobs);
+        self.requests.insert(tag.into(), Noted { jobs, replaces: None });
+    }
+
+    /// Like `note_request` for a one-job retry of `old` (e.g. with a password): the new job
+    /// reuses `old`'s row instead of adding one.
+    pub fn note_retry(&mut self, tag: impl Into<String>, job: JobSpec, old: JobId) {
+        self.requests.insert(tag.into(), Noted { jobs: vec![job], replaces: Some(old) });
+    }
+
+    /// A retry's job `new` takes over `old`'s row. The broadcast `accepted` (and even
+    /// progress) may have come first and given `new` a row of its own (always after `old`'s):
+    /// that row moves into `old`'s place.
+    fn take_over(&mut self, old: JobId, new: JobId, changes: &mut Vec<Change>) -> bool {
+        let Some(&i) = self.index.get(&old) else { return false };
+        let prev = self.jobs[i].clone();
+        let mut job = match self.index.get(&new).copied() {
+            Some(j) if j > i => {
+                let job = self.jobs.remove(j);
+                self.index = self.jobs.iter().enumerate().map(|(k, jb)| (jb.id, k)).collect();
+                changes.push(Change::Removed(j));
+                job
+            }
+            Some(_) => return false,
+            None => Job::new(new),
+        };
+        if job.input.as_os_str().is_empty() {
+            job.input = prev.input;
+        }
+        job.target = job.target.or(prev.target);
+        job.spec = job.spec.or(prev.spec);
+        self.index.remove(&old);
+        self.index.insert(new, i);
+        self.jobs[i] = job;
+        changes.push(Change::Updated(i));
+        true
     }
 
     fn entry(&mut self, id: JobId, changes: &mut Vec<Change>) -> usize {
@@ -109,7 +165,13 @@ impl JobModel {
         let mut changes = Vec::new();
         match msg {
             HelperMsg::Accepted { job_ids, tag, inputs } => {
-                let specs = tag.and_then(|t| self.requests.remove(&t));
+                let noted = tag.and_then(|t| self.requests.remove(&t));
+                if let Some(Noted { replaces: Some(old), .. }) = &noted
+                    && let [new] = job_ids[..]
+                    && self.take_over(*old, new, &mut changes)
+                {
+                    return changes;
+                }
                 for (n, id) in job_ids.into_iter().enumerate() {
                     let i = self.entry(id, &mut changes);
                     let job = &mut self.jobs[i];
@@ -118,10 +180,13 @@ impl JobModel {
                     {
                         job.input = p.0.clone();
                     }
-                    if job.target.is_none()
-                        && let Some(specs) = &specs
-                    {
-                        job.target = target_for(specs, &job.input);
+                    if let Some(noted) = &noted {
+                        if job.target.is_none() {
+                            job.target = target_for(&noted.jobs, &job.input);
+                        }
+                        if job.spec.is_none() {
+                            job.spec = spec_for(&noted.jobs, &job.input);
+                        }
                     }
                 }
             }
@@ -170,6 +235,9 @@ impl JobModel {
                 job.state = if code == ErrorCode::Cancelled { JobState::Cancelled } else { JobState::Failed };
                 (job.speed, job.eta_s) = (None, None);
                 job.failure = Some(Failure { code, message, detail });
+                if code == ErrorCode::PasswordRequired && is_extract(job) {
+                    changes.push(Change::NeedsPassword(i));
+                }
             }
             HelperMsg::PasswordNeeded { job_id, input } => {
                 let i = self.entry(job_id, &mut changes);
@@ -178,13 +246,19 @@ impl JobModel {
                 if job.input.as_os_str().is_empty() {
                     job.input = input.0;
                 }
+                if is_extract(job) {
+                    changes.push(Change::NeedsPassword(i));
+                }
             }
             HelperMsg::Status { jobs } => {
                 for s in jobs {
                     self.apply_status(s, &mut changes);
                 }
             }
-            HelperMsg::Error { message } => changes.push(Change::Error(message)),
+            HelperMsg::Error { message, tag, reason } => match tag.and_then(|t| self.requests.remove(&t)) {
+                Some(noted) => changes.push(Change::Refused { message, reason, jobs: noted.jobs }),
+                None => changes.push(Change::Error(message)),
+            },
             // Replies with nothing to show (`cancelled` count, `targets`), worker-only `needs`.
             HelperMsg::Cancelled { .. } | HelperMsg::Targets { .. } | HelperMsg::Needs { .. } => {}
         }
@@ -253,6 +327,23 @@ fn target_for(specs: &[JobSpec], input: &Path) -> Option<String> {
     }
     let first = specs.first()?.target.clone();
     specs.iter().all(|s| s.target == first).then_some(first).flatten()
+}
+
+/// The spec of ours that names `input` itself, narrowed to that one input, password removed
+/// (never kept). Files of a folder job have none (their per-file options are the helper's).
+fn spec_for(specs: &[JobSpec], input: &Path) -> Option<JobSpec> {
+    let s = specs.iter().find(|s| s.inputs.iter().any(|p| p.0 == input))?;
+    if s.options.contains_key("contents") {
+        return None;
+    }
+    let mut one = s.clone();
+    one.inputs.retain(|p| p.0 == input);
+    one.options.remove("password");
+    Some(one)
+}
+
+fn is_extract(job: &Job) -> bool {
+    job.spec.as_ref().is_some_and(|s| s.op == Op::Extract)
 }
 
 /// One-line status for a row: progress, or the reason it ended.
@@ -468,8 +559,108 @@ mod tests {
     #[test]
     fn errors_pass_through() {
         let mut m = JobModel::default();
-        assert_eq!(m.apply(HelperMsg::Error { message: "no".into() }), vec![Change::Error("no".into())]);
+        assert_eq!(m.apply(HelperMsg::error("no")), vec![Change::Error("no".into())]);
         assert!(m.jobs().is_empty());
+    }
+
+    #[test]
+    fn tagged_refusal_hands_the_request_back() {
+        let mut m = JobModel::default();
+        let folder = spec(&["/p/Photos"], "jpg");
+        m.note_request("t9", vec![folder.clone()]);
+        let refused = HelperMsg::Error {
+            message: "too many".into(),
+            tag: Some("t9".into()),
+            reason: Some(Refusal::TooManyFiles),
+        };
+        assert_eq!(
+            m.apply(refused.clone()),
+            vec![Change::Refused {
+                message: "too many".into(),
+                reason: Some(Refusal::TooManyFiles),
+                jobs: vec![folder]
+            }]
+        );
+        assert_eq!(m.apply(refused), vec![Change::Error("too many".into())], "tag used up");
+    }
+
+    fn extract(input: &str, password: Option<&str>) -> JobSpec {
+        let mut s = spec(&[input], "x");
+        s.op = Op::Extract;
+        s.target = None;
+        s.options.insert("mode".into(), "smart".into());
+        if let Some(p) = password {
+            s.options.insert("password".into(), p.into());
+        }
+        s
+    }
+
+    fn password_failed(id: JobId) -> HelperMsg {
+        HelperMsg::failed(id, ErrorCode::PasswordRequired, None)
+    }
+
+    #[test]
+    fn password_retry_takes_over_the_row() {
+        for broadcast_first in [false, true] {
+            let mut m = JobModel::default();
+            let a = JobId::new();
+            m.note_request("t1", vec![extract("/s.zip", None), spec(&["/x/a.png"], "jpg")]);
+            m.apply(accepted(&[a, JobId::new()], Some("t1"), &["/s.zip", "/x/a.png"]));
+            assert_eq!(m.get(a).unwrap().spec, Some(extract("/s.zip", None)), "narrowed to its input");
+            assert_eq!(m.apply(password_failed(a)), vec![Change::Updated(0), Change::NeedsPassword(0)]);
+            // Other clients' extractions (no spec) aren't ours to ask about.
+            let other = JobId::new();
+            m.apply(accepted(&[other], None, &["/o.zip"]));
+            assert!(!m.apply(password_failed(other)).contains(&Change::NeedsPassword(2)));
+
+            // Retry with a password: the new job reuses row 0, whichever accepted comes first.
+            m.note_retry("t2", extract("/s.zip", None), a);
+            let b = JobId::new();
+            let mut changes = Vec::new();
+            if broadcast_first {
+                changes.extend(m.apply(accepted(&[b], None, &["/s.zip"])));
+                changes.extend(m.apply(progress(b, JobState::Running, Some(3.0))));
+            }
+            changes.extend(m.apply(accepted(&[b], Some("t2"), &["/s.zip"])));
+            if broadcast_first {
+                assert_eq!(
+                    changes,
+                    [Change::Added(3), Change::Updated(3), Change::Removed(3), Change::Updated(0)]
+                );
+            } else {
+                assert_eq!(changes, [Change::Updated(0)]);
+            }
+            assert_eq!(m.jobs().len(), 3);
+            assert!(m.get(a).is_none());
+            let j = m.get(b).unwrap();
+            assert_eq!((j.id, j.input.as_path()), (b, Path::new("/s.zip")));
+            assert_eq!(j.state, if broadcast_first { JobState::Running } else { JobState::Queued });
+            assert!(j.failure.is_none());
+            assert_eq!(j.spec, Some(extract("/s.zip", None)));
+            // Later events reach the row.
+            assert_eq!(m.apply(progress(b, JobState::Running, Some(50.0))), [Change::Updated(0)]);
+        }
+    }
+
+    #[test]
+    fn passwords_are_never_kept() {
+        let mut m = JobModel::default();
+        let a = JobId::new();
+        m.note_request("t", vec![extract("/s.zip", Some("hunter2"))]);
+        m.apply(accepted(&[a], Some("t"), &["/s.zip"]));
+        assert_eq!(m.get(a).unwrap().spec, Some(extract("/s.zip", None)));
+    }
+
+    #[test]
+    fn folder_files_have_no_spec() {
+        let mut m = JobModel::default();
+        let a = JobId::new();
+        let mut folder = spec(&["/p/Photos"], "jpg");
+        folder.options.insert("contents".into(), "image".into());
+        m.note_request("t", vec![folder]);
+        m.apply(accepted(&[a], Some("t"), &["/p/Photos/x.png"]));
+        let j = m.get(a).unwrap();
+        assert_eq!((j.target.as_deref(), j.spec.as_ref()), (Some("jpg"), None));
     }
 
     #[test]

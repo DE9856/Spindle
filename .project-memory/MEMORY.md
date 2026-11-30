@@ -5,18 +5,20 @@ Asked about the project's past? If the answer isn't below or in a topic file, se
 ## Overview
 Khepri: local, self-contained file converter + archive tool (replaces CloudConvert). Rust workspace, one binary `khepri` (CLI | `--helper` | `--worker`), Slint app, right-click menus for Explorer + GNOME Files. Targets Windows 11 + Fedora.
 Spec: `CLAUDE.md` (authoritative day-to-day) + `docs/Khepri — Design Doc.pdf` (full design, 35 pp).
-Status: Phases 1-4 done (4 on 2026-11-27). Phase 5 (Slint app) current, not started. App crate still a stub. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (private); before going public see `design.md` Release checklist.
+Status: Phases 1-4 done; Phase 5 (Slint app) in progress. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (private); before going public see `design.md` Release checklist.
 
 ## Current work
 - Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
-- Plan: `PLAN.md`, step 3 of 10 (steps 1-2 done 2026-11-27).
-- Done: Phase 4 closed 2026-11-27. Phase 5 step 1 (Slint skeleton, both laptops) + step 2 (client layer, Fedora) done 2026-11-27.
-- In progress: step 2 uncommitted (`crates/app/src/{jobs,client}.rs`, Queue list, helper reaper, `tests/ipc`).
+- Plan: `PLAN.md`, step 3 of 10 (Fedora check passed 2026-11-30; Windows check left; steps 1-2 done 2026-11-27).
+- Done: Phase 5 steps 1 (both laptops), 2 (Fedora); step 3 code + tests + Fedora manual check (2026-11-30).
+- In progress: step 3 uncommitted, checked, ready to commit (app, protocol `error{tag,reason}`, helper `many_files`, `tests/ipc`, `CLAUDE.md`).
 - Next:
-  1. Step 3 (Convert screen): `targets{path}` per row, target dropdown, Start -> enqueue via `client::Handle`, password dialog.
+  1. User commits step 3 (if not yet), then pull on Windows.
+  2. Windows: same step 3 check + step 2 check (Queue live, helper kill -> restart).
+  3. Step 4 (Queue screen): cancel/retry (reuse `Job.spec` + `note_retry`), show in folder, speed/ETA for video.
   Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC; Win menu still installed from `.khepri-menu-test\bin` (`menu uninstall` later).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-27 by Claude (Fedora, Phase 5 step 2).
+- Updated: 2026-11-30 by Claude (Fedora).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.

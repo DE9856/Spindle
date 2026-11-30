@@ -2,7 +2,7 @@
 Intel Arc iGPU (QSV h264/hevc/av1), 18 threads, Office COM. Phase 2b done 2026-11-23; Phase 3 steps 1-8 built + verified here 2026-11-24; Phase 4 step 6 (Job Object + low IL) 2026-11-26. Full build + tests pass here and in CI (`windows-full`, required).
 
 ## Next time here (start of session)
-- `git pull`. Phase 5 step 1 done here 2026-11-27 (window, drop, picker, theme, raise, khepriw). Test app builds from `.khepri-menu-test\bin` (copy new khepri.exe there: target dir has no DLLs), or dot-source `scripts\win-env.ps1` in the same command. Next: step 2.
+- `git pull`. Phase 5 step 1 done here 2026-11-27 (window, drop, picker, theme, raise, khepriw). Test app builds from `.khepri-menu-test\bin` (copy new khepri.exe there: target dir has no DLLs), or dot-source `scripts\win-env.ps1` in the same command. Steps 2 done on Fedora 2026-11-27: here, check the Queue list updates live (CLI convert with same KHEPRI_SOCKET) and killing the helper -> job fails + new helper starts.
 - Explorer menu still installed from the staged bin (Manual checklist); uninstall when not needed.
 - Open: OneDrive online-only (placeholder) input at low IL, untested (needs a test file synced to the cloud, then `attrib +U -P` to dehydrate; ask the user first).
 - If VS updates MSVC to >= 14.52 and vcpkg rebuilds dav1d: `git -C C:\vcpkg fetch` + checkout 74f5ea45 (dav1d 1.5.5) first.
