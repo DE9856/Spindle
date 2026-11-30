@@ -477,9 +477,118 @@ pub fn check_jobs() -> Result<(), String> {
     Job::new(&khepri_core::sandbox::Spec::default()).map(drop).map_err(|e| e.to_string())
 }
 
+/// Put this process (the helper) in a kill-on-close job that only it holds. Every process it
+/// starts is then in that job from `CreateProcess` on (no breakaway allowed), and dies when
+/// the helper exits for any reason. This closes the gap between a worker's suspended start
+/// and [`Job::attach`]: a helper killed there used to leave the worker suspended forever.
+/// The worker's own job then nests inside this one. Idempotent.
+pub fn contain_children() -> io::Result<()> {
+    static TREE: std::sync::OnceLock<Handle> = std::sync::OnceLock::new();
+    if TREE.get().is_some() {
+        return Ok(());
+    }
+    // SAFETY: anonymous job, default security (handle not inheritable).
+    let job =
+        Handle::new(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) }, "CreateJobObject")?;
+    // SAFETY: zeroed POD struct.
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: valid job handle and struct of the stated size.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error("SetInformationJobObject(helper tree)"));
+    }
+    // SAFETY: valid job; pseudo-handle of this process.
+    if unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) } == 0 {
+        return Err(last_error("AssignProcessToJobObject(helper)"));
+    }
+    // Never closed: the handle goes when this process does, and the job's members with it.
+    let _ = TREE.set(job);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A "helper" (this test binary again) starts a suspended "worker" and exits before
+    /// resuming it, as a helper killed mid-spawn would. Contained, the worker dies with it;
+    /// without [`contain_children`] (the control) it would stay suspended forever.
+    #[test]
+    fn suspended_children_die_with_the_helper() {
+        use crate::Platform;
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::{
+            CREATE_SUSPENDED, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        const NAME: &str = "win_sandbox::tests::suspended_children_die_with_the_helper";
+        let exe = std::env::current_exe().unwrap();
+        match std::env::var("KHEPRI_TEST_CONTAIN").as_deref() {
+            Ok("worker") => return, // never runs: stays suspended
+            Ok(mode) => {
+                if mode == "contained" {
+                    contain_children().unwrap();
+                }
+                // Else the suspended child keeps our stdout pipe open and the test's
+                // `output()` waits for it (CreateProcess passes every inheritable handle).
+                let mut cmd = std::process::Command::new(&exe);
+                crate::Os::detach(&mut cmd);
+                let child = cmd
+                    .args([NAME, "--exact"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .env("KHEPRI_TEST_CONTAIN", "worker")
+                    .creation_flags(CREATE_SUSPENDED)
+                    .spawn()
+                    .unwrap();
+                println!("WORKER_PID={}", child.id());
+                std::process::exit(0); // no resume, no kill
+            }
+            Err(_) => {}
+        }
+        let worker_of = |mode: &str| -> u32 {
+            let out = std::process::Command::new(&exe)
+                .args([NAME, "--exact", "--nocapture"])
+                .env("KHEPRI_TEST_CONTAIN", mode)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            text.lines()
+                .find_map(|l| l.strip_prefix("WORKER_PID="))
+                .expect("worker pid")
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        // Ends within 5 s (or is already gone)?
+        let ends = |pid: u32| -> bool {
+            // SAFETY: plain open; closed by Handle.
+            match Handle::new(unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) }, "open")
+            {
+                Err(_) => true,
+                Ok(h) => {
+                    // SAFETY: valid handle.
+                    let gone = unsafe { WaitForSingleObject(h.0, 5000) } == WAIT_OBJECT_0;
+                    if !gone {
+                        // SAFETY: the stray test process; clean up.
+                        unsafe { TerminateProcess(h.0, 1) };
+                    }
+                    gone
+                }
+            }
+        };
+        assert!(!ends(worker_of("plain")), "control: an uncontained suspended worker outlives its helper");
+        assert!(ends(worker_of("contained")), "contained worker survived its helper");
+    }
 
     #[test]
     fn network_paths() {

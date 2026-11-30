@@ -468,6 +468,32 @@ fn cancel_keeps_finished_entries_and_drops_the_partial_one() {
     for f in &kept {
         assert_eq!(fs::metadata(tmp.path().join(f)).unwrap().len(), 600_000, "{f}: only complete files kept");
     }
+    // A tar has no index: the count kept, no total.
+    assert!(e.detail.ends_with(&format!("kept {} files", kept.len())), "{}", e.detail);
+}
+
+/// ZIP (central index): the cancel detail says "N of M" (History and the Queue show it).
+#[test]
+fn cancelled_zip_says_how_many_of_how_many() {
+    use std::sync::atomic::AtomicBool;
+    let src = tempfile::tempdir().unwrap();
+    let top = sample_tree(src.path());
+    let total = list(&top).iter().filter(|e| !e.ends_with('/') && !e.contains(" -> ")).count();
+    let zip = pack(&[top], ArchiveKind::Zip);
+    let tmp = tempfile::tempdir().unwrap();
+    let flag = AtomicBool::new(true); // cancelled before the first entry
+    let opts = ExtractOptions {
+        caps: Caps::default(),
+        rules: RULES,
+        raw_name: OsStr::new("data"),
+        password: None,
+        disk_limit: None,
+        cancel: Some(&flag),
+    };
+    let detected = detect(&zip, None).unwrap();
+    let e = extract(Box::new(Cursor::new(zip)), detected, tmp.path(), &opts, &mut |_| {}).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Cancelled);
+    assert!(e.detail.ends_with(&format!("kept 0 of {total} files")), "{}", e.detail);
 }
 
 #[test]

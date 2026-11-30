@@ -23,16 +23,29 @@ export struct JobRow {
     // 0..1; negative = no progress to show.
     progress: float,
     failed: bool,
+    can-cancel: bool,
+    can-retry: bool,
+    can-show: bool,
 }
 
-// Step 2: live job list (the full Queue screen with cancel/retry/show comes in step 4).
+// Live job list: one row per job, newest last. Closing the window never cancels jobs.
 component QueuePage inherits Rectangle {
     in property <[JobRow]> jobs;
     in property <string> helper-status;
+    callback cancel-job(int);
+    callback retry-job(int);
+    callback show-job(int);
+    callback cancel-all();
+    callback clear-finished();
     VerticalLayout {
         padding: 20px;
         spacing: 12px;
-        Text { text: "Queue"; font-size: 22px; font-weight: 600; }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Queue"; font-size: 22px; font-weight: 600; horizontal-stretch: 1; }
+            if jobs.length > 0: Button { text: "Clear finished"; clicked => { clear-finished(); } }
+            if jobs.length > 0: Button { text: "Cancel all"; clicked => { cancel-all(); } }
+        }
         if helper-status != "": Text {
             text: helper-status;
             color: Palette.foreground.transparentize(0.4);
@@ -47,26 +60,54 @@ component QueuePage inherits Rectangle {
         }
         if jobs.length > 0: ListView {
             vertical-stretch: 1;
-            for job in jobs: Rectangle {
-                height: 56px;
-                VerticalLayout {
+            for job[i] in jobs: Rectangle {
+                height: 60px;
+                HorizontalLayout {
                     padding-left: 8px;
-                    padding-right: 20px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    spacing: 4px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { text: job.name; overflow: elide; horizontal-stretch: 1; }
-                        if job.target != "": Text { text: "→ " + job.target; }
+                    padding-right: 20px; // clear of the ListView scrollbar
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: job.name; overflow: elide; horizontal-stretch: 1; }
+                            if job.target != "": Text { text: "→ " + job.target; }
+                        }
+                        Text {
+                            text: job.summary;
+                            overflow: elide;
+                            font-size: 11px;
+                            color: job.failed ? #d13438 : Palette.foreground.transparentize(0.45);
+                        }
+                        if job.progress >= 0: ProgressIndicator { height: 4px; progress: job.progress; }
                     }
-                    Text {
-                        text: job.summary;
-                        overflow: elide;
-                        font-size: 11px;
-                        color: job.failed ? #d13438 : Palette.foreground.transparentize(0.45);
+                    if job.can-cancel: VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Cancel";
+                            accessible-label: "Cancel " + job.name;
+                            clicked => { cancel-job(i); }
+                        }
                     }
-                    if job.progress >= 0: ProgressIndicator { height: 4px; progress: job.progress; }
+                    if job.can-retry: VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Retry";
+                            accessible-label: "Retry " + job.name;
+                            clicked => { retry-job(i); }
+                        }
+                    }
+                    if job.can-show: VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Show in folder";
+                            accessible-label: "Show " + job.name + " in its folder";
+                            clicked => { show-job(i); }
+                        }
+                    }
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
             }
@@ -318,6 +359,11 @@ export component AppWindow inherits Window {
     callback confirm-many(bool);
     callback password-entered(string);
     callback password-cancelled();
+    callback cancel-job(int);
+    callback retry-job(int);
+    callback show-job(int);
+    callback cancel-all();
+    callback clear-finished();
 
     HorizontalLayout {
         Rectangle {
@@ -357,7 +403,15 @@ export component AppWindow inherits Window {
             start-jobs => { root.start-jobs(); }
             show-queue => { root.page = 1; }
         }
-        if page == 1: QueuePage { jobs: root.jobs; helper-status: root.helper-status; }
+        if page == 1: QueuePage {
+            jobs: root.jobs;
+            helper-status: root.helper-status;
+            cancel-job(i) => { root.cancel-job(i); }
+            retry-job(i) => { root.retry-job(i); }
+            show-job(i) => { root.show-job(i); }
+            cancel-all => { root.cancel-all(); }
+            clear-finished => { root.clear-finished(); }
+        }
         if page == 2: Placeholder { title: "History"; note: "Past conversions appear here."; }
         if page == 4: Placeholder { title: "Settings"; note: "Coming in a later step."; }
         if page == 5: ScrollView {

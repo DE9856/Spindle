@@ -243,21 +243,6 @@ pub enum ExtractMode {
     Folder,
 }
 
-/// Files (not folders) under `dir`.
-fn count_files(dir: &Path) -> u64 {
-    match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .filter_map(Result::ok)
-            .map(|e| match e.file_type() {
-                Ok(t) if t.is_dir() => count_files(&e.path()),
-                Ok(_) => 1,
-                Err(_) => 0,
-            })
-            .sum(),
-        Err(_) => 0,
-    }
-}
-
 /// Extract into the staging folder `staging`. `done.output` tells the helper how to place it:
 /// the staging folder itself (kept under the archive's name), or the one item in it to put
 /// directly in the output folder (smart mode: a single top folder, or a bare compressed file).
@@ -289,8 +274,8 @@ pub fn extract(
         Ok(done) => (done.raw, done.method, done.bytes),
         Err(e) if e.code == ErrorCode::Cancelled => {
             khepri_platform::propagate_zone(path, staging);
-            let kept = count_files(staging);
-            return Err(Failure::new(ErrorCode::Cancelled, format!("cancelled with {kept} files finished")));
+            // The engine's detail says "kept N of M files" (the helper keeps M for the Queue).
+            return Err(Failure::new(ErrorCode::Cancelled, e.detail));
         }
         Err(e) => return Err(e.into()),
     };

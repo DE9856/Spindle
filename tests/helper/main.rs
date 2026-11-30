@@ -357,7 +357,8 @@ async fn cancelling_a_deep_queue_reports_at_once_and_never_runs() {
 async fn cancelled_extraction_keeps_finished_files() {
     use khepri_core::protocol::Op;
     let tmp = tempfile::tempdir().unwrap();
-    // A tar of 40 x 2 MB files; the slow hook pauses on the first progress, then extraction runs.
+    // A ZIP of 40 x 2 MB files (its index gives the total for "N of M"); the slow hook pauses
+    // on the first progress, then extraction runs.
     let src = tmp.path().join("src/data");
     std::fs::create_dir_all(&src).unwrap();
     for i in 0..40 {
@@ -365,14 +366,14 @@ async fn cancelled_extraction_keeps_finished_files() {
             (0..2_000_000u32).map(|x| (x.wrapping_mul(2_654_435_761) >> 13) as u8 ^ i as u8).collect();
         std::fs::write(src.join(format!("f{i:02}.bin")), bytes).unwrap();
     }
-    let archive = tmp.path().join("big.tar");
+    let archive = tmp.path().join("big.zip");
     // Build it with the CLI through an isolated helper (never the user's real one).
     let r = common::khepri(
         tmp.path(),
-        &[OsStr::new("compress"), OsStr::new("--to"), OsStr::new("tar.zst"), src.as_os_str()],
+        &[OsStr::new("compress"), OsStr::new("--to"), OsStr::new("zip"), src.as_os_str()],
     );
     assert!(matches!(r, common::Outcome::Done { .. }), "{r:?}");
-    std::fs::rename(tmp.path().join("src/data.tar.zst"), &archive).unwrap();
+    std::fs::rename(tmp.path().join("src/data.zip"), &archive).unwrap();
     let out = tmp.path().join("out");
     std::fs::create_dir(&out).unwrap();
     let h = Helper::new(config(&[("KHEPRI_HEARTBEAT_MS", "200")]));
@@ -407,6 +408,8 @@ async fn cancelled_extraction_keeps_finished_files() {
     let kept = tree(&out);
     let files: Vec<_> = kept.iter().filter(|p| p.ends_with(".bin")).collect();
     assert!(!files.is_empty() && files.len() < 40, "{kept:?}");
+    // Engine -> worker -> helper all keep "N of M" (the Queue and History show it).
+    assert!(detail.starts_with(&format!("kept {} of 40 files in ", files.len())), "{detail}");
     assert!(!kept.iter().any(|p| p.contains(".part")), "no staging left: {kept:?}");
     for f in files {
         assert_eq!(std::fs::metadata(out.join(f)).unwrap().len(), 2_000_000, "{f} complete");

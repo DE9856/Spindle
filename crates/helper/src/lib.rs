@@ -219,6 +219,20 @@ fn pool_for(spec: &JobSpec) -> Pool {
     }
 }
 
+/// Speed (input bytes/s) and seconds left from `percent` after `elapsed`, for workers that
+/// report only a percentage (all of them today): straight-line, so it settles as the job
+/// runs. Nothing until 2 s and 1% in (early numbers swing wildly).
+fn rate(elapsed: Duration, percent: Option<f32>, in_bytes: u64) -> (Option<f64>, Option<u64>) {
+    let (secs, Some(p)) = (elapsed.as_secs_f64(), percent) else { return (None, None) };
+    let p = f64::from(p);
+    if secs < 2.0 || !(1.0..100.0).contains(&p) {
+        return (None, None);
+    }
+    let speed = (in_bytes > 0).then(|| in_bytes as f64 * p / 100.0 / secs);
+    let eta = (secs * (100.0 - p) / p).round() as u64;
+    (speed, Some(eta))
+}
+
 fn input_bytes(spec: &JobSpec) -> u64 {
     spec.inputs.iter().map(|p| std::fs::metadata(&p.0).map(|m| m.len()).unwrap_or(0)).sum()
 }
@@ -1228,6 +1242,7 @@ impl Helper {
         let mut lines = BufReader::new(stdout).lines();
         let mut last: Option<HelperMsg> = None;
         let id = wj.job_id;
+        let (started, in_bytes) = (Instant::now(), input_bytes(&wj.job));
 
         let ended = loop {
             tokio::select! {
@@ -1236,7 +1251,10 @@ impl Helper {
                 r = tokio::time::timeout(cfg.silence, lines.next_line()) => match r {
                     Err(_) => break Some(Attempt::Crashed(format!("no output for {} s", cfg.silence.as_secs()))),
                     Ok(Ok(Some(line))) => match from_line::<HelperMsg>(&line) {
-                        Ok(HelperMsg::Progress { percent, speed, eta_s, .. }) => {
+                        Ok(HelperMsg::Progress { percent, mut speed, mut eta_s, .. }) => {
+                            if speed.is_none() && eta_s.is_none() {
+                                (speed, eta_s) = rate(started.elapsed(), percent, in_bytes);
+                            }
                             self.set_state(id, JobState::Running, percent);
                             self.emit(HelperMsg::Progress { job_id: id, state: JobState::Running, percent, speed, eta_s });
                         }
@@ -1416,6 +1434,19 @@ async fn discard(pending: Option<output::Pending>) {
     }
 }
 
+/// "kept 12 of 40 files in <dest>": `n` placed by us, the total from the worker's
+/// "kept N of M files" (archives with an index; without one: "kept 12 files in <dest>").
+fn kept_detail(n: u64, worker: Option<&str>, dest: &Path) -> String {
+    let total = worker
+        .and_then(|d| d.find(" of ").map(|i| &d[i + 4..]))
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok());
+    let files = |k: u64| if k == 1 { "file" } else { "files" };
+    match total {
+        Some(m) => format!("kept {n} of {m} {} in {}", files(m), dest.display()),
+        None => format!("kept {n} {} in {}", files(n), dest.display()),
+    }
+}
+
 /// Turn the worker's final message into the job's: commit the output on `done` (the reported
 /// `.part` becomes the final path); on `failed` delete it, except that a cancelled extraction
 /// keeps its finished files.
@@ -1441,12 +1472,12 @@ async fn settle(
                 Err(e) => HelperMsg::failed(job_id, e.code(), Some(format!("saving the output: {e}"))),
             }
         }
-        HelperMsg::Failed { job_id, code: ErrorCode::Cancelled, .. } if pending.is_dir() => {
+        HelperMsg::Failed { job_id, code: ErrorCode::Cancelled, detail, .. } if pending.is_dir() => {
             match pending.keep_finished() {
                 Ok(Some((dest, n))) => HelperMsg::failed(
                     job_id,
                     ErrorCode::Cancelled,
-                    Some(format!("kept {n} finished files in {}", dest.display())),
+                    Some(kept_detail(n, detail.as_deref(), &dest)),
                 ),
                 Ok(None) => HelperMsg::failed(
                     job_id,
@@ -1469,6 +1500,33 @@ async fn settle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_extraction_detail_keeps_the_total() {
+        let dest = Path::new("out");
+        let worker = "cancelled during extraction: kept 2997 of 3000 files";
+        assert_eq!(
+            kept_detail(2997, Some(worker), dest),
+            format!("kept 2997 of 3000 files in {}", dest.display())
+        );
+        let no_index = "cancelled during extraction: kept 5 files";
+        assert_eq!(kept_detail(5, Some(no_index), dest), format!("kept 5 files in {}", dest.display()));
+        assert_eq!(kept_detail(1, None, dest), format!("kept 1 file in {}", dest.display()));
+    }
+
+    #[test]
+    fn speed_and_eta_from_percent() {
+        let s = Duration::from_secs;
+        // 25% of 100 MB in 10 s: 2.5 MB/s, 30 s to go.
+        let (speed, eta) = rate(s(10), Some(25.0), 100_000_000);
+        assert_eq!((speed.map(|v| v.round() as u64), eta), (Some(2_500_000), Some(30)));
+        // Too early, no percent, finished, or nothing to measure the speed by.
+        assert_eq!(rate(Duration::from_millis(1500), Some(50.0), 10), (None, None));
+        assert_eq!(rate(s(5), Some(0.5), 10), (None, None));
+        assert_eq!(rate(s(5), None, 10), (None, None));
+        assert_eq!(rate(s(5), Some(100.0), 10), (None, None));
+        assert_eq!(rate(s(4), Some(50.0), 0), (None, Some(4)));
+    }
 
     fn spec(op: Op, inputs: &[&str], target: Option<&str>) -> JobSpec {
         JobSpec {

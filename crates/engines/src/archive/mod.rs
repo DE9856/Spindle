@@ -60,8 +60,14 @@ fn cancelled(opts: &ExtractOptions) -> bool {
     opts.cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-fn cancel_error() -> EngineError {
-    EngineError::new(ErrorCode::Cancelled, "cancelled during extraction")
+/// Cancelled: `done` files kept, of `total` when the archive's index declared it (ZIP, ISO).
+/// The detail is what History and the Queue show as "N of M".
+fn cancel_error(done: u64, total: Option<u64>) -> EngineError {
+    let detail = match total {
+        Some(m) => format!("cancelled during extraction: kept {done} of {m} files"),
+        None => format!("cancelled during extraction: kept {done} files"),
+    };
+    EngineError::new(ErrorCode::Cancelled, detail)
 }
 
 fn safety(e: SafetyError) -> EngineError {
@@ -76,17 +82,22 @@ fn io_err(what: &Path) -> impl Fn(std::io::Error) -> EngineError + '_ {
     move |e| EngineError::new(io_code(&e), format!("{}: {e}", what.display()))
 }
 
-/// Rule 1 from headers, for formats with a central index (skipping data is a seek).
+/// Rule 1 from headers, for formats with a central index (skipping data is a seek). Also
+/// returns how many files (not folders or links) the index lists.
 fn prescan(
     input: Box<dyn Input>,
     format: Format,
     caps: &Caps,
     budget: &Budget,
-) -> Result<Box<dyn Input>, EngineError> {
+) -> Result<(Box<dyn Input>, u64), EngineError> {
     let mut r = Reader::open(input, format, None)?;
     let mut d = Declared::default();
+    let mut files = 0;
     while let Some(e) = r.next_entry()? {
         d.entries += 1;
+        if matches!(e.kind, Kind::File | Kind::Hardlink) {
+            files += 1;
+        }
         d.total_uncompressed = d.total_uncompressed.saturating_add(e.size.unwrap_or(0));
         if d.entries > caps.max_entries {
             break; // enough to refuse
@@ -98,7 +109,7 @@ fn prescan(
     input.seek(SeekFrom::Start(0)).map_err(|e| EngineError::new(io_code(&e), e.to_string()))?;
     precheck(&d, caps).map_err(safety)?;
     budget.check_declared(d.total_uncompressed).map_err(safety)?;
-    Ok(input)
+    Ok((input, files))
 }
 
 fn set_mtime(file: &File, mtime: i64) {
@@ -156,6 +167,8 @@ struct Extraction<'a> {
     guard: ExtractGuard,
     buf: Vec<u8>,
     out: Extracted,
+    /// Files the archive's index lists, when it has one (for "N of M" on cancel).
+    total_files: Option<u64>,
     archive_bytes: u64,
     last_percent: f32,
 }
@@ -188,7 +201,7 @@ impl Extraction<'_> {
             if cancelled(self.opts) {
                 drop(f);
                 let _ = fs::remove_file(at); // the one partial file; finished ones stay
-                return Err(cancel_error());
+                return Err(cancel_error(self.out.files, self.total_files));
             }
             let n = self.r.read_data(&mut self.buf)?;
             if n == 0 {
@@ -293,9 +306,12 @@ pub fn extract(
 ) -> Result<Extracted, EngineError> {
     let format = detected.format;
     let budget = Budget::new(opts.caps).with_disk_limit(opts.disk_limit);
-    let mut input = match format {
-        Format::Zip | Format::Iso => prescan(input, format, &opts.caps, &budget)?,
-        _ => input,
+    let (mut input, total_files) = match format {
+        Format::Zip | Format::Iso => {
+            let (input, files) = prescan(input, format, &opts.caps, &budget)?;
+            (input, Some(files))
+        }
+        _ => (input, None),
     };
     let archive_bytes = input.seek(SeekFrom::End(0)).and_then(|n| input.seek(SeekFrom::Start(0)).map(|_| n));
     let archive_bytes = archive_bytes.map_err(|e| EngineError::new(io_code(&e), e.to_string()))?;
@@ -308,12 +324,13 @@ pub fn extract(
         guard: ExtractGuard::new(opts.rules),
         buf: vec![0; CHUNK],
         out: Extracted { method: "libarchive".into(), files: 0, bytes: 0, skipped: 0, raw: false },
+        total_files,
         archive_bytes,
         last_percent: 0.0,
     };
     while let Some(e) = x.r.next_entry()? {
         if cancelled(opts) {
-            return Err(cancel_error());
+            return Err(cancel_error(x.out.files, x.total_files));
         }
         if e.encrypted {
             if format != Format::Zip {

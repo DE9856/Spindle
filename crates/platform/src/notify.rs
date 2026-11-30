@@ -34,6 +34,18 @@ pub fn notify_now(n: &Notice) {
     let _ = n;
 }
 
+/// Open the file manager with `paths` selected: Explorer (`SHOpenFolderAndSelectItems`, at
+/// most 3 folders) or the FileManager1 D-Bus service (GNOME Files). No process is started.
+/// Blocks briefly: call it off a UI thread.
+pub fn reveal(paths: &[std::path::PathBuf]) {
+    #[cfg(windows)]
+    windows::reveal(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>());
+    #[cfg(target_os = "linux")]
+    linux::show_items(&paths.iter().map(|p| linux::file_uri(p)).collect::<Vec<_>>());
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = paths;
+}
+
 #[cfg(windows)]
 mod windows {
     use khepri_core::notice::Notice;
@@ -80,7 +92,7 @@ mod windows {
     }
 
     /// Open each folder in Explorer with its items selected.
-    fn reveal(paths: &[&Path]) {
+    pub(super) fn reveal(paths: &[&Path]) {
         use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
         use windows_sys::Win32::UI::Shell::{
             ILCreateFromPathW, ILFindLastID, ILFree, SHOpenFolderAndSelectItems,
@@ -179,7 +191,7 @@ mod linux {
         });
     }
 
-    fn show_items(uris: &[String]) {
+    pub(super) fn show_items(uris: &[String]) {
         let _ = zbus::block_on(async {
             let c = zbus::Connection::session().await?;
             c.call_method(

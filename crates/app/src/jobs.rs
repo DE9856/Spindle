@@ -65,6 +65,22 @@ impl Job {
     fn settled(&self) -> bool {
         self.state.is_terminal() && !self.lost
     }
+
+    /// Still queued or running: Cancel applies.
+    pub fn cancellable(&self) -> bool {
+        !self.state.is_terminal()
+    }
+
+    /// Failed or cancelled and we know what was asked (our own jobs, not files of a folder
+    /// job or other clients' jobs): Retry sends the same spec again.
+    pub fn retryable(&self) -> bool {
+        matches!(self.state, JobState::Failed | JobState::Cancelled) && self.spec.is_some()
+    }
+
+    /// Done with something on disk to show.
+    pub fn shown_output(&self) -> Option<&Path> {
+        self.output.as_deref().filter(|_| self.state == JobState::Done)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +135,23 @@ impl JobModel {
     /// reuses `old`'s row instead of adding one.
     pub fn note_retry(&mut self, tag: impl Into<String>, job: JobSpec, old: JobId) {
         self.requests.insert(tag.into(), Noted { jobs: vec![job], replaces: Some(old) });
+    }
+
+    /// Retry `old` (failed or cancelled) as a request tagged `tag`: the spec to send, which
+    /// the new job's row replaces `old`'s with. `None` when it can't be retried.
+    pub fn retry(&mut self, old: JobId, tag: impl Into<String>) -> Option<JobSpec> {
+        let spec = self.get(old).filter(|j| j.retryable())?.spec.clone()?;
+        self.note_retry(tag, spec.clone(), old);
+        Some(spec)
+    }
+
+    /// Drop finished rows (done, failed, cancelled) except `keep` (e.g. one whose password
+    /// dialog is open). Returns whether anything went: the UI then rebuilds its list.
+    pub fn clear_finished(&mut self, keep: &[JobId]) -> bool {
+        let before = self.jobs.len();
+        self.jobs.retain(|j| !j.settled() || keep.contains(&j.id));
+        self.index = self.jobs.iter().enumerate().map(|(k, j)| (j.id, k)).collect();
+        self.jobs.len() != before
     }
 
     /// A retry's job `new` takes over `old`'s row. The broadcast `accepted` (and even
@@ -367,12 +400,22 @@ pub fn summary(job: &Job) -> String {
         }
         JobState::Finalizing => "Finishing".into(),
         JobState::Done => format!("Done · {}", bytes(job.out_bytes)),
+        // A cancelled extraction keeps its finished files: "Cancelled · kept 3 of 10 files".
+        JobState::Cancelled if kept(job).is_some() => {
+            format!("Cancelled · {}", kept(job).unwrap_or_default())
+        }
         JobState::Failed | JobState::Cancelled => match &job.failure {
             Some(f) => f.message.clone(),
             None if job.state == JobState::Cancelled => ErrorCode::Cancelled.sentence().to_owned(),
             None => "Failed".into(),
         },
     }
+}
+
+/// "kept 3 of 10 files" from a cancelled extraction's detail.
+fn kept(job: &Job) -> Option<&str> {
+    let detail = job.failure.as_ref()?.detail.as_deref()?;
+    detail.find("kept ").map(|i| &detail[i..])
 }
 
 pub fn bytes(n: u64) -> String {
@@ -661,6 +704,72 @@ mod tests {
         m.apply(accepted(&[a], Some("t"), &["/p/Photos/x.png"]));
         let j = m.get(a).unwrap();
         assert_eq!((j.target.as_deref(), j.spec.as_ref()), (Some("jpg"), None));
+    }
+
+    #[test]
+    fn cancel_retry_show_flags() {
+        let mut m = JobModel::default();
+        let (ours, other) = (JobId::new(), JobId::new());
+        m.note_request("t", vec![spec(&["/x/a.png"], "jpg")]);
+        m.apply(accepted(&[ours], Some("t"), &["/x/a.png"]));
+        m.apply(accepted(&[other], None, &["/menu/b.png"]));
+        let j = m.get(ours).unwrap();
+        assert!(j.cancellable() && !j.retryable() && j.shown_output().is_none());
+        m.apply(HelperMsg::failed(ours, ErrorCode::IoError, None));
+        m.apply(HelperMsg::failed(other, ErrorCode::IoError, None));
+        assert!(m.get(ours).unwrap().retryable() && !m.get(ours).unwrap().cancellable());
+        assert!(!m.get(other).unwrap().retryable(), "not ours: spec unknown");
+        assert!(m.retry(other, "t2").is_none());
+
+        // Retry: same spec, and the new job takes over the row.
+        assert_eq!(m.retry(ours, "t3"), Some(spec(&["/x/a.png"], "jpg")));
+        let new = JobId::new();
+        assert_eq!(m.apply(accepted(&[new], Some("t3"), &["/x/a.png"])), [Change::Updated(0)]);
+        assert_eq!(m.jobs()[0].id, new);
+        assert_eq!(m.jobs()[0].state, JobState::Queued);
+        m.apply(HelperMsg::Done {
+            job_id: new,
+            output: WirePath(PathBuf::from("/x/a.jpg")),
+            duration_ms: 1,
+            in_bytes: 1,
+            out_bytes: 1,
+            method: "libvips".into(),
+            gpu_failed: None,
+        });
+        assert_eq!(m.get(new).unwrap().shown_output(), Some(Path::new("/x/a.jpg")));
+        assert!(!m.get(new).unwrap().retryable());
+    }
+
+    #[test]
+    fn cancelled_extraction_says_n_of_m() {
+        let mut m = JobModel::default();
+        let a = JobId::new();
+        m.apply(accepted(&[a], None, &["/x/big.zip"]));
+        m.apply(HelperMsg::failed(
+            a,
+            ErrorCode::Cancelled,
+            Some("cancelled during extraction: kept 3 of 10 files".to_string()),
+        ));
+        assert_eq!(summary(m.get(a).unwrap()), "Cancelled · kept 3 of 10 files");
+        let b = JobId::new();
+        m.apply(HelperMsg::failed(b, ErrorCode::Cancelled, None));
+        assert_eq!(summary(m.get(b).unwrap()), ErrorCode::Cancelled.sentence());
+    }
+
+    #[test]
+    fn clear_finished_keeps_active_and_kept_rows() {
+        let mut m = JobModel::default();
+        let ids: Vec<JobId> = (0..4).map(|_| JobId::new()).collect();
+        m.apply(accepted(&ids, None, &["/a", "/b", "/c", "/d"]));
+        m.apply(HelperMsg::failed(ids[0], ErrorCode::IoError, None));
+        m.apply(progress(ids[1], JobState::Running, Some(5.0)));
+        m.apply(HelperMsg::failed(ids[2], ErrorCode::PasswordRequired, None));
+        assert!(m.clear_finished(&[ids[2]]));
+        let left: Vec<JobId> = m.jobs().iter().map(|j| j.id).collect();
+        assert_eq!(left, [ids[1], ids[2], ids[3]]);
+        // The index follows the new positions.
+        assert_eq!(m.apply(progress(ids[3], JobState::Running, None)), [Change::Updated(2)]);
+        assert!(!m.clear_finished(&[ids[2]]), "nothing more to clear");
     }
 
     #[test]

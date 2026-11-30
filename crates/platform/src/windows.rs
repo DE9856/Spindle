@@ -71,8 +71,13 @@ impl Platform for Os {
         vec![("low_integrity", state)]
     }
 
-    /// Job Objects need no per-helper setup; check that one can be made.
+    /// The helper joins its own kill-on-close job, so workers (started suspended, see
+    /// [`Platform::confine`]) can never outlive it; then check that a worker job can be made.
     fn sandbox_setup() -> Result<(), String> {
+        if let Err(e) = crate::win_sandbox::contain_children() {
+            // Worker jobs still work; only a helper crash mid-spawn could leave one behind.
+            eprintln!("khepri helper: own Job Object: {e}");
+        }
         crate::win_sandbox::check_jobs()
     }
 

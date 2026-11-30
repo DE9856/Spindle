@@ -129,6 +129,11 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
             }
         }
     });
+    ui.on_cancel_job(|i| with_state(|s| s.cancel(Some(index(i)))));
+    ui.on_cancel_all(|| with_state(|s| s.cancel(None)));
+    ui.on_retry_job(|i| with_state(|s| s.retry(index(i))));
+    ui.on_show_job(|i| with_state(|s| s.show(index(i))));
+    ui.on_clear_finished(|| with_state(State::clear_finished));
     ui.on_add_files({
         let ui = ui.as_weak();
         move || pick(ui.clone(), false)
@@ -292,6 +297,46 @@ impl State {
             status.push_str(&format!(" Skipped {skipped} unsupported."));
         }
         ui.set_convert_status(status.into());
+    }
+
+    /// Cancel row `i`, or (`None`) everything queued or running.
+    fn cancel(&mut self, i: Option<usize>) {
+        let cmd = match i {
+            None => client::Command::Cancel { job_id: None, all: true },
+            Some(i) => match self.model.jobs().get(i).filter(|j| j.cancellable()) {
+                Some(j) => client::Command::Cancel { job_id: Some(j.id), all: false },
+                None => return,
+            },
+        };
+        self.helper.send(cmd);
+    }
+
+    /// Send row `i`'s request again; the new job takes over the row.
+    fn retry(&mut self, i: usize) {
+        let Some(job) = self.model.jobs().get(i) else { return };
+        let (id, input) = (job.id, job.input.clone());
+        let tag = self.tag();
+        if let Some(spec) = self.model.retry(id, tag.clone()) {
+            // A fresh try: a password prompt for it isn't a "wrong password" one.
+            self.password_sent.remove(&input);
+            self.helper.send(client::Command::Enqueue { tag, jobs: vec![spec] });
+        }
+    }
+
+    /// Open the file manager with row `i`'s output selected (off the UI thread: D-Bus/COM).
+    fn show(&self, i: usize) {
+        if let Some(out) = self.model.jobs().get(i).and_then(jobs::Job::shown_output) {
+            let out = out.to_path_buf();
+            std::thread::spawn(move || khepri_platform::reveal(&[out]));
+        }
+    }
+
+    /// Drop finished rows (not one whose password is being asked for).
+    fn clear_finished(&mut self) {
+        let keep: Vec<JobId> = self.passwords.iter().copied().collect();
+        if self.model.clear_finished(&keep) {
+            self.jobs.set_vec(self.model.jobs().iter().map(job_row).collect::<Vec<_>>());
+        }
     }
 
     fn answer_confirm(&mut self, ui: &AppWindow, yes: bool) {
@@ -463,6 +508,9 @@ fn job_row(job: &jobs::Job) -> JobRow {
         summary: jobs::summary(job).into(),
         progress,
         failed: job.state == JobState::Failed,
+        can_cancel: job.cancellable(),
+        can_retry: job.retryable(),
+        can_show: job.shown_output().is_some(),
     }
 }
 

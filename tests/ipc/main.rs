@@ -698,3 +698,90 @@ async fn app_convert_screen_requests_end_to_end() {
     menu.send(&ClientMsg::Cancel { job_id: None, all: true }).await.unwrap();
     drop(handle);
 }
+
+/// Queue screen through the app's client layer against a real helper with a slow worker:
+/// Cancel stops a running job, Retry sends the same spec again (the new job takes over the
+/// row and finishes), and closing the app never cancels: a running job still completes.
+#[tokio::test(flavor = "multi_thread")]
+async fn app_queue_cancel_retry_and_close_keep_running() {
+    use khepri_app::client::{self, Command as AppCmd, Event};
+    use khepri_app::jobs::JobModel;
+    use khepri_core::protocol::JobState;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("q.sock");
+    let _h = start_helper(&sock, &[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let _ = connect(&sock).await;
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let ep = sock.clone();
+    let handle = client::spawn(
+        move || {
+            let ep = ep.clone();
+            async move { Client::connect(&ep, ClientKind::App).await }
+        },
+        move |e| {
+            let _ = tx.send(e);
+        },
+    )
+    .unwrap();
+    let mut model = JobModel::default();
+    // Feed events into the model until `done` holds for it.
+    async fn until(
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<Event>,
+        model: &mut JobModel,
+        done: impl Fn(&JobModel) -> bool,
+    ) {
+        while !done(model) {
+            let e = tokio::time::timeout(Duration::from_secs(20), events.recv())
+                .await
+                .expect("event in time")
+                .unwrap();
+            if let Event::Msg(m) = e {
+                model.apply(m);
+            }
+        }
+    }
+    let state = |m: &JobModel| m.jobs().first().map(|j| j.state);
+
+    // Cancel a running job.
+    let input = png_in(tmp.path());
+    let jobs = vec![convert(&input, "jpg")];
+    model.note_request("t1", jobs.clone());
+    assert!(handle.send(AppCmd::Enqueue { tag: "t1".into(), jobs }));
+    until(&mut events, &mut model, |m| state(m) == Some(JobState::Running)).await;
+    let first = model.jobs()[0].id;
+    assert!(model.jobs()[0].cancellable());
+    assert!(handle.send(AppCmd::Cancel { job_id: Some(first), all: false }));
+    until(&mut events, &mut model, |m| state(m) == Some(JobState::Cancelled)).await;
+    assert!(model.jobs()[0].retryable());
+    assert!(!input.with_extension("jpg").exists(), "cancelled: nothing written");
+
+    // Retry: same row, new job, finishes.
+    let spec = model.retry(first, "t2").expect("retryable");
+    assert!(handle.send(AppCmd::Enqueue { tag: "t2".into(), jobs: vec![spec] }));
+    until(&mut events, &mut model, |m| {
+        m.jobs().first().is_some_and(|j| j.id != first && j.state == JobState::Done)
+    })
+    .await;
+    assert_eq!(model.jobs().len(), 1, "the retry took over the row");
+    let out = model.jobs()[0].shown_output().expect("output").to_path_buf();
+    assert!(out.exists(), "{out:?}");
+
+    // Close the app while a job runs: it still finishes.
+    let second = tmp.path().join("second.png");
+    std::fs::copy(&input, &second).unwrap();
+    let jobs = vec![convert(&second, "webp")];
+    model.note_request("t3", jobs.clone());
+    assert!(handle.send(AppCmd::Enqueue { tag: "t3".into(), jobs }));
+    until(&mut events, &mut model, |m| {
+        m.jobs().iter().any(|j| j.input == second && j.state == JobState::Running)
+    })
+    .await;
+    drop(handle);
+    let expected = second.with_extension("webp");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !expected.exists() {
+        assert!(Instant::now() < deadline, "job was cancelled when the app closed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
