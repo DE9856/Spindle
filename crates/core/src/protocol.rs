@@ -154,6 +154,14 @@ pub enum ClientMsg {
     /// Delete finished jobs from the history (the app's History screen). The helper is the
     /// only writer of `history.db`; queued/running jobs stay. Replied to with `history_cleared`.
     ClearHistory,
+    /// Read `settings.json` again and apply it to new jobs (the app saved it). Replied to with
+    /// `settings_reloaded`.
+    ReloadSettings,
+    /// The app window gained or lost focus: while focused, the app's own jobs don't notify
+    /// (it shows them). No reply; cleared when the connection closes.
+    AppFocus {
+        focused: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +272,11 @@ pub enum HelperMsg {
     HistoryCleared {
         count: usize,
     },
+    /// Reply to `reload_settings`; `problem` says why the file was ignored (defaults apply).
+    SettingsReloaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+    },
     /// The request was bad (unknown type, wrong proto, missing hello) or refused (a folder
     /// job with no files or too many). `tag` echoes a tagged `enqueue`'s tag; `reason` names
     /// refusals a client can act on.
@@ -353,6 +366,8 @@ mod tests {
         round_trip(&ClientMsg::Subscribe);
         round_trip(&ClientMsg::Status);
         round_trip(&ClientMsg::ClearHistory);
+        round_trip(&ClientMsg::ReloadSettings);
+        round_trip(&ClientMsg::AppFocus { focused: true });
         round_trip(&ClientMsg::Cancel { job_id: Some(id), all: false });
         round_trip(&ClientMsg::Targets { mime: Some("image/png".into()), path: None });
         let mut options = serde_json::Map::new();
@@ -405,6 +420,8 @@ mod tests {
         assert_eq!(to_line(&HelperMsg::error("x")), "{\"type\":\"error\",\"message\":\"x\"}\n");
         round_trip(&HelperMsg::Cancelled { count: 3 });
         round_trip(&HelperMsg::HistoryCleared { count: 7 });
+        round_trip(&HelperMsg::SettingsReloaded { problem: None });
+        round_trip(&HelperMsg::SettingsReloaded { problem: Some("bad json".into()) });
         assert_eq!(
             to_line(&ClientMsg::ClearHistory),
             "{\"type\":\"clear_history\"}

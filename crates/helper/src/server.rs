@@ -10,7 +10,7 @@ use crate::Helper;
 use crate::shared::Shared;
 use interprocess::local_socket::tokio::{Stream, prelude::*};
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
-use khepri_core::protocol::{ClientMsg, HelperMsg, PROTO_VERSION, from_line, to_line};
+use khepri_core::protocol::{ClientKind, ClientMsg, HelperMsg, PROTO_VERSION, from_line, to_line};
 use khepri_core::{Detected, Format};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -84,7 +84,7 @@ pub async fn serve(helper: Helper, cfg: ServerConfig) -> io::Result<bool> {
             _ = tick.tick() => {
                 if helper.active() > 0 || subscribers.load(Ordering::Relaxed) > 0 {
                     busy_at = Instant::now();
-                } else if busy_at.elapsed() >= cfg.idle {
+                } else if busy_at.elapsed() >= helper.idle().unwrap_or(cfg.idle) {
                     break;
                 }
             }
@@ -173,6 +173,9 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
     };
 
     let mut forwarder: Option<tokio::task::JoinHandle<()>> = None;
+    // This (app) connection said its window has focus: undone when it closes, so a crashed
+    // app can't silence notifications.
+    let mut app_focused = false;
     loop {
         let line = match read_line(&mut reader, &mut buf).await {
             Line::Text(l) => l,
@@ -208,6 +211,20 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
             }
             ClientMsg::Status => reply(&HelperMsg::Status { jobs: helper.status() }),
             ClientMsg::ClearHistory => reply(&HelperMsg::HistoryCleared { count: helper.clear_history() }),
+            ClientMsg::ReloadSettings => {
+                let (settings, problem) = khepri_platform::load_settings();
+                if let Some(p) = &problem {
+                    eprintln!("khepri helper: settings ignored ({p})");
+                }
+                helper.apply_settings(&settings);
+                reply(&HelperMsg::SettingsReloaded { problem });
+            }
+            // Only the app's own focus matters (its jobs are the ones it shows).
+            ClientMsg::AppFocus { focused } if client == ClientKind::App => {
+                app_focused = focused;
+                helper.set_app_focused(focused);
+            }
+            ClientMsg::AppFocus { .. } => {}
             ClientMsg::Targets { mime, path } => {
                 match targets_for(&helper, mime.as_deref(), path.as_ref().map(|p| p.0.as_path())) {
                     Ok(targets) => reply(&HelperMsg::Targets { targets }),
@@ -244,6 +261,9 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
     if let Some(f) = forwarder {
         f.abort();
         subscribers.fetch_sub(1, Ordering::Relaxed);
+    }
+    if app_focused {
+        helper.set_app_focused(false);
     }
     drop(tx);
     let _ = writer.await;

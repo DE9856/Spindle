@@ -432,13 +432,29 @@ pub fn into_dir(spec: &JobSpec) -> Option<PathBuf> {
 
 type MakeOutput = dyn Fn(&Path) -> Result<Pending, OutputError>;
 
-/// Reserve the job's output. `Ok(None)`: the job names nothing we can place (unknown target,
-/// wrong input count, a tool): the worker refuses it with the right code, writing nothing.
+/// Where outputs go: `base` (the `output` setting: Downloads/Khepri or a chosen folder)
+/// instead of next to the source when set; `fallback` (Downloads/Khepri) when that place
+/// can't be written.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Out<'a> {
+    pub base: Option<&'a Path>,
+    pub fallback: Option<&'a Path>,
+}
+
+/// Reserve the job's output next to its source. `Ok(None)`: the job names nothing we can
+/// place (unknown target, wrong input count, a tool): the worker refuses it with the right
+/// code, writing nothing.
 pub fn prepare(
     spec: &JobSpec,
     fallback: Option<&Path>,
     rules: PathRules,
 ) -> Result<Option<Pending>, OutputError> {
+    prepare_in(spec, Out { base: None, fallback }, rules)
+}
+
+/// [`prepare`] with the output rule's base folder.
+pub fn prepare_in(spec: &JobSpec, out: Out<'_>, rules: PathRules) -> Result<Option<Pending>, OutputError> {
+    let fallback = out.fallback;
     let into = into_dir(spec);
     let first = match spec.inputs.first() {
         Some(p) => p.0.as_path(),
@@ -475,7 +491,13 @@ pub fn prepare(
             fs::create_dir_all(&d)?;
             make(&d).map(Some)
         }
-        None => match make(parent_dir(first)) {
+        None => match out.base.map_or_else(
+            || make(parent_dir(first)),
+            |b| {
+                fs::create_dir_all(b)?;
+                make(b)
+            },
+        ) {
             Err(e) if e.unwritable() && fallback.is_some() => {
                 let fb = fallback.expect("checked");
                 fs::create_dir_all(fb)?;

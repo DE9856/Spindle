@@ -102,6 +102,8 @@ pub enum Change {
     Removed(usize),
     /// The helper cleared the history (`count` rows).
     HistoryCleared(usize),
+    /// The helper re-read the settings; `Some` = why the file was ignored.
+    SettingsReloaded(Option<String>),
 }
 
 /// A tagged request until its reply arrives.
@@ -295,6 +297,7 @@ impl JobModel {
                 None => changes.push(Change::Error(message)),
             },
             HelperMsg::HistoryCleared { count } => changes.push(Change::HistoryCleared(count)),
+            HelperMsg::SettingsReloaded { problem } => changes.push(Change::SettingsReloaded(problem)),
             // Replies with nothing to show (`cancelled` count, `targets`), worker-only `needs`.
             HelperMsg::Cancelled { .. } | HelperMsg::Targets { .. } | HelperMsg::Needs { .. } => {}
         }

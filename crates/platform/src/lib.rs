@@ -332,6 +332,27 @@ pub fn load_settings() -> (khepri_core::settings::Settings, Option<String>) {
     }
 }
 
+/// Write the settings file atomically (temp file, fsync, rename over), keeping keys this
+/// version doesn't know. The app is the only writer; the helper re-reads it on
+/// `reload_settings`.
+pub fn save_settings(s: &khepri_core::settings::Settings) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let dir = config_dir().ok_or_else(|| std::io::Error::other("no config folder"))?;
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("settings.json");
+    let existing = std::fs::read_to_string(&path).ok();
+    let text = s.merged_into(existing.as_deref());
+    let tmp = dir.join("settings.json.tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    // Rename over the old file (atomic on both OSes: Windows MoveFileEx REPLACE_EXISTING).
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
 /// The user's Downloads folder (`CLAUDE.md`: outputs go to `Downloads/Khepri/` when the
 /// source folder can't be written). `KHEPRI_DOWNLOADS_DIR` overrides.
 pub fn downloads_dir() -> Option<PathBuf> {

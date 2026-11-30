@@ -450,14 +450,7 @@ fn dump_targets() -> String {
 
 fn menu(action: &MenuAction) -> ExitCode {
     let result = match action {
-        MenuAction::Install => std::env::current_exe()
-            .and_then(|exe| exe.canonicalize())
-            // Windows: menu entries run the GUI-subsystem launcher next to us (no console
-            // window flashing on every click), when it's there.
-            .map(|exe| match exe.with_file_name("khepriw.exe") {
-                w if cfg!(windows) && w.is_file() => w,
-                _ => exe,
-            })
+        MenuAction::Install => khepri_platform::menu::menu_exe()
             .and_then(|exe| khepri_platform::menu::install(&exe, &dump_targets()))
             .map(|done| {
                 for f in &done.files {
@@ -596,7 +589,7 @@ fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Re
 
 /// The desktop app; a second launch hands its paths to the open window.
 fn app(paths: Vec<PathBuf>) -> ExitCode {
-    match khepri_app::run(paths, offered) {
+    match khepri_app::run(paths, offered, dump_targets) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("khepri: {e}");

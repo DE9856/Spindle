@@ -9,16 +9,16 @@ Status: Phases 1-4 done; Phase 5 (Slint app) in progress. Build/test: `cargo tes
 
 ## Current work
 - Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
-- Plan: `PLAN.md`, step 6 of 10 (1-3 done both laptops; 4 done on Windows, Fedora check batched).
+- Plan: `PLAN.md`, step 7 of 10 (1-3 done both laptops; 4 done on Windows, Fedora check batched).
 - Done: Phase 5 steps 1-3 (Windows checks of 2 + 3 passed 2026-11-30; kit `~\.khepri-menu-test\run-app.cmd` / `run-cli.cmd`, `step3\`).
-- In progress: step 6 (quality presets) done on Windows 2026-11-30: table measured + user-approved (perf.md), full suite green; uncommitted; user to glance at the app's Convert dropdown. Step 5 pushed (a5e8afd).
+- In progress: step 7 (Settings screen + live reload + output rule + focus silence) built on Windows 2026-11-30, uncommitted; full suite running, then Windows manual check. Ask user: delete 4 test rows a test leaked into the real %LOCALAPPDATA%\Khepri\history.db (inputs `...\Temp\.tmp*\Photos.png`). Step 6 pushed (b794496).
 - Next (order agreed 2026-11-30: Windows steps 5-8, then one Fedora visit):
-  1. User commits + pushes step 6.
-  2. Steps 7, 8 on Windows; each adds its items to PLAN.md "Fedora checklist".
+  1. Step 7 manual check, user commits + pushes.
+  2. Step 8 (About) on Windows; each adds its items to PLAN.md "Fedora checklist".
   3. One Fedora visit: run PLAN.md "Fedora checklist" (steps 4-8), then steps 9-10.
   Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC; Win menu still installed from `.khepri-menu-test\bin` (`menu uninstall` later).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-30 by Claude (Windows, step 6 done).
+- Updated: 2026-11-30 by Claude (Windows, step 7 built).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.

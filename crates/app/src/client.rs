@@ -34,6 +34,10 @@ pub enum Command {
     },
     /// History screen: the helper deletes finished jobs (it's the only DB writer).
     ClearHistory,
+    /// Settings saved: the helper re-reads them.
+    ReloadSettings,
+    /// The window gained or lost focus (the app's jobs don't notify while it has focus).
+    AppFocus(bool),
 }
 
 impl Command {
@@ -42,6 +46,8 @@ impl Command {
             Command::Enqueue { tag, jobs } => ClientMsg::Enqueue { jobs, tag: Some(tag) },
             Command::Cancel { job_id, all } => ClientMsg::Cancel { job_id, all },
             Command::ClearHistory => ClientMsg::ClearHistory,
+            Command::ReloadSettings => ClientMsg::ReloadSettings,
+            Command::AppFocus(focused) => ClientMsg::AppFocus { focused },
         }
     }
 }

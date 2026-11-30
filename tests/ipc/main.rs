@@ -829,3 +829,136 @@ async fn clear_history_through_the_helper() {
     assert!(matches!(final_of(&mut c, running).await, HelperMsg::Done { .. }));
     assert_eq!(reader.count(Filter::Done), 1, "it lands in the history afterwards");
 }
+
+/// Settings screen (step 7): the app saves `settings.json` and sends `reload_settings`; new
+/// jobs use the new values without a helper restart (recursive folders, output folder, idle
+/// time), a broken file is reported and changes nothing, and app jobs don't notify while the
+/// app has focus (cleared when it disconnects).
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_reload_and_app_focus() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("s.sock");
+    let state = sock.with_extension("state");
+    // Debug + KHEPRI_STATE_DIR: the helper's config folder is `<state>/config`.
+    let config = state.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let mut h = start_helper(&sock, &[]);
+    // Never `connect_or_start` here: losing the race to our helper would start one without
+    // this test's state/config dirs (it would read the user's real settings and history).
+    let _ = connect(&sock).await;
+    let mut app = Client::connect(&sock, ClientKind::App).await.unwrap();
+    app.send(&ClientMsg::Subscribe).await.unwrap();
+
+    async fn reload(c: &mut Client) -> Option<String> {
+        c.send(&ClientMsg::ReloadSettings).await.unwrap();
+        loop {
+            if let HelperMsg::SettingsReloaded { problem } = recv(c).await {
+                return problem;
+            }
+        }
+    }
+    async fn accepted(c: &mut Client) -> Vec<JobId> {
+        loop {
+            if let HelperMsg::Accepted { job_ids, tag: Some(_), .. } = recv(c).await {
+                return job_ids;
+            }
+        }
+    }
+    let folder_job = |dir: &Path| {
+        let mut s = convert(dir, "jpg");
+        s.options.insert("contents".into(), "image".into());
+        s
+    };
+
+    // A folder with one image on top and one in a subfolder.
+    let photos = tmp.path().join("Photos");
+    std::fs::create_dir_all(photos.join("sub")).unwrap();
+    for p in [photos.join("a.png"), photos.join("sub/b.png")] {
+        std::fs::copy(fixtures().join("images/photo.png"), p).unwrap();
+    }
+    app.send(&ClientMsg::Enqueue { jobs: vec![folder_job(&photos)], tag: Some("t1".into()) }).await.unwrap();
+    let top = accepted(&mut app).await;
+    assert_eq!(top.len(), 1, "default: top level only");
+    final_of(&mut app, top[0]).await;
+
+    // Recursive + an output folder, applied live.
+    let out = tmp.path().join("Results");
+    std::fs::write(
+        config.join("settings.json"),
+        serde_json::json!({"recursive_folders": true, "output": "folder", "output_folder": out, "from_the_future": 1})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(reload(&mut app).await, None);
+    app.send(&ClientMsg::Enqueue { jobs: vec![folder_job(&photos)], tag: Some("t2".into()) }).await.unwrap();
+    let deep = accepted(&mut app).await;
+    assert_eq!(deep.len(), 2, "subfolders now included");
+    // Both at once: they may finish in either order.
+    let mut left = deep.clone();
+    while !left.is_empty() {
+        match recv(&mut app).await {
+            HelperMsg::Done { job_id, output, .. } if left.contains(&job_id) => {
+                assert!(output.0.starts_with(&out), "{:?} not under the output folder", output.0);
+                left.retain(|i| *i != job_id);
+            }
+            HelperMsg::Failed { job_id, detail, .. } if left.contains(&job_id) => {
+                panic!("failed: {detail:?}")
+            }
+            _ => {}
+        }
+    }
+    let single = png_in(tmp.path());
+    app.send(&ClientMsg::Enqueue { jobs: vec![convert(&single, "webp")], tag: Some("t3".into()) })
+        .await
+        .unwrap();
+    let id = accepted(&mut app).await[0];
+    let HelperMsg::Done { output, .. } = final_of(&mut app, id).await else { panic!("done") };
+    assert_eq!(output.0.parent(), Some(out.as_path()), "a single file goes there too");
+
+    // Focus: the app's own jobs stay silent while it has focus.
+    let log = state.join("notifications.jsonl");
+    let count = |log: &Path| std::fs::read_to_string(log).map(|t| t.lines().count()).unwrap_or(0);
+    let before = count(&log);
+    app.send(&ClientMsg::AppFocus { focused: true }).await.unwrap();
+    app.send(&ClientMsg::Enqueue { jobs: vec![convert(&single, "jpg")], tag: Some("t4".into()) })
+        .await
+        .unwrap();
+    let id = accepted(&mut app).await[0];
+    final_of(&mut app, id).await;
+    assert_eq!(count(&log), before, "no notification while focused");
+    app.send(&ClientMsg::AppFocus { focused: false }).await.unwrap();
+    app.send(&ClientMsg::Enqueue { jobs: vec![convert(&single, "bmp")], tag: Some("t5".into()) })
+        .await
+        .unwrap();
+    let id = accepted(&mut app).await[0];
+    final_of(&mut app, id).await;
+    assert_eq!(count(&log), before + 1, "notifies again once unfocused");
+    // A focused app that goes away doesn't keep notifications off.
+    app.send(&ClientMsg::AppFocus { focused: true }).await.unwrap();
+    drop(app);
+    let mut app = Client::connect(&sock, ClientKind::App).await.unwrap();
+    app.send(&ClientMsg::Subscribe).await.unwrap();
+    app.send(&ClientMsg::Enqueue { jobs: vec![convert(&single, "tiff")], tag: Some("t6".into()) })
+        .await
+        .unwrap();
+    let id = accepted(&mut app).await[0];
+    final_of(&mut app, id).await;
+    assert_eq!(count(&log), before + 2, "focus cleared on disconnect");
+
+    // A broken file: reported, nothing changes (defaults apply).
+    std::fs::write(config.join("settings.json"), "{not json").unwrap();
+    assert!(reload(&mut app).await.is_some_and(|p| p.contains("settings.json")));
+
+    // Idle time from the settings: a short one makes the idle helper exit without a restart.
+    std::fs::write(config.join("settings.json"), r#"{"idle_timeout_s": 5}"#).unwrap();
+    assert_eq!(reload(&mut app).await, None);
+    drop(app);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if h.child.try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "helper ignored the new idle time");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}

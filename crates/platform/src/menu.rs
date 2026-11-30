@@ -141,6 +141,31 @@ fn remove_recorded() -> io::Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
+/// The program menu entries run: this executable, or on Windows the GUI-subsystem launcher
+/// `khepriw.exe` next to it when present (no console window flashing on every click).
+pub fn menu_exe() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    Ok(match exe.with_file_name("khepriw.exe") {
+        w if cfg!(windows) && w.is_file() => w,
+        _ => exe,
+    })
+}
+
+/// Whether the menu is installed now (the app's Settings toggle): the GNOME Files extension
+/// file, or the Explorer keys `install` recorded.
+pub fn is_installed() -> bool {
+    #[cfg(target_os = "linux")]
+    let installed = extension_path().is_ok_and(|p| p.is_file());
+    #[cfg(windows)]
+    let installed = {
+        use crate::explorer::{RECORD_KEY, RECORD_VALUE};
+        crate::os::registry::get(RECORD_KEY, RECORD_VALUE).is_some_and(|l| !l.trim().is_empty())
+    };
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let installed = false;
+    installed
+}
+
 /// Remove what `install` wrote. Returns the files removed.
 pub fn uninstall() -> io::Result<Vec<PathBuf>> {
     #[cfg(target_os = "linux")]

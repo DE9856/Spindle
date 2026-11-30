@@ -87,6 +87,8 @@ pub struct Config {
     pub caps: khepri_core::safety::Caps,
     /// Settings: quality preset for jobs that don't name one (`options.quality`).
     pub quality: khepri_core::settings::Quality,
+    /// Settings (`output`): put outputs here instead of next to the source.
+    pub output_base: Option<PathBuf>,
     /// `Downloads/Khepri`: outputs go here when the source folder can't be written.
     pub fallback_dir: Option<PathBuf>,
     /// Menu requests for the same action this close together share one batch (Explorer
@@ -143,6 +145,14 @@ impl Notify {
 /// Memory to plan per parallel job (same rule as the CLI; see `.project-memory/perf.md`).
 const MEMORY_PER_JOB: u64 = 512 * 1024 * 1024;
 
+/// Jobs at once when `max_parallel_jobs` is 0: one per core, limited by free memory.
+fn auto_parallel() -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let by_memory =
+        khepri_platform::available_memory().map_or(cores, |m| (m / MEMORY_PER_JOB).max(1) as usize);
+    cores.min(by_memory)
+}
+
 impl Config {
     pub fn new(worker_exe: PathBuf) -> Self {
         let defaults = khepri_core::settings::Settings::default();
@@ -175,6 +185,7 @@ impl Config {
             recursive_folders: false,
             caps: khepri_core::safety::Caps::default(),
             quality: khepri_core::settings::Quality::default(),
+            output_base: None,
             fallback_dir: None,
             menu_join: Duration::from_secs(1),
             menu_gather: Duration::from_millis(400),
@@ -291,6 +302,8 @@ struct Entry {
 struct Batch {
     /// Notify (menu/app client); otherwise the batch only tracks folder-job output folders.
     notify: bool,
+    /// From the app: silent while its window has focus (it shows the result itself).
+    app: bool,
     /// Output folders created for folder jobs: empty ones are removed when the batch ends.
     roots: Vec<PathBuf>,
     /// `Downloads/Khepri`: outputs there are explained in the notification.
@@ -358,6 +371,46 @@ struct Inner {
     gpu: tokio::sync::OnceCell<Mutex<khepri_core::gpu::GpuReport>>,
     /// PIDs of running workers: the IPC server refuses connections from them.
     workers: Mutex<std::collections::HashSet<u32>>,
+    /// Settings that apply without a restart (`reload_settings`).
+    live: Mutex<Live>,
+    /// The automatic parallel-job count (`max_parallel_jobs: 0`).
+    auto_parallel: usize,
+    /// The app window has focus: its jobs' notifications are skipped.
+    app_focused: std::sync::atomic::AtomicBool,
+}
+
+/// The settings the helper applies on `reload_settings`, without a restart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Live {
+    pub max_parallel: usize,
+    pub recursive_folders: bool,
+    pub caps: khepri_core::safety::Caps,
+    pub quality: khepri_core::settings::Quality,
+    pub worker_memory: u64,
+    pub video_worker_memory: u64,
+    pub output_base: Option<PathBuf>,
+    /// Idle exit; `None` = the server's own (start-up) value.
+    pub idle: Option<Duration>,
+}
+
+/// Idle exit from the settings (default 5 min); debug builds: `KHEPRI_IDLE_MS` (tests).
+pub fn idle_for(settings: &khepri_core::settings::Settings) -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("KHEPRI_IDLE_MS").ok().and_then(|v| v.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(settings.idle_timeout_s)
+}
+
+/// Where the `output` setting puts outputs (`None` = next to the source). `downloads` is
+/// Downloads/Khepri.
+pub fn output_base(settings: &khepri_core::settings::Settings, downloads: Option<&Path>) -> Option<PathBuf> {
+    use khepri_core::settings::OutputRule;
+    match settings.output {
+        OutputRule::NextToSource => None,
+        OutputRule::Downloads => downloads.map(Path::to_path_buf),
+        OutputRule::Folder => settings.output_folder.clone(),
+    }
 }
 
 /// Registers a running worker's PID (before it gets its job); removed on drop.
@@ -426,6 +479,17 @@ impl Helper {
         }
         let pools = cfg.pool_sizes.iter().map(|(p, n)| (*p, Arc::new(Semaphore::new((*n).max(1))))).collect();
         let global = Arc::new(Semaphore::new(cfg.max_parallel.max(1)));
+        let live = Live {
+            max_parallel: cfg.max_parallel.max(1),
+            recursive_folders: cfg.recursive_folders,
+            caps: cfg.caps,
+            quality: cfg.quality,
+            worker_memory: cfg.worker_memory,
+            video_worker_memory: cfg.video_worker_memory,
+            output_base: cfg.output_base.clone(),
+            idle: None,
+        };
+        let auto_parallel = auto_parallel();
         let (events, _) = broadcast::channel(4096);
         let queues = cfg.pool_sizes.keys().map(|p| (*p, Arc::new(PoolQueue::default()))).collect();
         let history = cfg.history.as_deref().and_then(|p| match history::History::open(p) {
@@ -458,8 +522,58 @@ impl Helper {
                 gathering: Mutex::new(BTreeMap::new()),
                 gpu: tokio::sync::OnceCell::new(),
                 workers: Mutex::new(std::collections::HashSet::new()),
+                live: Mutex::new(live),
+                auto_parallel,
+                app_focused: std::sync::atomic::AtomicBool::new(false),
             }),
         }
+    }
+
+    /// The settings in force now.
+    pub fn live(&self) -> Live {
+        lock(&self.inner.live).clone()
+    }
+
+    /// Apply `s` (the app saved settings and sent `reload_settings`). Jobs already queued
+    /// keep what they were given; new ones get the new values. A smaller parallel-job count
+    /// takes effect as running jobs finish. Must be called inside a tokio runtime.
+    pub fn apply_settings(&self, s: &khepri_core::settings::Settings) {
+        let ram = khepri_platform::total_memory();
+        let max_parallel =
+            if s.max_parallel_jobs > 0 { s.max_parallel_jobs } else { self.inner.auto_parallel };
+        let next = Live {
+            max_parallel: max_parallel.max(1),
+            recursive_folders: s.recursive_folders,
+            caps: s.extraction,
+            quality: s.quality,
+            worker_memory: sandbox::memory_cap(s.worker_memory_mb, ram),
+            video_worker_memory: sandbox::memory_cap(s.video_worker_memory_mb, ram),
+            output_base: output_base(s, self.inner.cfg.fallback_dir.as_deref()),
+            idle: Some(idle_for(s)),
+        };
+        let before = std::mem::replace(&mut *lock(&self.inner.live), next.clone()).max_parallel;
+        let global = &self.inner.global;
+        if next.max_parallel > before {
+            global.add_permits(next.max_parallel - before);
+        } else if next.max_parallel < before {
+            // Take the extra slots out of circulation as they come free.
+            let (sem, n) = (global.clone(), (before - next.max_parallel) as u32);
+            tokio::spawn(async move {
+                if let Ok(p) = sem.acquire_many_owned(n).await {
+                    p.forget();
+                }
+            });
+        }
+    }
+
+    /// Idle exit set by `reload_settings`, if any.
+    pub fn idle(&self) -> Option<Duration> {
+        lock(&self.inner.live).idle
+    }
+
+    /// The app's window gained or lost focus (`app_focus`; cleared when it disconnects).
+    pub fn set_app_focused(&self, focused: bool) {
+        self.inner.app_focused.store(focused, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The process `pid` is one of our workers or was started by one: its IPC connection is
@@ -574,7 +688,8 @@ impl Helper {
             .and_then(|(op, target)| self.join_menu_batch(*op, target, batch.len(), &roots));
         let group = joined.or_else(|| {
             first.filter(|_| (notify || !roots.is_empty()) && !batch.is_empty()).map(|(op, target)| {
-                let b = self.new_batch(notify, roots.clone(), op, target.clone(), batch.len());
+                let app = client == ClientKind::App;
+                let b = self.new_batch(notify, app, roots.clone(), op, target.clone(), batch.len());
                 if menu {
                     *lock(&self.inner.last_menu) =
                         Some(MenuBatch { at: Instant::now(), op, target, batch: Arc::downgrade(&b) });
@@ -624,15 +739,19 @@ impl Helper {
     fn new_batch(
         &self,
         notify: bool,
+        app: bool,
         roots: Vec<PathBuf>,
         op: Op,
         target: Option<String>,
         total: usize,
     ) -> Arc<Mutex<Batch>> {
+        // With an output rule, outputs in Downloads/Khepri are the user's choice: no note.
+        let rule = lock(&self.inner.live).output_base.is_some();
         Arc::new(Mutex::new(Batch {
             notify,
+            app,
             roots,
-            fallback: self.inner.cfg.fallback_dir.clone(),
+            fallback: if rule { None } else { self.inner.cfg.fallback_dir.clone() },
             op,
             target,
             total,
@@ -696,7 +815,7 @@ impl Helper {
             }
             let id = JobId::new();
             let group =
-                notify.then(|| self.new_batch(true, Vec::new(), Op::Compress, spec.target.clone(), 1));
+                notify.then(|| self.new_batch(true, false, Vec::new(), Op::Compress, spec.target.clone(), 1));
             lock(&self.inner.jobs).insert(
                 id,
                 Entry {
@@ -818,7 +937,7 @@ impl Helper {
         // The probe only reads its input.
         let sb = sandbox::Spec {
             reads: spec.inputs.clone(),
-            memory_bytes: cfg.video_worker_memory,
+            memory_bytes: self.live().video_worker_memory,
             cpu_secs: sandbox::cpu_cap(PROBE_TIMEOUT.as_secs(), 1),
             ..Default::default()
         };
@@ -877,12 +996,14 @@ impl Helper {
                 .options
                 .get("recursive")
                 .and_then(|v| v.as_bool())
-                .unwrap_or(self.inner.cfg.recursive_folders);
-            let fallback = self.inner.cfg.fallback_dir.as_deref();
+                .unwrap_or(self.live().recursive_folders);
+            let base = self.live().output_base;
+            let place =
+                output::Out { base: base.as_deref(), fallback: self.inner.cfg.fallback_dir.as_deref() };
             let confirmed = client == ClientKind::App
                 && spec.options.get("many_files").and_then(|v| v.as_bool()).unwrap_or(false);
             let limit = if confirmed { folder::MAX_FOLDER_FILES_CONFIRMED } else { folder::MAX_FOLDER_FILES };
-            match folder::expand(&spec, category, recursive, fallback, &offered, limit) {
+            match folder::expand_in(&spec, category, recursive, place, &offered, limit) {
                 Ok(expanded) => {
                     for e in expanded {
                         out.extend(e.jobs);
@@ -1014,7 +1135,8 @@ impl Helper {
             for r in finished_roots {
                 folder::prune_empty(&r);
             }
-            for n in notices {
+            let quiet = lock(batch).app && self.inner.app_focused.load(std::sync::atomic::Ordering::Relaxed);
+            for n in notices.into_iter().filter(|_| !quiet) {
                 self.notify(n);
             }
         }
@@ -1051,7 +1173,9 @@ impl Helper {
         let cfg = &self.inner.cfg;
         let mut spec = spec;
         // 2. The output name: an empty `.part` the worker may write into (and nothing else).
-        let pending = match output::prepare(&spec, cfg.fallback_dir.as_deref(), khepri_platform::PATH_RULES) {
+        let live = self.live();
+        let out = output::Out { base: live.output_base.as_deref(), fallback: cfg.fallback_dir.as_deref() };
+        let pending = match output::prepare_in(&spec, out, khepri_platform::PATH_RULES) {
             Ok(p) => p,
             Err(e) => return self.finish(failed(e.code(), format!("output: {e}"))),
         };
@@ -1098,13 +1222,13 @@ impl Helper {
         // 4. Run, retrying once on a crash.
         let deadline = Instant::now() + self.timeout_for(pool, bytes);
         if spec.op == Op::Extract && !spec.options.contains_key("caps") {
-            spec.options.insert("caps".into(), serde_json::to_value(cfg.caps).unwrap_or_default());
+            spec.options.insert("caps".into(), serde_json::to_value(live.caps).unwrap_or_default());
         }
         // The preset: the job's own (app/CLI `--quality`) if valid, else the setting.
         if matches!(spec.op, Op::Convert | Op::Compress)
             && khepri_core::settings::Quality::of(&spec.options).is_none()
         {
-            spec.options.insert("quality".into(), cfg.quality.as_str().into());
+            spec.options.insert("quality".into(), live.quality.as_str().into());
         }
         if spec.op == Op::Convert
             && !spec.options.contains_key("gpu_encoder")
@@ -1118,7 +1242,7 @@ impl Helper {
             _ => None,
         };
         let timeout = self.timeout_for(pool, bytes);
-        let sb = sandbox_spec(&spec, pending.as_ref(), scratch.path(), cfg, pool, timeout);
+        let sb = sandbox_spec(&spec, pending.as_ref(), scratch.path(), &live, pool, timeout);
         spec.options.insert("sandbox".into(), serde_json::to_value(&sb).unwrap_or_default());
         let wj = WorkerJob { job_id: id, job: spec };
         let mut last_crash = String::new();
@@ -1406,14 +1530,14 @@ fn sandbox_spec(
     spec: &JobSpec,
     pending: Option<&output::Pending>,
     scratch: Option<&Path>,
-    cfg: &Config,
+    live: &Live,
     pool: Pool,
     timeout: Duration,
 ) -> sandbox::Spec {
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let memory_bytes = match pool {
-        Pool::Remux | Pool::VideoCpu | Pool::VideoGpu => cfg.video_worker_memory,
-        _ => cfg.worker_memory,
+        Pool::Remux | Pool::VideoCpu | Pool::VideoGpu => live.video_worker_memory,
+        _ => live.worker_memory,
     };
     sandbox::Spec {
         reads: spec.inputs.clone(),

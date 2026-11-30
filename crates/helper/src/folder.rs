@@ -6,6 +6,7 @@
 //! whose name lies. Outputs go to a new sibling folder `Name (FMT)/` that mirrors the
 //! structure (subfolders only with `recursive`).
 
+use crate::output::Out;
 use crate::{Refused, ext_format};
 use khepri_core::paths::free_path;
 use khepri_core::protocol::{JobSpec, Op, Refusal, WirePath};
@@ -98,10 +99,18 @@ fn list(
     Ok(found)
 }
 
-/// `Photos` + JPG -> a new, empty `Photos (JPG)` next to it (`Photos (JPG) (1)` if taken).
-/// When `dir`'s parent can't be written, the new folder goes into `fallback` instead.
-fn create_root(dir: &Path, target: Format, fallback: Option<&Path>) -> Result<PathBuf, String> {
-    let parent = dir.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("can't convert a drive's root")?;
+/// `Photos` + JPG -> a new, empty `Photos (JPG)` next to it (`Photos (JPG) (1)` if taken),
+/// or in `out.base` (the output rule). When that place can't be written, the new folder goes
+/// into `out.fallback` instead.
+fn create_root(dir: &Path, target: Format, out: Out<'_>) -> Result<PathBuf, String> {
+    let fallback = out.fallback;
+    let parent = match out.base {
+        Some(b) => {
+            std::fs::create_dir_all(b).map_err(|e| format!("can't create {}: {e}", shown(b)))?;
+            b
+        }
+        None => dir.parent().filter(|p| !p.as_os_str().is_empty()).ok_or("can't convert a drive's root")?,
+    };
     match create_root_in(parent, dir, target) {
         Err(e)
             if e.kind() == io::ErrorKind::PermissionDenied
@@ -142,6 +151,18 @@ pub fn expand(
     category: Category,
     recursive: bool,
     fallback: Option<&Path>,
+    offered: &dyn Fn(Detected, Format) -> bool,
+    limit: usize,
+) -> Result<Vec<Expanded>, Refused> {
+    expand_in(spec, category, recursive, Out { base: None, fallback }, offered, limit)
+}
+
+/// [`expand`] with the output rule's base folder (`Name (FMT)/` goes there).
+pub fn expand_in(
+    spec: &JobSpec,
+    category: Category,
+    recursive: bool,
+    place: Out<'_>,
     offered: &dyn Fn(Detected, Format) -> bool,
     limit: usize,
 ) -> Result<Vec<Expanded>, Refused> {
@@ -186,7 +207,7 @@ pub fn expand(
         if files.is_empty() {
             continue;
         }
-        let root = create_root(dir, target, fallback)?;
+        let root = create_root(dir, target, place)?;
         let jobs = files
             .into_iter()
             .map(|rel| {

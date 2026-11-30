@@ -1,19 +1,8 @@
 //! `khepri --helper`: the per-session helper process (started on demand by any frontend).
 
-use khepri_core::settings::Settings;
 use khepri_helper::server::{ServerConfig, serve};
 use khepri_helper::{Config, Helper, Notify};
 use std::process::ExitCode;
-use std::time::Duration;
-
-/// Idle exit from the settings (default 5 min); tests shorten it with `KHEPRI_IDLE_MS`.
-fn idle(settings: &Settings) -> Duration {
-    #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("KHEPRI_IDLE_MS").ok().and_then(|v| v.parse().ok()) {
-        return Duration::from_millis(ms);
-    }
-    Duration::from_secs(settings.idle_timeout_s)
-}
 
 /// Where notifications go. Debug builds with an overridden state dir (every test sets one) log
 /// them to `<state>/notifications.jsonl` instead: tests never pop up on the desktop.
@@ -61,7 +50,7 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Read once at start; a changed file applies to the next helper (after idle exit).
+    // Read at start; the app sends `reload_settings` after saving (applies to new jobs).
     let (settings, problem) = khepri_platform::load_settings();
     if let Some(p) = problem {
         eprintln!("khepri helper: settings ignored ({p})");
@@ -75,6 +64,7 @@ pub fn run() -> ExitCode {
         cfg.caps = settings.extraction;
         cfg.quality = settings.quality;
         cfg.fallback_dir = khepri_platform::downloads_dir().map(|d| d.join("Khepri"));
+        cfg.output_base = khepri_helper::output_base(&settings, cfg.fallback_dir.as_deref());
         cfg.history = khepri_platform::state_dir().map(|d| d.join("history.db"));
         // Debug builds: tests fake the free space (workers read the same variable).
         #[cfg(debug_assertions)]
@@ -92,7 +82,8 @@ pub fn run() -> ExitCode {
         cfg.worker_memory = khepri_core::sandbox::memory_cap(settings.worker_memory_mb, ram);
         cfg.video_worker_memory = khepri_core::sandbox::memory_cap(settings.video_worker_memory_mb, ram);
         let helper = Helper::new(cfg);
-        serve(helper, ServerConfig { endpoint: endpoint.clone(), idle: idle(&settings) }).await
+        serve(helper, ServerConfig { endpoint: endpoint.clone(), idle: khepri_helper::idle_for(&settings) })
+            .await
     });
     match result {
         // Ok(false): another helper already serves this session, which is fine.

@@ -38,6 +38,19 @@ impl Quality {
     }
 }
 
+/// Where outputs go (`CLAUDE.md` Output + files). An explicit `--to`/folder-job output wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputRule {
+    /// Next to the source (`Downloads/Khepri/` only when that folder can't be written).
+    #[default]
+    NextToSource,
+    /// Always `Downloads/Khepri/`.
+    Downloads,
+    /// Always `output_folder` (next to the source if it isn't set).
+    Folder,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -55,6 +68,10 @@ pub struct Settings {
     pub video_worker_memory_mb: u64,
     /// Encoder preset for jobs that don't name one (menus always use this).
     pub quality: Quality,
+    pub output: OutputRule,
+    /// For `output: folder`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_folder: Option<std::path::PathBuf>,
 }
 
 impl Default for Settings {
@@ -67,11 +84,35 @@ impl Default for Settings {
             worker_memory_mb: 2048,
             video_worker_memory_mb: 4096,
             quality: Quality::Fast,
+            output: OutputRule::NextToSource,
+            output_folder: None,
         }
     }
 }
 
 impl Settings {
+    /// The file to write for `self`, keeping every key of `existing` (the current file's text)
+    /// that `Settings` doesn't know (a newer Khepri's), and its other values untouched where
+    /// `self` has none. Pretty-printed, keys in a stable order.
+    pub fn merged_into(&self, existing: Option<&str>) -> String {
+        let mut obj = existing
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+            .and_then(|v| match v {
+                serde_json::Value::Object(m) => Some(m),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if let Ok(serde_json::Value::Object(ours)) = serde_json::to_value(self) {
+            if !ours.contains_key("output_folder") {
+                obj.remove("output_folder");
+            }
+            obj.extend(ours);
+        }
+        let mut text = serde_json::to_string_pretty(&obj).unwrap_or_else(|_| "{}".into());
+        text.push('\n');
+        text
+    }
+
     /// Parse a settings file. Values out of range are clamped (an idle timeout of 0 would
     /// make every client start a fresh helper).
     pub fn parse(text: &str) -> Result<Settings, String> {
@@ -119,6 +160,32 @@ mod tests {
         assert_eq!(Quality::of(&o), None);
         o.insert("quality".into(), "balanced".into());
         assert_eq!(Quality::of(&o), Some(Quality::Balanced));
+    }
+
+    #[test]
+    fn saving_keeps_unknown_keys() {
+        let old = r#"{"from_the_future": {"x": 1}, "quality": "fast", "output_folder": "/old"}"#;
+        let s = Settings { quality: Quality::Smallest, ..Settings::default() };
+        let text = s.merged_into(Some(old));
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["from_the_future"]["x"], 1, "unknown key kept");
+        assert_eq!(v["quality"], "smallest");
+        assert!(v.get("output_folder").is_none(), "cleared value removed");
+        assert_eq!(Settings::parse(&text).unwrap(), s, "reads back the same");
+        // No file or a broken one: just ours.
+        assert_eq!(Settings::parse(&s.merged_into(None)).unwrap(), s);
+        assert_eq!(Settings::parse(&s.merged_into(Some("not json"))).unwrap(), s);
+    }
+
+    #[test]
+    fn output_rule() {
+        let s = Settings::parse(r#"{"output": "folder", "output_folder": "/data/out"}"#).unwrap();
+        assert_eq!(
+            (s.output, s.output_folder.as_deref()),
+            (OutputRule::Folder, Some(std::path::Path::new("/data/out")))
+        );
+        assert_eq!(Settings::default().output, OutputRule::NextToSource);
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("output_folder"));
     }
 
     #[test]

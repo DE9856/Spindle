@@ -1,5 +1,20 @@
 // Khepri desktop app (CLAUDE.md "Desktop app (Slint)").
-import { Button, ListView, Palette, AboutSlint, ScrollView, ProgressIndicator, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
+import { Button, ListView, Palette, AboutSlint, ScrollView, ProgressIndicator, ComboBox, CheckBox, LineEdit, SpinBox, GroupBox } from "std-widgets.slint";
+
+// The Settings screen's values (app `settings.rs` Form; ints in the units shown).
+export struct SettingsForm {
+    quality: int,
+    output: int,
+    output-folder: string,
+    recursive: bool,
+    parallel: int,
+    idle-minutes: int,
+    max-total-gb: int,
+    max-entries: int,
+    max-ratio: int,
+    worker-mb: int,
+    video-worker-mb: int,
+}
 
 export struct FileRow {
     name: string,
@@ -212,6 +227,195 @@ component HistoryPage inherits Rectangle {
     }
 }
 
+// One labelled row of the Settings screen.
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> note;
+    spacing: 12px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Text { text: label; wrap: word-wrap; }
+        if note != "": Text { text: note; font-size: 11px; wrap: word-wrap; color: Palette.foreground.transparentize(0.45); }
+    }
+    @children
+}
+
+// Settings: every change is saved (settings.json) and the helper applies it to new jobs.
+component SettingsPage inherits Rectangle {
+    in-out property <SettingsForm> form;
+    in property <[string]> qualities;
+    in property <[string]> output-rules;
+    in property <int> max-memory-mb;
+    in property <bool> menu-installed;
+    in property <bool> menu-busy;
+    in property <string> menu-name;
+    in property <string> status;
+    callback changed();
+    callback choose-folder();
+    callback set-menu(bool);
+    ScrollView {
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            alignment: start;
+            Text { text: "Settings"; font-size: 22px; font-weight: 600; }
+            if status != "": Text { text: status; wrap: word-wrap; color: Palette.foreground.transparentize(0.4); }
+            GroupBox {
+                title: "Conversions";
+                VerticalLayout {
+                    spacing: 10px;
+                    SettingRow {
+                        label: "Quality";
+                        note: "Balanced and Smallest take longer for smaller files; quality looks the same.";
+                        ComboBox {
+                            width: 180px;
+                            model: qualities;
+                            current-index: form.quality;
+                            accessible-label: "Quality";
+                            selected => { root.form.quality = self.current-index; root.changed(); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Save results";
+                        note: root.form.output == 2 ? (root.form.output-folder == "" ? "Choose a folder." : root.form.output-folder) : "";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ComboBox {
+                                width: 180px;
+                                model: output-rules;
+                                current-index: form.output;
+                                accessible-label: "Save results";
+                                selected => { root.form.output = self.current-index; root.changed(); }
+                            }
+                            if root.form.output == 2: Button { text: "Choose…"; clicked => { root.choose-folder(); } }
+                        }
+                    }
+                    SettingRow {
+                        label: "Include subfolders";
+                        note: "When converting the contents of a folder.";
+                        CheckBox {
+                            checked: form.recursive;
+                            accessible-label: "Include subfolders";
+                            toggled => { root.form.recursive = self.checked; root.changed(); }
+                        }
+                    }
+                }
+            }
+            GroupBox {
+                title: "Background helper";
+                VerticalLayout {
+                    spacing: 10px;
+                    SettingRow {
+                        label: "Jobs at once";
+                        note: "0 = automatic (one per core, as memory allows).";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 0;
+                            maximum: 64;
+                            value: form.parallel;
+                            accessible-label: "Jobs at once";
+                            edited(v) => { root.form.parallel = v; root.changed(); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Close when idle after (minutes)";
+                        note: "Stays open while this window is.";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 1;
+                            maximum: 1440;
+                            value: form.idle-minutes;
+                            accessible-label: "Close when idle after, minutes";
+                            edited(v) => { root.form.idle-minutes = v; root.changed(); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Memory per job (MB)";
+                        note: "Images, audio, archives. At most half the RAM.";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 512;
+                            maximum: root.max-memory-mb;
+                            step-size: 256;
+                            value: form.worker-mb;
+                            accessible-label: "Memory per job, megabytes";
+                            edited(v) => { root.form.worker-mb = v; root.changed(); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Memory per video job (MB)";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 512;
+                            maximum: root.max-memory-mb;
+                            step-size: 256;
+                            value: form.video-worker-mb;
+                            accessible-label: "Memory per video job, megabytes";
+                            edited(v) => { root.form.video-worker-mb = v; root.changed(); }
+                        }
+                    }
+                }
+            }
+            GroupBox {
+                title: "Archive safety limits";
+                VerticalLayout {
+                    spacing: 10px;
+                    SettingRow {
+                        label: "Largest extraction (GB)";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 1;
+                            maximum: 10000;
+                            value: form.max-total-gb;
+                            accessible-label: "Largest extraction, gigabytes";
+                            edited(v) => { root.form.max-total-gb = v; root.changed(); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Most files in one archive";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 1;
+                            maximum: 10000000;
+                            step-size: 1000;
+                            value: form.max-entries;
+                            accessible-label: "Most files in one archive";
+                            edited(v) => { root.form.max-entries = v; root.changed(); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Highest compression ratio";
+                        note: "Archives that expand more than this (once over 1 GB) are refused as likely bombs.";
+                        SpinBox {
+                            width: 120px;
+                            minimum: 1;
+                            maximum: 100000;
+                            step-size: 10;
+                            value: form.max-ratio;
+                            accessible-label: "Highest compression ratio";
+                            edited(v) => { root.form.max-ratio = v; root.changed(); }
+                        }
+                    }
+                }
+            }
+            GroupBox {
+                title: "Right-click menu";
+                SettingRow {
+                    label: "Show Khepri in " + root.menu-name;
+                    note: root.menu-busy ? "Working…" : "";
+                    CheckBox {
+                        checked: root.menu-installed;
+                        enabled: !root.menu-busy;
+                        accessible-label: "Show Khepri in " + root.menu-name;
+                        toggled => { root.set-menu(self.checked); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component NavItem inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
@@ -239,17 +443,6 @@ component NavItem inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         clicked => { root.clicked(); }
-    }
-}
-
-component Placeholder inherits Rectangle {
-    in property <string> title;
-    in property <string> note;
-    VerticalLayout {
-        alignment: center;
-        spacing: 6px;
-        Text { text: title; font-size: 20px; horizontal-alignment: center; }
-        Text { text: note; horizontal-alignment: center; color: Palette.foreground.transparentize(0.4); }
     }
 }
 
@@ -459,6 +652,17 @@ export component AppWindow inherits Window {
     in property <bool> history-has-more;
     in property <string> history-summary;
     in-out property <bool> confirm-clear;
+    in-out property <SettingsForm> settings-form;
+    in property <[string]> setting-qualities;
+    in property <[string]> setting-output-rules;
+    in property <int> max-memory-mb: 8192;
+    in property <bool> menu-installed;
+    in property <bool> menu-busy;
+    in property <string> menu-name;
+    in property <string> settings-status;
+    callback settings-changed();
+    callback choose-output-folder();
+    callback set-menu(bool);
     in-out property <int> page: 0;
     callback page-changed(int);
     callback history-set-filter(int);
@@ -545,7 +749,19 @@ export component AppWindow inherits Window {
             more => { root.history-more(); }
             clear => { root.confirm-clear = true; }
         }
-        if page == 4: Placeholder { title: "Settings"; note: "Coming in a later step."; }
+        if page == 4: SettingsPage {
+            form <=> root.settings-form;
+            qualities: root.setting-qualities;
+            output-rules: root.setting-output-rules;
+            max-memory-mb: root.max-memory-mb;
+            menu-installed: root.menu-installed;
+            menu-busy: root.menu-busy;
+            menu-name: root.menu-name;
+            status: root.settings-status;
+            changed => { root.settings-changed(); }
+            choose-folder => { root.choose-output-folder(); }
+            set-menu(on) => { root.set-menu(on); }
+        }
         if page == 5: ScrollView {
             VerticalLayout {
                 padding: 20px;

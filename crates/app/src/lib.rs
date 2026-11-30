@@ -5,6 +5,7 @@ pub mod client;
 pub mod convert;
 pub mod history;
 pub mod jobs;
+pub mod settings;
 mod single;
 
 use khepri_core::protocol::{HelperMsg, JobId, JobSpec, Op, Refusal};
@@ -28,8 +29,9 @@ pub enum AppError {
 
 /// Open the window with `paths` added, or hand them to the window that's already open
 /// (single instance: that one comes to the front and this returns at once). `offer` lists
-/// the conversion targets this build produces (the binary's engines).
-pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
+/// the conversion targets this build produces (the binary's engines); `targets_dump` is
+/// `khepri targets --dump` (written by the menu toggle for the GNOME extension).
+pub fn run(paths: Vec<PathBuf>, offer: convert::Offer, targets_dump: fn() -> String) -> Result<(), AppError> {
     let listener = match single::claim(&paths)? {
         single::Claim::Forwarded => return Ok(()),
         single::Claim::First(l) => l,
@@ -38,10 +40,22 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
 
     let ui = AppWindow::new()?;
     ui.set_version(env!("CARGO_PKG_VERSION").into());
-    // The Convert screen's preset starts at the `quality` setting.
-    let quality = khepri_platform::load_settings().0.quality;
-    let qi = Quality::ALL.iter().position(|q| *q == quality).unwrap_or(0);
+    // Settings: shown on the Settings screen; the Convert screen's preset starts at `quality`.
+    let (loaded, problem) = khepri_platform::load_settings();
+    let qi = Quality::ALL.iter().position(|q| *q == loaded.quality).unwrap_or(0);
     ui.set_quality_index(i32::try_from(qi).unwrap_or(0));
+    let ram = khepri_platform::total_memory();
+    ui.set_settings_form(form_to_ui(&settings::form(&loaded, ram)));
+    ui.set_max_memory_mb(i32::try_from(settings::max_memory_mb(ram)).unwrap_or(i32::MAX));
+    ui.set_setting_qualities(strings(&settings::QUALITY_LABELS));
+    ui.set_setting_output_rules(strings(&settings::OUTPUT_RULES.map(|(_, l)| l)));
+    ui.set_menu_name(
+        if cfg!(windows) { "the Explorer right-click menu" } else { "the Files right-click menu" }.into(),
+    );
+    ui.set_menu_installed(khepri_platform::menu::is_installed());
+    if let Some(p) = problem {
+        ui.set_settings_status(format!("The settings file couldn't be read ({p}); showing defaults.").into());
+    }
     let files = Rc::new(VecModel::<FileRow>::default());
     ui.set_files(ModelRc::from(files.clone()));
     let jobs = Rc::new(VecModel::<JobRow>::default());
@@ -71,6 +85,9 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
             history: history::View::new(khepri_platform::state_dir().map(|d| d.join("history.db"))),
             history_rows,
             history_timer: slint::Timer::default(),
+            settings: loaded,
+            save_timer: slint::Timer::default(),
+            focused: false,
         })
     });
     with_state(|s| {
@@ -185,6 +202,64 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
     });
     ui.on_history_open(|i| with_state(|s| s.open_history(index(i), false)));
     ui.on_history_show(|i| with_state(|s| s.open_history(index(i), true)));
+    ui.on_settings_changed({
+        let ui = ui.as_weak();
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                with_state(|s| s.schedule_save(&ui));
+            }
+        }
+    });
+    ui.on_choose_output_folder({
+        let ui = ui.as_weak();
+        move || {
+            let ui = ui.clone();
+            std::thread::spawn(move || {
+                let Some(dir) = rfd::FileDialog::new().set_title("Save results in").pick_folder() else {
+                    return;
+                };
+                let _ = ui.upgrade_in_event_loop(move |ui| {
+                    let mut f = ui.get_settings_form();
+                    f.output_folder = dir.to_string_lossy().as_ref().into();
+                    ui.set_settings_form(f);
+                    with_state(|s| {
+                        s.settings.output_folder = Some(dir);
+                        s.schedule_save(&ui);
+                    });
+                });
+            });
+        }
+    });
+    ui.on_set_menu({
+        let ui = ui.as_weak();
+        move |on| {
+            let Some(w) = ui.upgrade() else { return };
+            w.set_menu_busy(true);
+            let ui = ui.clone();
+            // Registry / file writes: off the UI thread.
+            std::thread::spawn(move || {
+                let result = if on {
+                    khepri_platform::menu::menu_exe()
+                        .and_then(|exe| khepri_platform::menu::install(&exe, &targets_dump()))
+                        .map(|done| done.notes.join(" "))
+                } else {
+                    khepri_platform::menu::uninstall().map(|_| String::new())
+                };
+                let _ = ui.upgrade_in_event_loop(move |ui| {
+                    ui.set_menu_busy(false);
+                    ui.set_menu_installed(khepri_platform::menu::is_installed());
+                    ui.set_settings_status(
+                        match result {
+                            Ok(notes) if on => format!("Menu added. {notes}").trim().to_owned(),
+                            Ok(_) => "Menu removed.".to_owned(),
+                            Err(e) => format!("Couldn't change the menu: {e}"),
+                        }
+                        .into(),
+                    );
+                });
+            });
+        }
+    });
     ui.on_cancel_job(|i| with_state(|s| s.cancel(Some(index(i)))));
     ui.on_cancel_all(|| with_state(|s| s.cancel(None)));
     ui.on_retry_job(|i| with_state(|s| s.retry(index(i))));
@@ -208,6 +283,13 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer) -> Result<(), AppError> {
             match event {
                 winit::event::WindowEvent::HoveredFile(_) => ui.set_drop_hover(true),
                 winit::event::WindowEvent::HoveredFileCancelled => ui.set_drop_hover(false),
+                winit::event::WindowEvent::Focused(focused) => {
+                    let focused = *focused;
+                    with_state(|s| {
+                        s.focused = focused;
+                        s.helper.send(client::Command::AppFocus(focused));
+                    });
+                }
                 winit::event::WindowEvent::DroppedFile(p) => {
                     ui.set_drop_hover(false);
                     ui.set_page(0);
@@ -256,6 +338,12 @@ struct State {
     history_rows: Rc<VecModel<HistoryRow>>,
     /// Coalesces History refreshes while many jobs finish.
     history_timer: slint::Timer,
+    /// As loaded (fields the Settings screen doesn't show are kept on save).
+    settings: khepri_core::settings::Settings,
+    /// Saves once the user stops changing values.
+    save_timer: slint::Timer,
+    /// The window has focus (told to each new helper after a reconnect).
+    focused: bool,
 }
 
 /// `page` of the History screen (nav order in `app.slint`).
@@ -417,6 +505,37 @@ impl State {
         });
     }
 
+    /// Save the Settings screen shortly after the last change (spin boxes fire per step).
+    fn schedule_save(&self, ui: &AppWindow) {
+        let weak = ui.as_weak();
+        self.save_timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(400),
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    with_state(|s| s.save_settings(&ui));
+                }
+            },
+        );
+    }
+
+    /// Write `settings.json` (keeps unknown keys) and have the helper re-read it.
+    fn save_settings(&mut self, ui: &AppWindow) {
+        let mut form = form_from_ui(&ui.get_settings_form());
+        if form.output_folder.is_none() {
+            form.output_folder = self.settings.output_folder.clone();
+        }
+        let next = settings::apply(&self.settings, &form);
+        match khepri_platform::save_settings(&next) {
+            Ok(_) => {
+                self.settings = next;
+                self.helper.send(client::Command::ReloadSettings);
+                ui.set_settings_status("Saved. New jobs use these settings.".into());
+            }
+            Err(e) => ui.set_settings_status(format!("Couldn't save the settings: {e}").into()),
+        }
+    }
+
     /// Cancel row `i`, or (`None`) everything queued or running.
     fn cancel(&mut self, i: Option<usize>) {
         let cmd = match i {
@@ -506,6 +625,9 @@ fn on_helper_event(ui: &AppWindow, event: client::Event) {
         let changes = match event {
             client::Event::Connected => {
                 ui.set_helper_status(SharedString::new());
+                if s.focused {
+                    s.helper.send(client::Command::AppFocus(true));
+                }
                 return;
             }
             client::Event::Disconnected(why) => {
@@ -538,6 +660,12 @@ fn on_helper_event(ui: &AppWindow, event: client::Event) {
                 }
                 jobs::Change::Error(e) => ui.set_helper_status(e.into()),
                 jobs::Change::HistoryCleared(_) => s.refresh_history(ui, true),
+                jobs::Change::SettingsReloaded(Some(problem)) => {
+                    ui.set_settings_status(
+                        format!("Saved, but the helper couldn't read it: {problem}").into(),
+                    );
+                }
+                jobs::Change::SettingsReloaded(None) => {}
                 jobs::Change::Refused { reason: Some(Refusal::TooManyFiles), jobs, .. } => {
                     s.confirms.push_back(jobs);
                     if s.confirms.len() == 1 {
@@ -607,6 +735,54 @@ fn file_row(it: &convert::Item) -> FileRow {
         categories: strings(it.categories()),
         category: i32::try_from(it.category).unwrap_or(0),
         recursive: it.recursive,
+    }
+}
+
+fn strings(items: &[&str]) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(items.iter().map(|s| SharedString::from(*s)).collect::<Vec<_>>()))
+}
+
+fn as_int(v: u32) -> i32 {
+    i32::try_from(v).unwrap_or(i32::MAX)
+}
+
+fn form_to_ui(f: &settings::Form) -> SettingsForm {
+    SettingsForm {
+        quality: as_int(f.quality as u32),
+        output: as_int(f.output as u32),
+        output_folder: f
+            .output_folder
+            .as_deref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .into(),
+        recursive: f.recursive,
+        parallel: as_int(f.parallel),
+        idle_minutes: as_int(f.idle_minutes),
+        max_total_gb: as_int(f.max_total_gb),
+        max_entries: as_int(f.max_entries),
+        max_ratio: as_int(f.max_ratio),
+        worker_mb: as_int(f.worker_mb),
+        video_worker_mb: as_int(f.video_worker_mb),
+    }
+}
+
+/// The screen's values. `output_folder` comes back `None`: the real (lossless) path is kept
+/// in `State` (`settings.output_folder` or the one just picked), never this display string.
+fn form_from_ui(f: &SettingsForm) -> settings::Form {
+    let u = |v: i32| u32::try_from(v).unwrap_or(0);
+    settings::Form {
+        quality: u(f.quality) as usize,
+        output: u(f.output) as usize,
+        output_folder: None,
+        recursive: f.recursive,
+        parallel: u(f.parallel),
+        idle_minutes: u(f.idle_minutes),
+        max_total_gb: u(f.max_total_gb),
+        max_entries: u(f.max_entries),
+        max_ratio: u(f.max_ratio),
+        worker_mb: u(f.worker_mb),
+        video_worker_mb: u(f.video_worker_mb),
     }
 }
 
