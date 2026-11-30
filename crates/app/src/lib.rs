@@ -1,6 +1,7 @@
 //! Khepri desktop app (Slint), `CLAUDE.md` "Desktop app (Slint)". The app is just another
 //! helper client: no parsing or file writing here (Hard rules), only `settings.json` later.
 
+pub mod about;
 pub mod client;
 pub mod convert;
 pub mod history;
@@ -27,11 +28,21 @@ pub enum AppError {
     Io(#[from] std::io::Error),
 }
 
+/// What the `khepri` binary gives the app (it links the engines; this crate doesn't).
+#[derive(Clone, Copy)]
+pub struct Host {
+    /// The conversion targets this build produces.
+    pub offer: convert::Offer,
+    /// `khepri targets --dump` (the menu toggle writes it for the GNOME extension).
+    pub targets_dump: fn() -> String,
+    /// Linked libraries and their versions (About).
+    pub libraries: fn() -> Vec<khepri_core::versions::Library>,
+}
+
 /// Open the window with `paths` added, or hand them to the window that's already open
-/// (single instance: that one comes to the front and this returns at once). `offer` lists
-/// the conversion targets this build produces (the binary's engines); `targets_dump` is
-/// `khepri targets --dump` (written by the menu toggle for the GNOME extension).
-pub fn run(paths: Vec<PathBuf>, offer: convert::Offer, targets_dump: fn() -> String) -> Result<(), AppError> {
+/// (single instance: that one comes to the front and this returns at once).
+pub fn run(paths: Vec<PathBuf>, host: Host) -> Result<(), AppError> {
+    let Host { offer, targets_dump, libraries } = host;
     let listener = match single::claim(&paths)? {
         single::Claim::Forwarded => return Ok(()),
         single::Claim::First(l) => l,
@@ -53,6 +64,8 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer, targets_dump: fn() -> Str
         if cfg!(windows) { "the Explorer right-click menu" } else { "the Files right-click menu" }.into(),
     );
     ui.set_menu_installed(khepri_platform::menu::is_installed());
+    ui.set_about_libraries(about_rows(&about::libraries(&libraries())));
+    ui.set_about_office(about_rows(&[about::office()]));
     if let Some(p) = problem {
         ui.set_settings_status(format!("The settings file couldn't be read ({p}); showing defaults.").into());
     }
@@ -170,10 +183,19 @@ pub fn run(paths: Vec<PathBuf>, offer: convert::Offer, targets_dump: fn() -> Str
     ui.on_page_changed({
         let ui = ui.as_weak();
         move |page| {
-            if page == HISTORY_PAGE
-                && let Some(ui) = ui.upgrade()
-            {
+            let Some(ui) = ui.upgrade() else { return };
+            if page == HISTORY_PAGE {
                 with_state(|s| s.refresh_history(&ui, true));
+            } else if page == ABOUT_PAGE && ui.get_about_state() == 0 {
+                load_machine_info(&ui, false);
+            }
+        }
+    });
+    ui.on_reprobe({
+        let ui = ui.as_weak();
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                load_machine_info(&ui, true);
             }
         }
     });
@@ -346,8 +368,53 @@ struct State {
     focused: bool,
 }
 
-/// `page` of the History screen (nav order in `app.slint`).
+/// `page` of the History and About screens (nav order in `app.slint`).
 const HISTORY_PAGE: i32 = 2;
+const ABOUT_PAGE: i32 = 5;
+
+/// GPU encoders + sandbox layers, exactly as `khepri info --json` (same function): off the UI
+/// thread (it starts `khepri --sandbox-check`, and `reprobe` test-encodes on every GPU).
+fn load_machine_info(ui: &AppWindow, reprobe: bool) {
+    ui.set_about_state(1);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let info = std::env::current_exe().map(|exe| khepri_helper::gpu::machine_info(&exe, reprobe));
+        let _ = weak.upgrade_in_event_loop(move |ui| match info {
+            Ok(info) => {
+                ui.set_about_gpu(about_rows(&about::gpu(&info)));
+                ui.set_about_sandbox(about_rows(&about::sandbox(&info)));
+                ui.set_about_state(2);
+            }
+            Err(e) => {
+                let row = about::Row {
+                    name: "Khepri".into(),
+                    value: "unknown".into(),
+                    detail: e.to_string(),
+                    ok: Some(false),
+                };
+                ui.set_about_gpu(about_rows(std::slice::from_ref(&row)));
+                ui.set_about_state(2);
+            }
+        });
+    });
+}
+
+fn about_rows(rows: &[about::Row]) -> ModelRc<AboutRow> {
+    let rows: Vec<AboutRow> = rows
+        .iter()
+        .map(|r| AboutRow {
+            name: r.name.as_str().into(),
+            value: r.value.as_str().into(),
+            detail: r.detail.as_str().into(),
+            state: match r.ok {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            },
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };

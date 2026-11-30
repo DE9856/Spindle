@@ -12,6 +12,7 @@ pub mod safety;
 pub mod sandbox;
 pub mod settings;
 pub mod space;
+pub mod versions;
 
 pub use error::ErrorCode;
 pub use format::{Category, Detected, Format, detect};

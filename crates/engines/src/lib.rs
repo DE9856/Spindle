@@ -20,6 +20,7 @@ pub mod gpu;
 pub mod image;
 pub mod quality;
 mod readahead;
+pub mod versions;
 pub mod video;
 
 pub use archive::{ExtractOptions, Extracted};

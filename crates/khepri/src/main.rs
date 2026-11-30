@@ -267,30 +267,6 @@ fn sandbox_check() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Run [`sandbox_check`] in a child process (applying the sandbox is irreversible).
-fn sandbox_layers(exe: &Path) -> Vec<khepri_core::sandbox::Layer> {
-    let failed = |why: String| {
-        vec![khepri_core::sandbox::Layer { layer: "sandbox".into(), active: false, detail: why }]
-    };
-    let out = match std::process::Command::new(exe)
-        .arg("--sandbox-check")
-        .stdin(std::process::Stdio::null())
-        .output()
-    {
-        Ok(o) => o,
-        Err(e) => return failed(format!("check did not start: {e}")),
-    };
-    serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|e| failed(format!("check failed ({}): {e}", out.status)))
-}
-
-/// `khepri info --json` without files.
-#[derive(Serialize)]
-struct MachineInfo<'a> {
-    gpu: &'a khepri_core::gpu::GpuReport,
-    sandbox: &'a [khepri_core::sandbox::Layer],
-}
-
 /// `khepri info` without files: which GPU encoders work (cached in `<state>/gpu.json`) and
 /// which worker sandbox layers this machine has (checked live).
 fn gpu_info(rep: Reporter, reprobe: bool) -> bool {
@@ -301,14 +277,13 @@ fn gpu_info(rep: Reporter, reprobe: bool) -> bool {
             return false;
         }
     };
-    let cache = khepri_platform::state_dir().map(|d| d.join("gpu.json"));
-    let r = khepri_helper::gpu::report(&exe, cache.as_deref(), reprobe);
-    let sandbox = sandbox_layers(&exe);
+    // Same data as the app's About screen.
+    let info = khepri_helper::gpu::machine_info(&exe, reprobe);
     if rep.json {
-        let info = MachineInfo { gpu: &r, sandbox: &sandbox };
         println!("{}", serde_json::to_string(&info).expect("serializable"));
         return true;
     }
+    let (r, sandbox) = (info.gpu, info.sandbox);
     println!("GPU encoders");
     if let Some(e) = &r.error {
         println!("  probe failed: {e} (CPU encoders are used)");
@@ -589,7 +564,12 @@ fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Re
 
 /// The desktop app; a second launch hands its paths to the open window.
 fn app(paths: Vec<PathBuf>) -> ExitCode {
-    match khepri_app::run(paths, offered, dump_targets) {
+    let host = khepri_app::Host {
+        offer: offered,
+        targets_dump: dump_targets,
+        libraries: khepri_engines::versions::libraries,
+    };
+    match khepri_app::run(paths, host) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("khepri: {e}");

@@ -11,7 +11,7 @@
 //!    through earlier links refuse the archive.
 //! 6. Nothing is executed: only built-in decompressors are accepted (see `Reader::open`).
 
-mod ffi;
+pub(crate) mod ffi;
 mod handle;
 
 use crate::{EngineError, Input, Output, Progress, TrackedOutput, io_code};

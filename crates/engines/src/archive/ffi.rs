@@ -48,6 +48,8 @@ pub type archive_close_callback = unsafe extern "C" fn(*mut archive, *mut c_void
 pub type archive_free_callback = unsafe extern "C" fn(*mut archive, *mut c_void) -> c_int;
 
 unsafe extern "C" {
+    /// "libarchive 3.7.7 zlib/1.3.1 liblzma/5.6.3 ..." (About screen).
+    pub fn archive_version_details() -> *const c_char;
     // reading
     pub fn archive_read_new() -> *mut archive;
     pub fn archive_read_support_filter_none(a: *mut archive) -> c_int;

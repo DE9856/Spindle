@@ -25,6 +25,37 @@ pub fn fingerprint(exe: &Path) -> String {
 
 /// The cached report if it matches this machine, else a fresh probe (written to `cache`).
 /// `reprobe` ignores the cache. Blocks for up to [`PROBE_TIMEOUT`].
+/// `khepri info --json` without files, and the app's About screen: which GPU encoders work
+/// (cached probe, or a fresh one with `reprobe`) and which worker sandbox layers this machine
+/// has (checked live in a child: applying the sandbox can't be undone).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MachineInfo {
+    pub gpu: GpuReport,
+    pub sandbox: Vec<khepri_core::sandbox::Layer>,
+}
+
+/// [`MachineInfo`] for the `khepri` executable `exe` (its GPU cache is `<state>/gpu.json`).
+pub fn machine_info(exe: &Path, reprobe: bool) -> MachineInfo {
+    let cache = khepri_platform::state_dir().map(|d| d.join("gpu.json"));
+    MachineInfo { gpu: report(exe, cache.as_deref(), reprobe), sandbox: sandbox_layers(exe) }
+}
+
+/// Run `khepri --sandbox-check` in a child and read the layers it reports.
+pub fn sandbox_layers(exe: &Path) -> Vec<khepri_core::sandbox::Layer> {
+    let failed = |why: String| {
+        vec![khepri_core::sandbox::Layer { layer: "sandbox".into(), active: false, detail: why }]
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--sandbox-check").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    khepri_platform::hide_window(&mut cmd);
+    let out = match cmd.output() {
+        Ok(o) => o,
+        Err(e) => return failed(format!("check did not start: {e}")),
+    };
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| failed(format!("check failed ({}): {e}", out.status)))
+}
+
 pub fn report(exe: &Path, cache: Option<&Path>, reprobe: bool) -> GpuReport {
     let fp = fingerprint(exe);
     if !reprobe

@@ -227,6 +227,84 @@ component HistoryPage inherits Rectangle {
     }
 }
 
+export struct AboutRow {
+    name: string,
+    value: string,
+    detail: string,
+    // 0 information, 1 working, 2 missing / failed.
+    state: int,
+}
+
+// A titled list of About rows.
+component AboutList inherits GroupBox {
+    in property <[AboutRow]> rows;
+    VerticalLayout {
+        spacing: 6px;
+        for r in rows: HorizontalLayout {
+            spacing: 12px;
+            Text { text: r.name; width: 190px; overflow: elide; }
+            Text {
+                text: r.value;
+                width: 150px;
+                overflow: elide;
+                color: r.state == 1 ? #107c10 : r.state == 2 ? #d13438 : Palette.foreground;
+            }
+            Text {
+                text: r.detail;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+                font-size: 11px;
+                color: Palette.foreground.transparentize(0.45);
+            }
+        }
+    }
+}
+
+// About: version, engines + licences, GPU encoders, worker sandbox (same as `khepri info`),
+// Office engine, Slint attribution (required by its royalty-free licence).
+component AboutPage inherits ScrollView {
+    in property <string> version;
+    in property <[AboutRow]> libraries;
+    in property <[AboutRow]> gpu;
+    in property <[AboutRow]> sandbox;
+    in property <[AboutRow]> office;
+    // 0 not loaded, 1 checking, 2 done.
+    in property <int> state;
+    callback reprobe();
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+        alignment: start;
+        Text { text: "Khepri " + version; font-size: 22px; font-weight: 600; }
+        Text { text: "Local file converter and archive tool. Your files never leave this computer: no uploads, no telemetry."; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: state == 1 ? "Checking GPU encoders and the worker sandbox…" : "";
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                color: Palette.foreground.transparentize(0.4);
+            }
+            Button {
+                text: "Check GPU again";
+                enabled: state != 1;
+                clicked => { root.reprobe(); }
+            }
+        }
+        if gpu.length > 0: AboutList { title: "GPU encoders"; rows: gpu; }
+        if sandbox.length > 0: AboutList { title: "Worker sandbox"; rows: sandbox; }
+        AboutList { title: "Documents"; rows: office; }
+        AboutList { title: "Libraries and licences"; rows: libraries; }
+        Text {
+            text: "LGPL libraries ship as separate files next to Khepri: you can replace them with your own builds. Their sources are at the addresses above.";
+            wrap: word-wrap;
+            font-size: 11px;
+            color: Palette.foreground.transparentize(0.45);
+        }
+        AboutSlint { }
+    }
+}
+
 // One labelled row of the Settings screen.
 component SettingRow inherits HorizontalLayout {
     in property <string> label;
@@ -653,6 +731,12 @@ export component AppWindow inherits Window {
     in property <string> history-summary;
     in-out property <bool> confirm-clear;
     in-out property <SettingsForm> settings-form;
+    in property <[AboutRow]> about-libraries;
+    in property <[AboutRow]> about-gpu;
+    in property <[AboutRow]> about-sandbox;
+    in property <[AboutRow]> about-office;
+    in-out property <int> about-state;
+    callback reprobe();
     in property <[string]> setting-qualities;
     in property <[string]> setting-output-rules;
     in property <int> max-memory-mb: 8192;
@@ -762,15 +846,14 @@ export component AppWindow inherits Window {
             choose-folder => { root.choose-output-folder(); }
             set-menu(on) => { root.set-menu(on); }
         }
-        if page == 5: ScrollView {
-            VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
-                alignment: start;
-                Text { text: "Khepri " + version; font-size: 22px; font-weight: 600; }
-                Text { text: "Local file converter and archive tool. No uploads, no telemetry."; wrap: word-wrap; }
-                AboutSlint { }
-            }
+        if page == 5: AboutPage {
+            version: root.version;
+            libraries: root.about-libraries;
+            gpu: root.about-gpu;
+            sandbox: root.about-sandbox;
+            office: root.about-office;
+            state: root.about-state;
+            reprobe => { root.reprobe(); }
         }
     }
 
