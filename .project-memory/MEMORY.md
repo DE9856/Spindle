@@ -11,19 +11,20 @@ Status: Phases 1-4 done; Phase 5 (Slint app) in progress. Build/test: `cargo tes
 - Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
 - Plan: `PLAN.md`, step 8 of 10 (1-3 done both laptops; 4 done on Windows, Fedora check batched).
 - Done: Phase 5 steps 1-3 (Windows checks of 2 + 3 passed 2026-11-30; kit `~\.khepri-menu-test\run-app.cmd` / `run-cli.cmd`, `step3\`).
-- In progress: step 8 (About) built on Windows 2026-11-30, uncommitted; full suite running. Windows manual checks owed: step 7 Settings (never done) + step 8 About. Ask user: delete 4 test rows a test leaked into the real %LOCALAPPDATA%\Khepri\history.db (inputs `...\Temp\.tmp*\Photos.png`). Step 7 pushed (d0747c5).
+- In progress: CI fix for Fedora clippy (`zbus::zvariant::Value` deprecated, `notify.rs`) uncommitted; steps 1-8 built (8 pushed 1b0eec3). Windows step 7 Settings manual check still not done. Ask user: delete 4 test rows a test leaked into the real %LOCALAPPDATA%\Khepri\history.db.
 - Next (order agreed 2026-11-30: Windows steps 5-8, then one Fedora visit):
-  1. Windows manual checks of steps 7 + 8, user commits + pushes step 8.
+  1. User commits + pushes the CI fix; watch the Fedora job (first Linux test run since step 5); fix what it finds. Windows step 7 Settings check.
   2. One Fedora visit: pull, full suite, run PLAN.md "Fedora checklist" (steps 4-8, NVENC bench).
   3. Steps 9-10 (tests + polish, close-out) on both laptops.
   Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC; Win menu still installed from `.khepri-menu-test\bin` (`menu uninstall` later).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-11-30 by Claude (Windows, step 8 built).
+- Updated: 2026-11-30 by Claude (Windows, step 8 pushed; CI red found).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.
 - Dev boxes: Fedora 44 (`source ~/.cargo/env`), Windows 11 laptop (user `!` commands run in Git Bash). `cargo-deny`/`cargo-audit` not installed.
 - User does all git commits/GitHub work; Claude drafts one-line commit messages only.
+- After every user push: check CI (`gh run list`, `gh run view <id> --log-failed`) before the next step. Fedora clippy failing hides the Fedora tests (missed for steps 5-8 on 2026-11-30).
 - Minimal LGPL FFmpeg: `scripts/build-ffmpeg` -> `third_party/ffmpeg/install` (picked up via `.cargo/config.toml` PKG_CONFIG_PATH + rpath; else system FFmpeg).
 - Any `khepri` run (tests AND manual checks) must set KHEPRI_SOCKET + KHEPRI_STATE_DIR, else it uses the user's real socket/history; debug + KHEPRI_STATE_DIR also isolates config, Downloads, notifications.
 - Regenerate fixtures: `scripts/make-fixtures` (needs dev FFmpeg encoders); suites read whatever is in `tests/fixtures/`.

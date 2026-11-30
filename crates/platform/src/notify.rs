@@ -247,6 +247,9 @@ mod linux {
                 )
                 .await
             } else {
+                // The portal wants an `a{sv}` map (empty: no options). zbus 6 deprecates the
+                // `Value` alias in favour of `zbus::Variant`; kept until checked on Fedora.
+                #[allow(deprecated)]
                 let options = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new();
                 c.call_method(
                     Some("org.freedesktop.portal.Desktop"),
