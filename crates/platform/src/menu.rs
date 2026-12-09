@@ -144,7 +144,7 @@ fn remove_recorded() -> io::Result<Vec<PathBuf>> {
 /// The program menu entries run: this executable, or on Windows the GUI-subsystem launcher
 /// `khepriw.exe` next to it when present (no console window flashing on every click).
 pub fn menu_exe() -> io::Result<PathBuf> {
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = crate::own_exe()?.canonicalize()?;
     Ok(match exe.with_file_name("khepriw.exe") {
         w if cfg!(windows) && w.is_file() => w,
         _ => exe,

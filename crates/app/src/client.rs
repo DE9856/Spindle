@@ -86,7 +86,7 @@ where
 /// The production connection: this binary's helper on the usual endpoint.
 pub async fn connect_helper() -> io::Result<Client> {
     let endpoint = khepri_platform::ipc_endpoint()?;
-    let exe = std::env::current_exe()?;
+    let exe = khepri_platform::own_exe()?;
     Client::connect_or_start(&endpoint, &exe, khepri_core::protocol::ClientKind::App).await
 }
 

@@ -529,7 +529,8 @@ pub fn compress(
     output: Box<dyn Output>,
     progress: &mut dyn Progress,
 ) -> Result<crate::Outcome, EngineError> {
-    let (deflate, lzma, zstd) = crate::quality::archive_levels(q);
+    let (_, lzma, zstd) = crate::quality::archive_levels(q);
+    let deflate = crate::quality::deflate_level(q, zlib_ng());
     let (format, filter, options) = match kind {
         ArchiveKind::Zip => ("zip", None, format!("zip:compression-level={deflate},zip:hdrcharset=UTF-8")),
         ArchiveKind::SevenZ => ("7zip", None, String::new()),
@@ -540,6 +541,17 @@ pub fn compress(
     };
     let method = format!("libarchive:{}", kind.ext());
     pack(inputs, format, filter, &options, lzma, kind == ArchiveKind::Zip, output, progress, method)
+}
+
+/// Whether libarchive was built against zlib-ng (Fedora's `zlib-ng-compat`): its version
+/// string names the zlib it uses, e.g. `zlib/1.3.1.zlib-ng`.
+fn zlib_ng() -> bool {
+    static NG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NG.get_or_init(|| {
+        // SAFETY: a plain getter returning a static NUL-terminated string (or null).
+        let p = unsafe { ffi::archive_version_details() };
+        !p.is_null() && unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().contains("zlib-ng")
+    })
 }
 
 fn zstd_options(level: u32) -> String {

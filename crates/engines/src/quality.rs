@@ -103,6 +103,14 @@ pub fn archive_levels(q: Quality) -> (u32, u32, u32) {
     }
 }
 
+/// The deflate level actually used (ZIP, tar.gz). zlib-ng (Fedora's zlib) makes bigger
+/// files at 9 than at 6 (80 MB logs: 21.05 vs 20.17 MB, `perf.md`), so Smallest stops at 6
+/// there; stock zlib keeps 9.
+pub fn deflate_level(q: Quality, zlib_ng: bool) -> u32 {
+    let level = archive_levels(q).0;
+    if zlib_ng { level.min(6) } else { level }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +144,17 @@ mod tests {
             assert!(flac_level(a) <= flac_level(b));
             let (x, y) = (archive_levels(a), archive_levels(b));
             assert!(x.0 <= y.0 && x.1 <= y.1 && x.2 <= y.2);
+            for ng in [false, true] {
+                assert!(deflate_level(a, ng) <= deflate_level(b, ng));
+            }
         }
+    }
+
+    /// zlib-ng: Smallest = Balanced (its level 9 loses to 6); stock zlib keeps 9.
+    #[test]
+    fn zlib_ng_caps_deflate_at_6() {
+        let levels = |ng| Quality::ALL.map(|q| deflate_level(q, ng));
+        assert_eq!(levels(false), [5, 6, 9]);
+        assert_eq!(levels(true), [5, 6, 6]);
     }
 }

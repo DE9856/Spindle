@@ -332,6 +332,7 @@ component SettingsPage inherits Rectangle {
     callback changed();
     callback choose-folder();
     callback set-menu(bool);
+    changed menu-installed => { menu-box.checked = self.menu-installed; }
     ScrollView {
         VerticalLayout {
             padding: 20px;
@@ -482,11 +483,16 @@ component SettingsPage inherits Rectangle {
                 SettingRow {
                     label: "Show Khepri in " + root.menu-name;
                     note: root.menu-busy ? "Working…" : "";
-                    CheckBox {
+                    menu-box := CheckBox {
                         checked: root.menu-installed;
                         enabled: !root.menu-busy;
                         accessible-label: "Show Khepri in " + root.menu-name;
-                        toggled => { root.set-menu(self.checked); }
+                        // A click breaks the `checked` binding: show the real state again (a
+                        // failed install must not stay ticked); `changed` below follows it.
+                        toggled => {
+                            root.set-menu(self.checked);
+                            self.checked = root.menu-installed;
+                        }
                     }
                 }
             }

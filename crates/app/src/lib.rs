@@ -378,7 +378,7 @@ fn load_machine_info(ui: &AppWindow, reprobe: bool) {
     ui.set_about_state(1);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let info = std::env::current_exe().map(|exe| khepri_helper::gpu::machine_info(&exe, reprobe));
+        let info = khepri_platform::own_exe().map(|exe| khepri_helper::gpu::machine_info(&exe, reprobe));
         let _ = weak.upgrade_in_event_loop(move |ui| match info {
             Ok(info) => {
                 ui.set_about_gpu(about_rows(&about::gpu(&info)));

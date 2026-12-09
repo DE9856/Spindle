@@ -109,6 +109,6 @@ Same bench, same values. Worker sandboxed like a helper job (bench now passes a 
 | logs -> 7z | 13.23 s / 19.44 MB | 30.24 s / 16.28 MB | 45.11 s / 15.60 MB |
 | logs -> tar.zst | 0.40 s / 20.49 MB | 1.47 s / 18.95 MB | 21.16 s / 15.81 MB |
 - JPEG Smallest = Balanced: Fedora's libvips/libjpeg-turbo ignores trellis (Windows: 1.23 MB).
-- ZIP Smallest bigger than Balanced: Fedora zlib is zlib-ng 2.3.3 (`zlib-ng-compat`); its level 9 loses to 6 on log text (Python zlib check: 5/6/9 = 2.59/2.47/2.51 MB). Level 5 also smaller than stock zlib's.
+- ZIP Smallest bigger than Balanced: Fedora zlib is zlib-ng 2.3.3 (`zlib-ng-compat`); its level 9 loses to 6 on log text (Python zlib check: 5/6/9 = 2.59/2.47/2.51 MB). Level 5 also smaller than stock zlib's. Decided (user 2026-12-09): Smallest deflate capped at 6 when libarchive reports zlib-ng (`quality::deflate_level`); rerun: Smallest 1.42 s / 20.17 MB.
 - NVENC presets: size fixed by bitrate (as QSV); p7 costs +0.8 s for 10 s of 1080p.
 - 7z 7x faster than on Windows (13 s vs 92 s, same sizes): Fedora libarchive vs vcpkg build; check the Windows build before release.

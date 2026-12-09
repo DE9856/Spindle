@@ -363,6 +363,40 @@ pub fn downloads_dir() -> Option<PathBuf> {
 }
 
 /// Where the helper listens. `KHEPRI_SOCKET` overrides (tests, several sessions).
+/// This program's path on disk, for starting it again (helper, `--sandbox-check`) or writing
+/// it into the file-manager menu. After an upgrade replaced the running binary (`dnf upgrade`
+/// with the app open), Linux reports `<path> (deleted)`: the new binary at `<path>` is meant.
+pub fn own_exe() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(live_exe)
+}
+
+fn live_exe(exe: PathBuf) -> PathBuf {
+    if cfg!(target_os = "linux")
+        && let Some(live) = exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from)
+        && live.is_file()
+    {
+        return live;
+    }
+    exe
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod own_exe_tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_binary_means_the_new_one_at_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("khepri");
+        let gone = PathBuf::from(format!("{} (deleted)", exe.display()));
+        // Uninstalled (nothing at the path): keep what the kernel said.
+        assert_eq!(live_exe(gone.clone()), gone);
+        std::fs::write(&exe, b"new").unwrap();
+        assert_eq!(live_exe(gone), exe);
+        assert_eq!(live_exe(exe.clone()), exe);
+    }
+}
+
 pub fn ipc_endpoint() -> std::io::Result<PathBuf> {
     if let Some(p) = std::env::var_os("KHEPRI_SOCKET") {
         return Ok(PathBuf::from(p));
