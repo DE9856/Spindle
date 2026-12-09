@@ -93,11 +93,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: clippy (core, platform, helper)
-        run: cargo clippy -p khepri-core -p khepri-platform -p khepri-helper --all-targets -- -D warnings
+      - name: clippy (core, platform, helper, app)
+        run: cargo clippy -p khepri-core -p khepri-platform -p khepri-helper -p khepri-app --all-targets -- -D warnings
 
-      - name: test (core, platform, helper)
-        run: cargo test -p khepri-core -p khepri-platform -p khepri-helper
+      # The app's screen tests run headless (Slint testing backend): no display needed.
+      - name: test (core, platform, helper, app)
+        run: cargo test -p khepri-core -p khepri-platform -p khepri-helper -p khepri-app
 
   windows-full:
     runs-on: windows-latest

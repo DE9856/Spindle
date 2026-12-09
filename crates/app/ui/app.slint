@@ -41,6 +41,8 @@ export struct JobRow {
     can-cancel: bool,
     can-retry: bool,
     can-show: bool,
+    // Hover: full paths (the name is elided).
+    tip: string,
 }
 
 // Live job list: one row per job, newest last. Closing the window never cancels jobs.
@@ -77,6 +79,7 @@ component QueuePage inherits Rectangle {
             vertical-stretch: 1;
             for job[i] in jobs: Rectangle {
                 height: 60px;
+                if job.tip != "": Tooltip { text: @markdown("\{job.tip}"); }
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 20px; // clear of the ListView scrollbar
@@ -138,6 +141,8 @@ export struct HistoryRow {
     failed: bool,
     can-open: bool,
     can-show: bool,
+    // Hover: full input and output paths.
+    tip: string,
 }
 
 // Finished jobs from the helper's history (read-only here; Clear goes through the helper).
@@ -179,6 +184,7 @@ component HistoryPage inherits Rectangle {
             vertical-stretch: 1;
             for row[i] in rows: Rectangle {
                 height: 52px;
+                if row.tip != "": Tooltip { text: @markdown("\{row.tip}"); }
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 20px; // clear of the ListView scrollbar
@@ -328,6 +334,8 @@ component SettingsPage inherits Rectangle {
     in property <bool> menu-installed;
     in property <bool> menu-busy;
     in property <string> menu-name;
+    // The last menu change's result, under the toggle (the page status is out of view there).
+    in property <string> menu-status;
     in property <string> status;
     callback changed();
     callback choose-folder();
@@ -382,6 +390,24 @@ component SettingsPage inherits Rectangle {
                 }
             }
             GroupBox {
+                title: "Right-click menu";
+                SettingRow {
+                    label: "Show Khepri in " + root.menu-name;
+                    note: root.menu-busy ? "Working…" : root.menu-status;
+                    menu-box := CheckBox {
+                        checked: root.menu-installed;
+                        enabled: !root.menu-busy;
+                        accessible-label: "Show Khepri in " + root.menu-name;
+                        // A click breaks the `checked` binding: show the real state again (a
+                        // failed install must not stay ticked); `changed` below follows it.
+                        toggled => {
+                            root.set-menu(self.checked);
+                            self.checked = root.menu-installed;
+                        }
+                    }
+                }
+            }
+            GroupBox {
                 title: "Background helper";
                 VerticalLayout {
                     spacing: 10px;
@@ -389,7 +415,7 @@ component SettingsPage inherits Rectangle {
                         label: "Jobs at once";
                         note: "0 = automatic (one per core, as memory allows).";
                         SpinBox {
-                            width: 120px;
+                            width: 140px; // fits 100000 and its arrows
                             minimum: 0;
                             maximum: 64;
                             value: form.parallel;
@@ -401,7 +427,7 @@ component SettingsPage inherits Rectangle {
                         label: "Close when idle after (minutes)";
                         note: "Stays open while this window is.";
                         SpinBox {
-                            width: 120px;
+                            width: 140px; // fits 100000 and its arrows
                             minimum: 1;
                             maximum: 1440;
                             value: form.idle-minutes;
@@ -413,7 +439,7 @@ component SettingsPage inherits Rectangle {
                         label: "Memory per job (MB)";
                         note: "Images, audio, archives. At most half the RAM.";
                         SpinBox {
-                            width: 120px;
+                            width: 140px; // fits 100000 and its arrows
                             minimum: 512;
                             maximum: root.max-memory-mb;
                             step-size: 256;
@@ -425,7 +451,7 @@ component SettingsPage inherits Rectangle {
                     SettingRow {
                         label: "Memory per video job (MB)";
                         SpinBox {
-                            width: 120px;
+                            width: 140px; // fits 100000 and its arrows
                             minimum: 512;
                             maximum: root.max-memory-mb;
                             step-size: 256;
@@ -443,7 +469,7 @@ component SettingsPage inherits Rectangle {
                     SettingRow {
                         label: "Largest extraction (GB)";
                         SpinBox {
-                            width: 120px;
+                            width: 140px; // fits 100000 and its arrows
                             minimum: 1;
                             maximum: 10000;
                             value: form.max-total-gb;
@@ -454,7 +480,7 @@ component SettingsPage inherits Rectangle {
                     SettingRow {
                         label: "Most files in one archive";
                         SpinBox {
-                            width: 120px;
+                            width: 140px; // fits 100000 and its arrows
                             minimum: 1;
                             maximum: 10000000;
                             step-size: 1000;
@@ -467,31 +493,13 @@ component SettingsPage inherits Rectangle {
                         label: "Highest compression ratio";
                         note: "Archives that expand more than this (once over 1 GB) are refused as likely bombs.";
                         SpinBox {
-                            width: 120px;
+                            width: 140px; // fits 100000 and its arrows
                             minimum: 1;
                             maximum: 100000;
                             step-size: 10;
                             value: form.max-ratio;
                             accessible-label: "Highest compression ratio";
                             edited(v) => { root.form.max-ratio = v; root.changed(); }
-                        }
-                    }
-                }
-            }
-            GroupBox {
-                title: "Right-click menu";
-                SettingRow {
-                    label: "Show Khepri in " + root.menu-name;
-                    note: root.menu-busy ? "Working…" : "";
-                    menu-box := CheckBox {
-                        checked: root.menu-installed;
-                        enabled: !root.menu-busy;
-                        accessible-label: "Show Khepri in " + root.menu-name;
-                        // A click breaks the `checked` binding: show the real state again (a
-                        // failed install must not stay ticked); `changed` below follows it.
-                        toggled => {
-                            root.set-menu(self.checked);
-                            self.checked = root.menu-installed;
                         }
                     }
                 }
@@ -527,6 +535,24 @@ component NavItem inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         clicked => { root.clicked(); }
+    }
+    // Keyboard: Tab reaches each page, Enter or Space opens it (a click doesn't move focus).
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    // Focus ring, only while the keyboard is on it.
+    Rectangle {
+        border-radius: root.border-radius;
+        border-width: focus.has-focus ? 2px : 0px;
+        border-color: Palette.accent-background;
     }
 }
 
@@ -626,6 +652,7 @@ component ConvertPage inherits Rectangle {
             vertical-stretch: 1;
             for row[i] in files: Rectangle {
                 height: 52px;
+                Tooltip { text: @markdown("\{row.path}"); }
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 20px; // clear of the ListView scrollbar
@@ -749,6 +776,7 @@ export component AppWindow inherits Window {
     in property <bool> menu-installed;
     in property <bool> menu-busy;
     in property <string> menu-name;
+    in property <string> menu-status;
     in property <string> settings-status;
     callback settings-changed();
     callback choose-output-folder();
@@ -847,6 +875,7 @@ export component AppWindow inherits Window {
             menu-installed: root.menu-installed;
             menu-busy: root.menu-busy;
             menu-name: root.menu-name;
+            menu-status: root.menu-status;
             status: root.settings-status;
             changed => { root.settings-changed(); }
             choose-folder => { root.choose-output-folder(); }

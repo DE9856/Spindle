@@ -252,8 +252,10 @@ mod tests {
         assert_eq!(peer.recv().await, ClientMsg::Cancel { job_id: Some(id), all: false });
 
         // The helper dies: one Disconnected, and a command sent meanwhile waits.
-        drop(peer);
+        // Listener first: dropping the peer first let a quick reconnect reach the listener
+        // still open (Connected + a second Disconnected; flaked in CI 2026-12-09).
         drop(listener);
+        drop(peer);
         assert!(matches!(next(&mut events).await, Event::Disconnected(_)));
         handle.send(Command::Enqueue { tag: "t1".into(), jobs: vec![] });
         tokio::time::sleep(Duration::from_millis(350)).await; // a few failed attempts

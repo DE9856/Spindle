@@ -424,6 +424,20 @@ fn kept(job: &Job) -> Option<&str> {
     detail.find("kept ").map(|i| &detail[i..])
 }
 
+/// A row's hover text: the full paths its name stands for (inputs, at most 3, then the
+/// output), one per line. Lists elide long names; this is where the whole path shows.
+pub fn tip<'a>(inputs: impl IntoIterator<Item = &'a Path>, output: Option<&Path>) -> String {
+    let inputs: Vec<&Path> = inputs.into_iter().filter(|p| !p.as_os_str().is_empty()).collect();
+    let mut lines: Vec<String> = inputs.iter().take(3).map(|p| p.to_string_lossy().into_owned()).collect();
+    if inputs.len() > 3 {
+        lines.push(format!("and {} more", inputs.len() - 3));
+    }
+    if let Some(o) = output {
+        lines.push(format!("→ {}", o.to_string_lossy()));
+    }
+    lines.join("\n")
+}
+
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = n as f64;
@@ -446,6 +460,18 @@ pub fn duration(s: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tips_show_full_paths() {
+        let p = |s: &str| PathBuf::from(s);
+        let one = [p("/home/u/a very long name 😀.jpg")];
+        assert_eq!(tip(one.iter().map(PathBuf::as_path), None), "/home/u/a very long name 😀.jpg");
+        let out = p("/home/u/a.png");
+        assert_eq!(tip([Path::new("/home/u/a.jpg")], Some(&out)), "/home/u/a.jpg\n→ /home/u/a.png");
+        let many: Vec<PathBuf> = (1..=5).map(|i| p(&format!("/d/{i}"))).collect();
+        assert_eq!(tip(many.iter().map(PathBuf::as_path), None), "/d/1\n/d/2\n/d/3\nand 2 more");
+        assert_eq!(tip([Path::new("")], None), "");
+    }
     use khepri_core::protocol::{Op, WirePath};
 
     fn spec(inputs: &[&str], target: &str) -> JobSpec {

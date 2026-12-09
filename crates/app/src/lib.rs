@@ -42,7 +42,6 @@ pub struct Host {
 /// Open the window with `paths` added, or hand them to the window that's already open
 /// (single instance: that one comes to the front and this returns at once).
 pub fn run(paths: Vec<PathBuf>, host: Host) -> Result<(), AppError> {
-    let Host { offer, targets_dump, libraries } = host;
     let listener = match single::claim(&paths)? {
         single::Claim::Forwarded => return Ok(()),
         single::Claim::First(l) => l,
@@ -50,9 +49,51 @@ pub fn run(paths: Vec<PathBuf>, host: Host) -> Result<(), AppError> {
     select_backend()?;
 
     let ui = AppWindow::new()?;
+    let dirs = Dirs { config: khepri_platform::config_dir(), state: khepri_platform::state_dir() };
+    setup(&ui, host, dirs, paths, client::connect_helper)?;
+    window_events(&ui);
+
+    single::serve(listener, {
+        let ui = ui.as_weak();
+        move |paths| {
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                ui.set_page(0);
+                add_paths(&ui, paths);
+                raise(&ui);
+            });
+        }
+    });
+
+    ui.run()?;
+    // Dropping the state drops the helper handle: the connection closes (jobs keep running).
+    STATE.with(|s| s.borrow_mut().take());
+    Ok(())
+}
+
+/// Where the app reads settings and history: the user's folders, or a test's temp dirs.
+pub struct Dirs {
+    pub config: Option<PathBuf>,
+    pub state: Option<PathBuf>,
+}
+
+/// Fill `ui` and wire its callbacks, with `paths` added and the helper reached through
+/// `connect` (production: `client::connect_helper`; tests: a fake helper). No window events,
+/// no single instance: `run` adds those.
+fn setup<C, F>(
+    ui: &AppWindow,
+    host: Host,
+    dirs: Dirs,
+    paths: Vec<PathBuf>,
+    connect: C,
+) -> Result<(), AppError>
+where
+    C: FnMut() -> F + Send + 'static,
+    F: std::future::Future<Output = std::io::Result<khepri_helper::client::Client>>,
+{
+    let Host { offer, targets_dump, libraries } = host;
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     // Settings: shown on the Settings screen; the Convert screen's preset starts at `quality`.
-    let (loaded, problem) = khepri_platform::load_settings();
+    let (loaded, problem) = khepri_platform::load_settings_in(dirs.config.as_deref());
     let qi = Quality::ALL.iter().position(|q| *q == loaded.quality).unwrap_or(0);
     ui.set_quality_index(i32::try_from(qi).unwrap_or(0));
     let ram = khepri_platform::total_memory();
@@ -80,7 +121,7 @@ pub fn run(paths: Vec<PathBuf>, host: Host) -> Result<(), AppError> {
 
     // Connect to the helper (starting it if needed) and keep the job list live.
     let weak = ui.as_weak();
-    let helper = client::spawn(client::connect_helper, move |event| {
+    let helper = client::spawn(connect, move |event| {
         let _ = weak.upgrade_in_event_loop(move |ui| on_helper_event(&ui, event));
     })?;
     STATE.with(|s| {
@@ -95,17 +136,18 @@ pub fn run(paths: Vec<PathBuf>, host: Host) -> Result<(), AppError> {
             confirms: VecDeque::new(),
             passwords: VecDeque::new(),
             password_sent: HashSet::new(),
-            history: history::View::new(khepri_platform::state_dir().map(|d| d.join("history.db"))),
+            history: history::View::new(dirs.state.as_ref().map(|d| d.join("history.db"))),
             history_rows,
             history_timer: slint::Timer::default(),
             settings: loaded,
+            config_dir: dirs.config,
             save_timer: slint::Timer::default(),
             focused: false,
         })
     });
     with_state(|s| {
         s.list.add(paths);
-        s.refresh_files(&ui);
+        s.refresh_files(ui);
     });
 
     ui.on_remove_file({
@@ -212,7 +254,7 @@ pub fn run(paths: Vec<PathBuf>, host: Host) -> Result<(), AppError> {
             });
         }
     });
-    ui.on_history_more(on_ui(&ui, |s, ui| {
+    ui.on_history_more(on_ui(ui, |s, ui| {
         if s.history.more() {
             s.refresh_history(ui, false);
         }
@@ -270,7 +312,7 @@ pub fn run(paths: Vec<PathBuf>, host: Host) -> Result<(), AppError> {
                 let _ = ui.upgrade_in_event_loop(move |ui| {
                     ui.set_menu_busy(false);
                     ui.set_menu_installed(khepri_platform::menu::is_installed());
-                    ui.set_settings_status(
+                    ui.set_menu_status(
                         match result {
                             Ok(notes) if on => format!("Menu added. {notes}").trim().to_owned(),
                             Ok(_) => "Menu removed.".to_owned(),
@@ -296,6 +338,11 @@ pub fn run(paths: Vec<PathBuf>, host: Host) -> Result<(), AppError> {
         move || pick(ui.clone(), true)
     });
 
+    Ok(())
+}
+
+/// Drops, drag hover and focus: winit window events (not on the test backend).
+fn window_events(ui: &AppWindow) {
     // External drops: Slint has no API for them, so read winit's events. On Linux they only
     // arrive over X11 (`select_backend`); winit 0.30 has no Wayland drag and drop.
     ui.window().on_winit_window_event({
@@ -322,22 +369,6 @@ pub fn run(paths: Vec<PathBuf>, host: Host) -> Result<(), AppError> {
             slint::winit_030::EventResult::Propagate
         }
     });
-
-    single::serve(listener, {
-        let ui = ui.as_weak();
-        move |paths| {
-            let _ = ui.upgrade_in_event_loop(move |ui| {
-                ui.set_page(0);
-                add_paths(&ui, paths);
-                raise(&ui);
-            });
-        }
-    });
-
-    ui.run()?;
-    // Dropping the state drops the helper handle: the connection closes (jobs keep running).
-    STATE.with(|s| s.borrow_mut().take());
-    Ok(())
 }
 
 /// Everything the UI thread owns (Slint models aren't `Send`).
@@ -362,6 +393,8 @@ struct State {
     history_timer: slint::Timer,
     /// As loaded (fields the Settings screen doesn't show are kept on save).
     settings: khepri_core::settings::Settings,
+    /// Where `settings.json` lives (`None`: nowhere to save).
+    config_dir: Option<PathBuf>,
     /// Saves once the user stops changing values.
     save_timer: slint::Timer,
     /// The window has focus (told to each new helper after a reconnect).
@@ -593,7 +626,11 @@ impl State {
             form.output_folder = self.settings.output_folder.clone();
         }
         let next = settings::apply(&self.settings, &form);
-        match khepri_platform::save_settings(&next) {
+        let saved = match &self.config_dir {
+            Some(dir) => khepri_platform::save_settings_in(dir, &next),
+            None => Err(std::io::Error::other("no config folder")),
+        };
+        match saved {
             Ok(_) => {
                 self.settings = next;
                 self.helper.send(client::Command::ReloadSettings);
@@ -862,6 +899,7 @@ fn history_row(e: &history::Entry) -> HistoryRow {
         failed: e.failed,
         can_open: e.can_open,
         can_show: e.output.is_some(),
+        tip: e.tip.as_str().into(),
     }
 }
 
@@ -890,6 +928,7 @@ fn job_row(job: &jobs::Job) -> JobRow {
         can_cancel: job.cancellable(),
         can_retry: job.retryable(),
         can_show: job.shown_output().is_some(),
+        tip: jobs::tip([job.input.as_path()], job.shown_output()).into(),
     }
 }
 
@@ -942,4 +981,271 @@ fn pick(ui: slint::Weak<AppWindow>, folders: bool) {
         let Some(paths) = picked.filter(|p| !p.is_empty()) else { return };
         let _ = ui.upgrade_in_event_loop(move |ui| add_paths(&ui, paths));
     });
+}
+
+/// Screen-state tests on Slint's headless testing backend: the real `AppWindow`, driven
+/// through its accessible labels (what a screen reader or keyboard user reaches), a fake
+/// helper that records what the app sends, and temp folders for settings and history.
+#[cfg(test)]
+mod screens {
+    use super::*;
+    use i_slint_backend_testing::{ElementHandle, init_no_event_loop, mock_elapsed_time};
+    use interprocess::local_socket::tokio::prelude::*;
+    use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
+    use khepri_core::ErrorCode;
+    use khepri_core::protocol::{ClientKind, ClientMsg, JobState, WirePath, from_line};
+    use khepri_core::{Capabilities, Detected, Format};
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+    use tokio::io::AsyncBufReadExt;
+
+    fn offer(d: Detected) -> Vec<Format> {
+        khepri_core::convert_targets(d, Capabilities { office: false })
+    }
+
+    struct Rig {
+        ui: AppWindow,
+        sent: Receiver<ClientMsg>,
+        dir: tempfile::TempDir,
+    }
+
+    impl Rig {
+        /// A window with `paths` added (names in the temp dir; folders end in `/`) and
+        /// `settings` as the saved `settings.json`.
+        fn new(paths: &[&str], settings: Option<&str>) -> Rig {
+            init_no_event_loop();
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("config");
+            std::fs::create_dir_all(&config).unwrap();
+            if let Some(s) = settings {
+                std::fs::write(config.join("settings.json"), s).unwrap();
+            }
+            let paths: Vec<PathBuf> = paths
+                .iter()
+                .map(|p| {
+                    let path = dir.path().join(p.trim_end_matches('/'));
+                    if p.ends_with('/') {
+                        std::fs::create_dir_all(&path).unwrap();
+                    } else {
+                        std::fs::write(&path, b"x").unwrap();
+                    }
+                    path
+                })
+                .collect();
+            let sock = dir.path().join("h.sock");
+            let sent = fake_helper(&sock);
+            let ui = AppWindow::new().unwrap();
+            let host = Host { offer, targets_dump: String::new, libraries: Vec::new };
+            let dirs = Dirs { config: Some(config), state: Some(dir.path().join("state")) };
+            setup(&ui, host, dirs, paths, move || {
+                let sock = sock.clone();
+                async move { khepri_helper::client::Client::connect(&sock, ClientKind::App).await }
+            })
+            .unwrap();
+            // Shown, so `if`/`for` branches and list rows exist (they're built lazily).
+            ui.show().unwrap();
+            Rig { ui, sent, dir }
+        }
+
+        /// Activate the control with this accessible label, as a screen reader would.
+        fn press(&self, label: &str) {
+            // A control's own caption is a Text with the same label: skip text.
+            let found: Vec<_> = ElementHandle::find_by_accessible_label(&self.ui, label)
+                .filter(|e| e.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Text))
+                .collect();
+            assert_eq!(found.len(), 1, "one control labelled {label:?}");
+            found[0].invoke_accessible_default_action();
+        }
+
+        fn has(&self, label: &str) -> bool {
+            ElementHandle::find_by_accessible_label(&self.ui, label).next().is_some()
+        }
+
+        /// The next message the app sent the helper that isn't connection housekeeping.
+        fn next_sent(&self) -> ClientMsg {
+            loop {
+                match self.sent.recv_timeout(Duration::from_secs(5)).expect("app sent nothing") {
+                    ClientMsg::Hello { .. } | ClientMsg::Subscribe | ClientMsg::Status => {}
+                    ClientMsg::AppFocus { .. } => {}
+                    m => return m,
+                }
+            }
+        }
+
+        fn helper_says(&self, m: HelperMsg) {
+            on_helper_event(&self.ui, client::Event::Msg(m));
+        }
+
+        fn files(&self) -> Vec<FileRow> {
+            self.ui.get_files().iter().collect()
+        }
+
+        fn jobs(&self) -> Vec<JobRow> {
+            self.ui.get_jobs().iter().collect()
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            STATE.with(|s| s.borrow_mut().take());
+        }
+    }
+
+    /// Accepts the app's connections and forwards every line it sends.
+    fn fake_helper(sock: &std::path::Path) -> Receiver<ClientMsg> {
+        let (tx, rx) = channel();
+        let name = khepri_platform::ipc_name(sock).to_fs_name::<GenericFilePath>().unwrap().into_owned();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async move {
+                let l = ListenerOptions::new().name(name).try_overwrite(true).create_tokio().unwrap();
+                loop {
+                    let Ok(s) = l.accept().await else { return };
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let mut lines = tokio::io::BufReader::new(s).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            if tx.send(from_line::<ClientMsg>(&line).unwrap()).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        rx
+    }
+
+    #[test]
+    fn drop_makes_rows_and_start_enqueues_them() {
+        let rig = Rig::new(&["photo.png", "song.mp3", "notes.xyz", "pics/"], None);
+        let rows = rig.files();
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["photo.png", "song.mp3", "notes.xyz", "pics"]);
+        let by = |n: &str| rows.iter().find(|r| r.name == n).unwrap().clone();
+        assert!(by("photo.png").choices.iter().any(|c| c == "WEBP"));
+        assert!(by("song.mp3").choices.iter().any(|c| c == "FLAC"));
+        assert_eq!(by("notes.xyz").choices.row_count(), 0, "unsupported: nothing to choose");
+        assert!(by("pics").folder);
+        // The full path is on the row (tooltip), the name alone may be elided.
+        assert!(by("photo.png").path.ends_with("photo.png") && by("photo.png").path.len() > 9);
+
+        rig.press("Remove notes.xyz");
+        assert_eq!(rig.files().len(), 3);
+
+        rig.ui.set_page(0);
+        rig.press("Start");
+        let ClientMsg::Enqueue { jobs, tag } = rig.next_sent() else { panic!("expected enqueue") };
+        assert!(tag.is_some());
+        assert!(jobs.iter().all(|j| j.options.get("quality").is_some_and(|q| q == "fast")));
+        assert!(rig.files().is_empty(), "Start empties the list");
+        assert!(rig.ui.get_convert_status().starts_with("Added"));
+    }
+
+    #[test]
+    fn queue_follows_the_helper_and_sends_cancel_and_retry() {
+        let rig = Rig::new(&["a.png", "b.png"], None);
+        rig.press("Start");
+        // Same target: one job with both inputs; the helper answers with one id per input.
+        let ClientMsg::Enqueue { jobs, tag } = rig.next_sent() else { panic!("expected enqueue") };
+        assert_eq!(jobs.len(), 1);
+        let inputs = jobs[0].inputs.clone();
+        assert_eq!(inputs.len(), 2);
+        let ids = [JobId::new(), JobId::new()];
+        rig.helper_says(HelperMsg::Accepted { job_ids: ids.to_vec(), tag, inputs: inputs.clone() });
+        assert_eq!(rig.jobs().len(), 2);
+
+        rig.ui.set_page(1);
+        rig.helper_says(HelperMsg::Progress {
+            job_id: ids[0],
+            state: JobState::Running,
+            percent: Some(40.0),
+            speed: Some(2e6),
+            eta_s: Some(3),
+        });
+        let a = &rig.jobs()[0];
+        assert!((a.progress - 0.4).abs() < 1e-6);
+        assert!(a.summary.contains("40%") && a.summary.contains("left"), "{}", a.summary);
+        assert!(a.tip.ends_with("a.png"), "hover shows the full path: {}", a.tip);
+
+        rig.press("Cancel a.png");
+        assert_eq!(rig.next_sent(), ClientMsg::Cancel { job_id: Some(ids[0]), all: false });
+
+        let out = rig.dir.path().join("a.webp");
+        rig.helper_says(HelperMsg::Done {
+            job_id: ids[0],
+            output: WirePath(out.clone()),
+            duration_ms: 5,
+            in_bytes: 10,
+            out_bytes: 2048,
+            method: "libvips".into(),
+            gpu_failed: None,
+        });
+        rig.helper_says(HelperMsg::Failed {
+            job_id: ids[1],
+            code: ErrorCode::CorruptFile,
+            message: ErrorCode::CorruptFile.sentence().into(),
+            detail: None,
+        });
+        let [a, b] = <[JobRow; 2]>::try_from(rig.jobs()).ok().unwrap();
+        assert!(a.summary.starts_with("Done") && a.can_show && !a.can_cancel);
+        assert!(a.tip.contains("→") && a.tip.ends_with("a.webp"));
+        assert!(b.failed && b.can_retry);
+        assert_eq!(b.summary.as_str(), ErrorCode::CorruptFile.sentence());
+        assert!(rig.has("Show a.png in its folder") && !rig.has("Cancel a.png"));
+
+        rig.press("Retry b.png");
+        let ClientMsg::Enqueue { jobs, .. } = rig.next_sent() else { panic!("retry re-enqueues") };
+        assert_eq!(jobs[0].inputs, vec![inputs[1].clone()]);
+    }
+
+    #[test]
+    fn settings_load_save_and_keep_unknown_keys() {
+        let rig = Rig::new(&[], Some(r#"{"quality":"balanced","idle_timeout_s":600,"later_key":7}"#));
+        assert_eq!(rig.ui.get_quality_index(), 1, "Convert starts at the saved preset");
+        let mut form = rig.ui.get_settings_form();
+        assert_eq!((form.quality, form.idle_minutes), (1, 10));
+
+        form.quality = 2;
+        form.idle_minutes = 3;
+        rig.ui.set_settings_form(form);
+        rig.ui.invoke_settings_changed();
+        mock_elapsed_time(Duration::from_millis(500));
+        assert_eq!(rig.next_sent(), ClientMsg::ReloadSettings);
+        let saved: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(rig.dir.path().join("config/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["quality"], "smallest");
+        assert_eq!(saved["idle_timeout_s"], 180);
+        assert_eq!(saved["later_key"], 7, "unknown keys survive a save");
+    }
+
+    #[test]
+    fn empty_screens_say_so() {
+        let rig = Rig::new(&[], None);
+        assert!(rig.has("Drop files or folders here"));
+        rig.ui.set_page(1);
+        assert!(rig.has("No jobs yet."));
+        rig.ui.set_page(2);
+        assert!(rig.has("Nothing here yet. Finished conversions appear here."));
+    }
+
+    #[test]
+    fn keyboard_reaches_the_pages() {
+        use slint::platform::{Key, WindowEvent};
+        let rig = Rig::new(&[], None);
+        let key = |k: SharedString| {
+            rig.ui.window().dispatch_event(WindowEvent::KeyPressed { text: k.clone() });
+            rig.ui.window().dispatch_event(WindowEvent::KeyReleased { text: k });
+        };
+        // Tab to the second page in the sidebar (Queue), Enter opens it.
+        key(Key::Tab.into());
+        key(Key::Tab.into());
+        key(Key::Return.into());
+        assert_eq!(rig.ui.get_page(), 1);
+        // The sidebar items are tabs for assistive technology too.
+        rig.press("History");
+        assert_eq!(rig.ui.get_page(), 2);
+    }
 }

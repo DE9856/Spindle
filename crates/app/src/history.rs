@@ -24,6 +24,8 @@ pub struct Entry {
     /// Open with the default app: only conversions (a format Khepri wrote) and folders,
     /// never a file hoisted out of an archive (it could be a program).
     pub can_open: bool,
+    /// Hover text: full input and output paths (`jobs::tip`).
+    pub tip: String,
 }
 
 /// The loaded part of the history for one filter.
@@ -118,6 +120,7 @@ pub fn entry(row: &Row, now_ms: i64) -> Entry {
         when: when(row.finished_ms.unwrap_or(row.created_ms), now_ms),
         outcome,
         failed: row.state == "failed",
+        tip: jobs::tip(row.inputs.iter().map(|p| p.0.as_path()), output.as_deref()),
         output,
         can_open,
     }

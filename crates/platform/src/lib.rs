@@ -318,8 +318,14 @@ pub fn config_dir() -> Option<PathBuf> {
 /// The settings file and what it says: defaults when it doesn't exist; defaults plus the
 /// reason when it can't be read or parsed.
 pub fn load_settings() -> (khepri_core::settings::Settings, Option<String>) {
+    load_settings_in(config_dir().as_deref())
+}
+
+/// `load_settings` from `dir`'s `settings.json` (`None`: defaults). The app passes its own
+/// folder (tests: a temp dir, never the user's).
+pub fn load_settings_in(dir: Option<&Path>) -> (khepri_core::settings::Settings, Option<String>) {
     use khepri_core::settings::Settings;
-    let Some(path) = config_dir().map(|d| d.join("settings.json")) else {
+    let Some(path) = dir.map(|d| d.join("settings.json")) else {
         return (Settings::default(), None);
     };
     match std::fs::read_to_string(&path) {
@@ -336,9 +342,14 @@ pub fn load_settings() -> (khepri_core::settings::Settings, Option<String>) {
 /// version doesn't know. The app is the only writer; the helper re-reads it on
 /// `reload_settings`.
 pub fn save_settings(s: &khepri_core::settings::Settings) -> std::io::Result<PathBuf> {
-    use std::io::Write;
     let dir = config_dir().ok_or_else(|| std::io::Error::other("no config folder"))?;
-    std::fs::create_dir_all(&dir)?;
+    save_settings_in(&dir, s)
+}
+
+/// `save_settings` into `dir` (created if needed).
+pub fn save_settings_in(dir: &Path, s: &khepri_core::settings::Settings) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
     let path = dir.join("settings.json");
     let existing = std::fs::read_to_string(&path).ok();
     let text = s.merged_into(existing.as_deref());
