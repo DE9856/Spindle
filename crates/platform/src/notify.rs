@@ -47,7 +47,7 @@ pub fn reveal(paths: &[std::path::PathBuf]) {
 }
 
 /// Open `path` with its default app, or a folder in the file manager: `ShellExecuteW`
-/// ("open") on Windows; on Linux the desktop portal's `OpenURI` (files) or FileManager1
+/// ("open") on Windows; on Linux the desktop portal's `OpenFile` (files) or FileManager1
 /// `ShowFolders` (folders), over D-Bus, so no process is started here. Callers only pass
 /// outputs Khepri made (never an extracted file: that could be a program). Blocks briefly:
 /// call it off a UI thread.
@@ -234,7 +234,6 @@ mod linux {
     }
 
     pub(super) fn open(path: &Path) {
-        let uri = file_uri(path);
         let _ = zbus::block_on(async {
             let c = zbus::Connection::session().await?;
             let reply = if path.is_dir() {
@@ -243,20 +242,23 @@ mod linux {
                     "/org/freedesktop/FileManager1",
                     Some("org.freedesktop.FileManager1"),
                     "ShowFolders",
-                    &(vec![uri], ""),
+                    &(vec![file_uri(path)], ""),
                 )
                 .await
             } else {
-                // The portal wants an `a{sv}` map (empty: no options). zbus 6 deprecates the
-                // `Value` alias in favour of `zbus::Variant`; kept until checked on Fedora.
-                #[allow(deprecated)]
-                let options = std::collections::HashMap::<&str, zbus::zvariant::Value<'_>>::new();
+                // Files go to the portal's `OpenFile` as a descriptor: its `OpenURI` answers
+                // `file://` URIs with response 2 (checked on Fedora 44, xdg-desktop-portal
+                // 1.22). O_PATH: nothing is read here, the portal only resolves the path.
+                use std::os::fd::AsFd;
+                use std::os::unix::fs::OpenOptionsExt;
+                let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(path)?;
+                let options = std::collections::HashMap::<&str, zbus::Variant<'_>>::new();
                 c.call_method(
                     Some("org.freedesktop.portal.Desktop"),
                     "/org/freedesktop/portal/desktop",
                     Some("org.freedesktop.portal.OpenURI"),
-                    "OpenURI",
-                    &("", uri.as_str(), options),
+                    "OpenFile",
+                    &("", zbus::Fd::from(file.as_fd()), options),
                 )
                 .await
             };
