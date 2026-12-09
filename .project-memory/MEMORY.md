@@ -11,7 +11,7 @@ Status: Phases 1-4 done; Phase 5 (Slint app) in progress. Build/test: `cargo tes
 - Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
 - Plan: `PLAN.md`, step 9 of 10 (Fedora part done 2026-12-09; Windows visual check + CI left).
 - Done: Fedora checklist 4-8 + step 9 on Fedora (polish, tooltips, keyboard, screen tests `crates/app/src/lib.rs` `mod screens`): `history/2026-12-09.md`.
-- In progress: step 9 uncommitted (app, platform `*_settings_in`, CI windows-core `-p khepri-app`, `Cargo.lock` advisories). Then check CI.
+- In progress: nothing; all pushed, CI green on all 3 jobs (80e80b1, screen tests run headless on each).
 - Next:
   1. Windows laptop: pull, suites, step 9 visual check (light/dark, 125-200%, tooltips, Tab focus, About, Settings) + step 7 Settings check.
   2. Step 10 close-out (both laptops).

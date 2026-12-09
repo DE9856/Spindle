@@ -58,7 +58,8 @@ Created 2026-11-27 · Updated 2026-12-09 (Fedora checklist done; step 9 started)
 ## Progress (step 9, 2026-12-09 Fedora)
 - Done: 3 Fedora polish items; tooltips (full paths) on Convert/Queue/History rows; sidebar keyboard focus; screen tests `crates/app/src/lib.rs` `mod screens` (drop -> rows -> Start enqueues; queue progress/done/failed/cancel/retry; settings load/save/unknown keys; empty states; Tab+Enter pages); windows-core CI runs `-p khepri-app`.
 - Fedora visual check passed 2026-12-09 (light/dark, 125/150/200%, tooltips, focus ring, long Hindi/emoji names; spin boxes widened to 140 px). Emoji render monochrome (femtovg): accepted.
-- Left: CI green with the screen tests on all 3 jobs; Windows visual check (same list + Windows step 7 Settings) on the Windows laptop.
+- CI green on all 3 jobs with the screen tests (80e80b1, 2026-12-09).
+- Left: Windows visual check (same list + Windows step 7 Settings) on the Windows laptop.
 
 ## Progress (step 5, 2026-11-30 Windows)
 - Built: `helper::history` `open_read_only` (never creates/writes), `page(Filter, offset, limit)`, `count`, `clear_finished`; protocol `clear_history` -> `history_cleared{count}` (CLAUDE.md updated); app `history.rs` (pure `View` + `entry` -> name/what/when/outcome/can_open), HistoryPage (filter, rows, Open/Show in folder, Show more, Clear history + confirm).
