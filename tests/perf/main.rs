@@ -378,6 +378,11 @@ fn worker_job(
     let part = dir.join(format!("out-{target}.part"));
     std::fs::write(&part, b"").unwrap();
     options["output"] = serde_json::json!(part);
+    // Sandboxed like a helper job: a scratch folder as TMPDIR (the 7z writer needs a temp
+    // file; Landlock refuses one elsewhere).
+    let scratch = dir.join(format!("scratch-{target}"));
+    std::fs::create_dir_all(&scratch).unwrap();
+    options["sandbox"] = serde_json::json!({ "reads": inputs, "writes": [&part], "scratch": &scratch });
     let job = serde_json::json!({
         "job_id": "01KGT3ST7WRKR0000000000ABC",
         "op": op,
@@ -386,8 +391,13 @@ fn worker_job(
         "options": options,
     });
     let t = Instant::now();
-    let mut child =
-        Command::new(BIN).arg("--worker").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(BIN)
+        .arg("--worker")
+        .env("TMPDIR", &scratch)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     child.stdin.take().unwrap().write_all(format!("{job}\n").as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
     let wall = t.elapsed();

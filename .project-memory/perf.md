@@ -75,7 +75,7 @@ Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phas
 
 
 ## Phase 5 step 6: quality presets (2026-11-30, Windows laptop, Arc iGPU, 18 threads, release, on AC)
-Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase6` (`KHEPRI_BENCH_ONLY=avif,zst` filters cases). Through `khepri --worker`, unsandboxed. Inputs: 12 MP grainy photo (fixture upscaled + noise), 5 min synthetic stereo WAV, 10 s synthetic 1080p30, 8 x 10 MB log-like text.
+Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase6` (`KHEPRI_BENCH_ONLY=avif,zst` filters cases). Through `khepri --worker`, sandboxed (own Spec: inputs, `.part`, scratch `TMPDIR`). Inputs: 12 MP grainy photo (fixture upscaled + noise), 5 min synthetic stereo WAV, 10 s synthetic 1080p30, 8 x 10 MB log-like text.
 Final values (user-approved 2026-11-30), time / size:
 | Case | Fast | Balanced | Smallest |
 |---|---|---|---|
@@ -93,3 +93,22 @@ Final values (user-approved 2026-11-30), time / size:
 - GPU presets in bitrate mode don't change size or time (QSV): they buy visual quality at the same size, for free. NVENC to measure on Fedora.
 - Open (not presets): 7z is slow even on Fast: 80 MB of log text 92 s (0.9 MB/s; phase 1's 229 MB of repetitive logs took 1.4 s). libarchive's 7zip writer is single-threaded LZMA2. Look at it before release (phase 7 bench).
 - SVT-AV1 preset 8 = 0.6x realtime on this synthetic, noisy clip (CPU only; GPU AV1 on Arc is the fast path).
+
+## Phase 5 step 6 on Fedora (2026-12-09, RTX 3050 Laptop, driver 620.73, release, on AC)
+Same bench, same values. Worker sandboxed like a helper job (bench now passes a scratch dir as `TMPDIR`: Landlock refused libarchive's 7z temp file in `/tmp`).
+| Case | Fast | Balanced | Smallest |
+|---|---|---|---|
+| PNG -> JPG | 0.21 s / 1.70 MB | 0.24 s / 1.47 MB | 0.26 s / 1.47 MB |
+| JPG -> PNG | 0.32 s / 13.31 MB | 0.42 s / 11.69 MB | 0.59 s / 10.27 MB |
+| JPG -> WebP | 0.33 s / 281.8 KB | 0.77 s / 275.8 KB | 1.06 s / 254.3 KB |
+| JPG -> AVIF | 0.44 s / 114.2 KB | 1.11 s / 75.7 KB | 1.32 s / 75.7 KB |
+| WAV -> FLAC | 0.39 s / 22.55 MB | 0.36 s / 22.55 MB | 0.73 s / 22.14 MB |
+| 1080p -> WebM SVT-AV1 | 4.33 s / 35.85 MB | 7.22 s / 34.46 MB | 17.52 s / 31.77 MB |
+| 1080p -> MP4 h264_nvenc (p4/p5/p7) | 1.32 s / 6.58 MB | 1.46 s / 6.58 MB | 2.15 s / 6.63 MB |
+| logs -> ZIP | 0.86 s / 20.78 MB | 1.43 s / 20.17 MB | 1.59 s / 21.05 MB |
+| logs -> 7z | 13.23 s / 19.44 MB | 30.24 s / 16.28 MB | 45.11 s / 15.60 MB |
+| logs -> tar.zst | 0.40 s / 20.49 MB | 1.47 s / 18.95 MB | 21.16 s / 15.81 MB |
+- JPEG Smallest = Balanced: Fedora's libvips/libjpeg-turbo ignores trellis (Windows: 1.23 MB).
+- ZIP Smallest bigger than Balanced: Fedora zlib is zlib-ng 2.3.3 (`zlib-ng-compat`); its level 9 loses to 6 on log text (Python zlib check: 5/6/9 = 2.59/2.47/2.51 MB). Level 5 also smaller than stock zlib's.
+- NVENC presets: size fixed by bitrate (as QSV); p7 costs +0.8 s for 10 s of 1080p.
+- 7z 7x faster than on Windows (13 s vs 92 s, same sizes): Fedora libarchive vs vcpkg build; check the Windows build before release.

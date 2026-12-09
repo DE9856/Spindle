@@ -49,9 +49,9 @@ Created 2026-11-27 · Updated 2026-11-30 (steps 2 + 3 done on both laptops; step
 
 ## Fedora checklist (one visit after step 8; user 2026-11-30)
 - Pull, full suite (incl. `tests/sandbox`, `tests/menu`), clippy.
-- Step 4: big ZIP extract -> speed/ETA, Cancel -> "kept N of M files", Retry takes the row, Show in folder (FileManager1 selects it), Cancel all, Clear finished, close app mid-job -> job finishes.
-- Step 5: History lists the jobs newest first, filter Done / Failed or cancelled, Show more, Open (portal OpenURI opens a converted file; an extracted folder opens via FileManager1 ShowFolders), Show in folder, Clear history (confirm) keeps a running job.
-- Step 6: `phase6` bench on Fedora (NVENC p4/p5/p7 rows; libjpeg-turbo there may ignore trellis: JPEG Smallest size), add to perf.md; app Convert dropdown; `khepri convert --quality smallest`.
+- [x] (Fedora 2026-12-09) Step 4: big ZIP extract -> speed/ETA, Cancel -> "kept N of M files", Retry takes the row, Show in folder (FileManager1 selects it), Cancel all, Clear finished, close app mid-job -> job finishes.
+- [x] (Fedora 2026-12-09) Step 5: History lists the jobs newest first, filter Done / Failed or cancelled, Show more, Open (portal OpenURI opens a converted file; an extracted folder opens via FileManager1 ShowFolders), Show in folder, Clear history (confirm) keeps a running job.
+- [x] (Fedora 2026-12-09; ZIP Smallest on zlib-ng open) Step 6: `phase6` bench on Fedora (NVENC p4/p5/p7 rows; libjpeg-turbo there may ignore trellis: JPEG Smallest size), add to perf.md; app Convert dropdown; `khepri convert --quality smallest`.
 - Step 7: Settings menu toggle installs/removes the GNOME Files extension (restart Files: `nautilus -q`); output rule "A folder I choose" via the portal folder picker; Open in History uses portal OpenURI (step 5).
 - Step 8: About on Fedora matches `khepri info` (NVENC rows, Landlock/seccomp/cgroups layers); library versions = Fedora's system libvips/libarchive.
 
