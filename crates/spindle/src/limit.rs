@@ -35,7 +35,7 @@ impl Write for LimitedOutput {
         self.pos += n as u64;
         self.len = self.len.max(self.pos);
         if self.len - self.flushed >= WRITEBACK_EVERY {
-            khepri_platform::start_writeback(&self.file, self.flushed, self.len - self.flushed);
+            spindle_platform::start_writeback(&self.file, self.flushed, self.len - self.flushed);
             self.flushed = self.len;
         }
         Ok(n)

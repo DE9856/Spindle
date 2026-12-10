@@ -1,5 +1,5 @@
 //! User settings (`settings.json` in the config folder, `CLAUDE.md` Output + files). Every
-//! field has a default, unknown fields are ignored (an older Khepri reads a newer file), and
+//! field has a default, unknown fields are ignored (an older Spindle reads a newer file), and
 //! a missing file means all defaults. The helper reads it when it starts.
 
 use crate::safety::Caps;
@@ -42,10 +42,10 @@ impl Quality {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputRule {
-    /// Next to the source (`Downloads/Khepri/` only when that folder can't be written).
+    /// Next to the source (`Downloads/Spindle/` only when that folder can't be written).
     #[default]
     NextToSource,
-    /// Always `Downloads/Khepri/`.
+    /// Always `Downloads/Spindle/`.
     Downloads,
     /// Always `output_folder` (next to the source if it isn't set).
     Folder,
@@ -92,7 +92,7 @@ impl Default for Settings {
 
 impl Settings {
     /// The file to write for `self`, keeping every key of `existing` (the current file's text)
-    /// that `Settings` doesn't know (a newer Khepri's), and its other values untouched where
+    /// that `Settings` doesn't know (a newer Spindle's), and its other values untouched where
     /// `self` has none. Pretty-printed, keys in a stable order.
     pub fn merged_into(&self, existing: Option<&str>) -> String {
         let mut obj = existing

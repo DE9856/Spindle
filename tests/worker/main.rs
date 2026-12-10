@@ -1,4 +1,4 @@
-//! `khepri --worker` end to end, driven like the helper will: one job JSON on stdin,
+//! `spindle --worker` end to end, driven like the helper will: one job JSON on stdin,
 //! NDJSON events on stdout, exit code. No CLI involved.
 
 #[path = "../common/mod.rs"]
@@ -30,7 +30,7 @@ impl Run {
 const ID: &str = "01KGT3ST7WRKR0000000000ABC";
 
 fn worker(job: Value, env: &[(&str, &str)]) -> Run {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spindle"))
         .arg("--worker")
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
@@ -107,7 +107,7 @@ fn no_reserved_output_is_refused() {
 }
 
 /// GPU encoder failures fall back to the CPU (CLAUDE.md Failure handling). Forced with
-/// `KHEPRI_TEST_GPU_FAIL`, so it runs without a GPU: `open` -> CPU at once; `encode` (fails at
+/// `SPINDLE_TEST_GPU_FAIL`, so it runs without a GPU: `open` -> CPU at once; `encode` (fails at
 /// frame 4) -> the job runs again on the CPU into the same, emptied `.part`. Both report
 /// `gpu_failed` so the helper stops using the encoder.
 #[test]
@@ -118,7 +118,7 @@ fn gpu_failure_falls_back_to_cpu() {
         // MOV can't hold the WebM's VP9: the video is encoded.
         let j = job("convert", &[&src], Some("mov"), json!({ "gpu_encoder": "h264_nvenc" }));
         let j = with_output(j, &tmp.path().join("clip.mov.part"), false);
-        let r = worker(j, &[("KHEPRI_TEST_GPU_FAIL", mode)]);
+        let r = worker(j, &[("SPINDLE_TEST_GPU_FAIL", mode)]);
         assert_eq!(r.code, Some(0), "{mode}: {}", r.stderr);
         let done = r.last();
         assert_eq!(done["gpu_failed"], "h264_nvenc", "{mode}: {done}");
@@ -199,7 +199,7 @@ fn encrypted_zip_password_comes_through_stdin() {
 
 #[test]
 fn bad_input_line_exits_2() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spindle"))
         .arg("--worker")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -222,7 +222,7 @@ fn heartbeat_while_busy() {
             &tmp.path().join("photo.jpg.part"),
             false,
         ),
-        &[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")],
+        &[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")],
     );
     assert_eq!(r.code, Some(0));
     assert!(r.of("progress").len() >= 6, "heartbeats during the 2 s pause: {}", r.of("progress").len());
@@ -233,20 +233,20 @@ fn broken_workers_are_distinguishable() {
     let tmp = tempfile::tempdir().unwrap();
     let src = copy("images/photo.png", tmp.path());
     let j = job("convert", &[&src], Some("jpg"), json!({}));
-    let r = worker(j.clone(), &[("KHEPRI_WORKER_TEST", "panic")]);
+    let r = worker(j.clone(), &[("SPINDLE_WORKER_TEST", "panic")]);
     assert_eq!(r.code, Some(101), "Rust panic exit code");
-    assert!(r.events.is_empty() && r.stderr.contains("KHEPRI_WORKER_TEST=panic"));
-    let r = worker(j.clone(), &[("KHEPRI_WORKER_TEST", "exit3")]);
+    assert!(r.events.is_empty() && r.stderr.contains("SPINDLE_WORKER_TEST=panic"));
+    let r = worker(j.clone(), &[("SPINDLE_WORKER_TEST", "exit3")]);
     assert_eq!(r.code, Some(3));
-    let r = worker(j.clone(), &[("KHEPRI_WORKER_TEST", "abort")]);
+    let r = worker(j.clone(), &[("SPINDLE_WORKER_TEST", "abort")]);
     // Unix: killed by SIGABRT (no code). Windows: abort() is a fail-fast exit, 0xC0000409.
     let aborted = if cfg!(windows) { Some(0xC000_0409_u32 as i32) } else { None };
     assert_eq!(r.code, aborted, "abort");
 
     // Hang: silent forever; the helper will kill it after 60 s. Here: kill after 1 s.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spindle"))
         .arg("--worker")
-        .env("KHEPRI_WORKER_TEST", "hang")
+        .env("SPINDLE_WORKER_TEST", "hang")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

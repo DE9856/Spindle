@@ -1,13 +1,13 @@
-//! Helper core with real `khepri --worker` processes: pools, FIFO, retries, hangs, timeouts,
+//! Helper core with real `spindle --worker` processes: pools, FIFO, retries, hangs, timeouts,
 //! cancel + cleanup, disk reservations. Timing knobs are shrunk so every case takes seconds.
 
 #[path = "../common/mod.rs"]
 mod common;
 
 use common::{fixtures, tree};
-use khepri_core::ErrorCode;
-use khepri_core::protocol::{ClientKind, HelperMsg, JobId, JobSpec, JobState, Op};
-use khepri_helper::{Config, Helper, Pool};
+use spindle_core::ErrorCode;
+use spindle_core::protocol::{ClientKind, HelperMsg, JobId, JobSpec, JobState, Op};
+use spindle_helper::{Config, Helper, Pool};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast::Receiver;
 
 fn config(env: &[(&str, &str)]) -> Config {
-    let mut c = Config::new(PathBuf::from(env!("CARGO_BIN_EXE_khepri")));
+    let mut c = Config::new(PathBuf::from(env!("CARGO_BIN_EXE_spindle")));
     c.worker_env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     c.silence = Duration::from_millis(1500);
     c.stop_grace = Duration::from_millis(300);
@@ -91,7 +91,7 @@ async fn pool_size_limits_parallel_jobs() {
     let tmp = tempfile::tempdir().unwrap();
     let files = copies(tmp.path(), "images/photo.png", 4);
     // Heartbeat must beat the shrunk 1.5 s silence limit during the 2 s pause.
-    let mut cfg = config(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let mut cfg = config(&[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     cfg.pool_sizes.insert(Pool::PerCore, 2);
     let h = Helper::new(cfg);
     let mut rx = h.subscribe();
@@ -116,14 +116,14 @@ async fn crash_is_retried_once() {
     let files = copies(tmp.path(), "images/photo.png", 1);
     let marker = tmp.path().join("crashed-once");
     let hook = format!("panic-once:{}", marker.display());
-    let h = Helper::new(config(&[("KHEPRI_WORKER_TEST", &hook)]));
+    let h = Helper::new(config(&[("SPINDLE_WORKER_TEST", &hook)]));
     let mut rx = h.subscribe();
     let ids = h.enqueue(vec![convert(&[&files[0]], "jpg")]);
     let done = finish(&mut rx, &ids, Duration::from_secs(30)).await;
     assert_eq!(code(&done[&ids[0]]), "done", "second attempt succeeds: {:?}", done[&ids[0]]);
     assert!(marker.exists());
 
-    let h = Helper::new(config(&[("KHEPRI_WORKER_TEST", "panic")]));
+    let h = Helper::new(config(&[("SPINDLE_WORKER_TEST", "panic")]));
     let mut rx = h.subscribe();
     let ids = h.enqueue(vec![convert(&[&files[0]], "jpg")]);
     let done = finish(&mut rx, &ids, Duration::from_secs(30)).await;
@@ -142,7 +142,7 @@ async fn scratch_per_job_is_emptied_for_retries_and_removed() {
     let files = copies(tmp.path(), "images/photo.png", 1);
     let marker = tmp.path().join("crashed-once");
     let hook = format!("scratch-once:{}", marker.display());
-    let mut cfg = config(&[("KHEPRI_WORKER_TEST", &hook)]);
+    let mut cfg = config(&[("SPINDLE_WORKER_TEST", &hook)]);
     let base = tmp.path().join("scratch");
     cfg.scratch_dir = Some(base.clone());
     let h = Helper::new(cfg);
@@ -164,7 +164,7 @@ async fn scratch_per_job_is_emptied_for_retries_and_removed() {
 async fn silent_worker_counts_as_crashed() {
     let tmp = tempfile::tempdir().unwrap();
     let files = copies(tmp.path(), "images/photo.png", 1);
-    let h = Helper::new(config(&[("KHEPRI_WORKER_TEST", "hang")]));
+    let h = Helper::new(config(&[("SPINDLE_WORKER_TEST", "hang")]));
     let mut rx = h.subscribe();
     let start = Instant::now();
     let ids = h.enqueue(vec![convert(&[&files[0]], "jpg")]);
@@ -178,7 +178,7 @@ async fn silent_worker_counts_as_crashed() {
 async fn timeout_is_final_and_cleans_up() {
     let tmp = tempfile::tempdir().unwrap();
     let files = copies(tmp.path(), "images/photo.png", 1);
-    let mut cfg = config(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let mut cfg = config(&[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     cfg.other_timeout = Duration::from_millis(800);
     let h = Helper::new(cfg);
     let mut rx = h.subscribe();
@@ -192,7 +192,7 @@ async fn timeout_is_final_and_cleans_up() {
 async fn cancel_running_and_queued_jobs() {
     let tmp = tempfile::tempdir().unwrap();
     let files = copies(tmp.path(), "images/photo.png", 3);
-    let mut cfg = config(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let mut cfg = config(&[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     cfg.pool_sizes.insert(Pool::PerCore, 1);
     let h = Helper::new(cfg);
     let mut rx = h.subscribe();
@@ -226,7 +226,7 @@ async fn disk_reservations_add_up_across_jobs() {
     let tmp = tempfile::tempdir().unwrap();
     let files = copies(tmp.path(), "images/photo.png", 3); // ~210 KB each, estimate 3x
     let mut cfg = config(&[]);
-    cfg.fake_free_space = Some(khepri_core::space::MARGIN + 1_000_000); // room for one
+    cfg.fake_free_space = Some(spindle_core::space::MARGIN + 1_000_000); // room for one
     cfg.pool_sizes.insert(Pool::PerCore, 3);
     let h = Helper::new(cfg);
     let mut rx = h.subscribe();
@@ -243,7 +243,7 @@ async fn probe_moves_video_jobs_to_the_right_pool() {
     let enc = copies(tmp.path(), "video/clip.webm", 2); // VP9: MOV needs a re-encode
     let remux = tmp.path().join("r.mkv");
     std::fs::copy(fixtures().join("video/clip.mkv"), &remux).unwrap(); // H.264: MOV takes it
-    let mut cfg = config(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let mut cfg = config(&[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     cfg.pool_sizes.insert(Pool::VideoCpu, 1);
     cfg.pool_sizes.insert(Pool::Remux, 1);
     let h = Helper::new(cfg);
@@ -296,7 +296,7 @@ async fn shortest_video_by_duration_runs_first() {
     std::fs::write(&long_p, &full).unwrap();
     std::fs::copy(fixtures().join("video/clip.mkv"), &block).unwrap();
     assert!(short.len() > full.len());
-    let mut cfg = config(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let mut cfg = config(&[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     cfg.pool_sizes.insert(Pool::Remux, 1);
     let h = Helper::new(cfg);
     let mut rx = h.subscribe();
@@ -325,7 +325,7 @@ async fn shortest_video_by_duration_runs_first() {
 async fn cancelling_a_deep_queue_reports_at_once_and_never_runs() {
     let tmp = tempfile::tempdir().unwrap();
     let files = copies(tmp.path(), "images/photo.png", 6);
-    let mut cfg = config(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let mut cfg = config(&[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     cfg.pool_sizes.insert(Pool::PerCore, 1);
     let h = Helper::new(cfg);
     let mut rx = h.subscribe();
@@ -355,7 +355,7 @@ async fn cancelling_a_deep_queue_reports_at_once_and_never_runs() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelled_extraction_keeps_finished_files() {
-    use khepri_core::protocol::Op;
+    use spindle_core::protocol::Op;
     let tmp = tempfile::tempdir().unwrap();
     // A ZIP of 40 x 2 MB files (its index gives the total for "N of M"); the slow hook pauses
     // on the first progress, then extraction runs.
@@ -368,7 +368,7 @@ async fn cancelled_extraction_keeps_finished_files() {
     }
     let archive = tmp.path().join("big.zip");
     // Build it with the CLI through an isolated helper (never the user's real one).
-    let r = common::khepri(
+    let r = common::spindle(
         tmp.path(),
         &[OsStr::new("compress"), OsStr::new("--to"), OsStr::new("zip"), src.as_os_str()],
     );
@@ -376,7 +376,7 @@ async fn cancelled_extraction_keeps_finished_files() {
     std::fs::rename(tmp.path().join("src/data.zip"), &archive).unwrap();
     let out = tmp.path().join("out");
     std::fs::create_dir(&out).unwrap();
-    let h = Helper::new(config(&[("KHEPRI_HEARTBEAT_MS", "200")]));
+    let h = Helper::new(config(&[("SPINDLE_HEARTBEAT_MS", "200")]));
     let mut rx = h.subscribe();
     let mut options = serde_json::Map::new();
     options.insert("into".into(), out.to_string_lossy().into_owned().into());
@@ -418,7 +418,7 @@ async fn cancelled_extraction_keeps_finished_files() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn history_records_jobs_and_recovers_after_a_crash() {
-    use khepri_helper::history::History;
+    use spindle_helper::history::History;
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("state/history.db");
     let files = copies(tmp.path(), "images/photo.png", 2);
@@ -450,7 +450,7 @@ async fn history_records_jobs_and_recovers_after_a_crash() {
     assert_eq!((g.state.as_str(), g.code.as_deref()), ("failed", Some("worker_crash")));
 }
 
-fn notices(log: &Path) -> Vec<khepri_core::notice::Notice> {
+fn notices(log: &Path) -> Vec<spindle_core::notice::Notice> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
@@ -461,7 +461,7 @@ fn notices(log: &Path) -> Vec<khepri_core::notice::Notice> {
 fn notifying(dir: &Path, env: &[(&str, &str)]) -> (Helper, PathBuf) {
     let log = dir.join("notifications.jsonl");
     let mut cfg = config(env);
-    cfg.notify = khepri_helper::Notify::Log(log.clone());
+    cfg.notify = spindle_helper::Notify::Log(log.clone());
     (Helper::new(cfg), log)
 }
 
@@ -516,7 +516,7 @@ async fn many_failures_are_capped_and_cancelled_jobs_are_silent() {
 
     let tmp = tempfile::tempdir().unwrap();
     let files = copies(tmp.path(), "images/photo.png", 3);
-    let (h, log) = notifying(tmp.path(), &[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let (h, log) = notifying(tmp.path(), &[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     let mut rx = h.subscribe();
     let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     let ids = h.enqueue_for(vec![convert(&refs, "jpg")], ClientKind::Menu);
@@ -533,10 +533,10 @@ async fn cancelled_folder_job_leaves_no_empty_output_folder() {
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     copies(&dir, "images/photo.png", 2);
     copies(&dir.join("sub"), "images/photo.png", 1);
-    let mut cfg = config(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let mut cfg = config(&[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     cfg.recursive_folders = true; // the setting applies when the job doesn't say
     let log = tmp.path().join("n.jsonl");
-    cfg.notify = khepri_helper::Notify::Log(log.clone());
+    cfg.notify = spindle_helper::Notify::Log(log.clone());
     let h = Helper::new(cfg);
     let mut rx = h.subscribe();
     let mut job = convert(&[&dir], "jpg");
@@ -553,14 +553,14 @@ async fn cancelled_folder_job_leaves_no_empty_output_folder() {
     assert!(!log.exists(), "cancelled jobs don't notify");
 }
 
-/// Explorer runs one `khepri enqueue` per selected file: the helper merges them back.
+/// Explorer runs one `spindle enqueue` per selected file: the helper merges them back.
 #[tokio::test(flavor = "multi_thread")]
 async fn menu_requests_per_file_become_one_batch_and_one_archive() {
     let tmp = tempfile::tempdir().unwrap();
     let files = copies(tmp.path(), "images/photo.png", 3);
     let log = tmp.path().join("n.jsonl");
     let mut cfg = config(&[]);
-    cfg.notify = khepri_helper::Notify::Log(log.clone());
+    cfg.notify = spindle_helper::Notify::Log(log.clone());
     let h = Helper::new(cfg);
     let mut rx = h.subscribe();
     let mut ids = Vec::new();

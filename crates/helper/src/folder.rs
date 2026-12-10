@@ -8,9 +8,9 @@
 
 use crate::output::Out;
 use crate::{Refused, ext_format};
-use khepri_core::paths::free_path;
-use khepri_core::protocol::{JobSpec, Op, Refusal, WirePath};
-use khepri_core::{Category, Detected, Format};
+use spindle_core::paths::free_path;
+use spindle_core::protocol::{JobSpec, Op, Refusal, WirePath};
+use spindle_core::{Category, Detected, Format};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -131,7 +131,7 @@ fn create_root_in(parent: &Path, dir: &Path, target: Format) -> io::Result<PathB
     let mut stem: OsString = dir.file_name().ok_or_else(|| bad("folder has no name"))?.to_owned();
     stem.push(format!(" ({})", target.ext().to_ascii_uppercase()));
     for _ in 0..100 {
-        let candidate = free_path(parent, &stem, "", khepri_platform::PATH_RULES, |p| p.exists())
+        let candidate = free_path(parent, &stem, "", spindle_platform::PATH_RULES, |p| p.exists())
             .map_err(|e| bad(&e.to_string()))?;
         match std::fs::create_dir(&candidate) {
             Ok(()) => return Ok(candidate),
@@ -184,7 +184,7 @@ pub fn expand_in(
         total += files.len();
         if total > limit {
             let hint =
-                if limit == MAX_FOLDER_FILES { "; that many at once needs the Khepri app" } else { "" };
+                if limit == MAX_FOLDER_FILES { "; that many at once needs the Spindle app" } else { "" };
             return Err(Refused {
                 message: format!("{} has more than {limit} {} to convert{hint}", shown(dir), noun(category)),
                 reason: Some(Refusal::TooManyFiles),

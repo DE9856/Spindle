@@ -1,7 +1,7 @@
-# Khepri for GNOME Files (nautilus-python 4). Installed by `khepri menu install`.
+# Spindle for GNOME Files (nautilus-python 4). Installed by `spindle menu install`.
 #
-# No conversion logic here: the menu comes from a cached `khepri targets --dump` (refreshed
-# when the khepri binary changes), and every item runs `khepri enqueue ...` in the background.
+# No conversion logic here: the menu comes from a cached `spindle targets --dump` (refreshed
+# when the spindle binary changes), and every item runs `spindle enqueue ...` in the background.
 # Nothing here opens user files: only names and the MIME types Nautilus already knows.
 # Hidden for non-local locations (MTP, sftp, smb, trash, recent).
 
@@ -15,19 +15,19 @@ import gi
 gi.require_version("Nautilus", "4.1")
 from gi.repository import GObject, Nautilus  # noqa: E402
 
-# Replaced by `khepri menu install`; KHEPRI_EXE overrides it (tests).
-KHEPRI = os.environ.get("KHEPRI_EXE", "@KHEPRI_EXE@")
+# Replaced by `spindle menu install`; SPINDLE_EXE overrides it (tests).
+SPINDLE = os.environ.get("SPINDLE_EXE", "@SPINDLE_EXE@")
 
 
 def _cache_path():
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    return os.path.join(base, "khepri", "menu-targets.json")
+    return os.path.join(base, "spindle", "menu-targets.json")
 
 
 def _stamp():
-    """Size + mtime of the khepri binary: a new build or version refreshes the cache."""
+    """Size + mtime of the spindle binary: a new build or version refreshes the cache."""
     try:
-        st = os.stat(KHEPRI)
+        st = os.stat(SPINDLE)
     except OSError:
         return None
     return [st.st_size, st.st_mtime_ns]
@@ -58,7 +58,7 @@ class _Targets:
         # Once per new binary: ask it (~20 ms; doesn't start the helper).
         try:
             out = subprocess.run(
-                [KHEPRI, "targets", "--dump"],
+                [SPINDLE, "targets", "--dump"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=5,
@@ -80,12 +80,12 @@ class _Targets:
 
 
 def _run(args):
-    """Start `khepri <args>` without blocking Nautilus; a thread reaps it."""
+    """Start `spindle <args>` without blocking Nautilus; a thread reaps it."""
 
     def wait():
         try:
             subprocess.run(
-                [KHEPRI, *args],
+                [SPINDLE, *args],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -102,7 +102,7 @@ def _label(ext):
 
 
 def _archive_stem(name):
-    """`photos.tar.gz` -> `photos`, `a.zip` -> `a` (same rule as khepri's output_stem)."""
+    """`photos.tar.gz` -> `photos`, `a.zip` -> `a` (same rule as spindle's output_stem)."""
     stem, dot, ext = name.rpartition(".")
     if not dot or not stem:
         return name
@@ -124,12 +124,12 @@ def build_items(dump, files, run=_run):
     items = []
 
     def item(name, label, args):
-        it = Nautilus.MenuItem(name="Khepri::" + name, label=label)
+        it = Nautilus.MenuItem(name="Spindle::" + name, label=label)
         it.connect("activate", lambda _it: run(args + paths))
         return it
 
     def submenu(name, label, entries):
-        top = Nautilus.MenuItem(name="Khepri::" + name, label=label)
+        top = Nautilus.MenuItem(name="Spindle::" + name, label=label)
         menu = Nautilus.Menu()
         for e in entries:
             menu.append_item(e)
@@ -148,7 +148,7 @@ def build_items(dump, files, run=_run):
             entries = [item("convert-" + t, _label(t), ["enqueue", "--to", t]) for t in common]
             items.append(submenu("convert", "Convert to", entries))
 
-    # Extract: every selected file is an archive Khepri can read.
+    # Extract: every selected file is an archive Spindle can read.
     extractable = set(dump.get("extract", []))
     if not any(dirs) and all(m in extractable for m in mimes):
         items.append(item("extract-here", "Extract here", ["enqueue", "--extract"]))
@@ -182,7 +182,7 @@ def build_items(dump, files, run=_run):
     return items
 
 
-class KhepriMenu(GObject.GObject, Nautilus.MenuProvider):
+class SpindleMenu(GObject.GObject, Nautilus.MenuProvider):
     def __init__(self):
         super().__init__()
         self.targets = _Targets()

@@ -9,10 +9,10 @@
 
 use crate::{EngineError, Input, Options, Outcome, Output, Progress, TrackedOutput, io_code, quality};
 use image::{ExtendedColorType, ImageEncoder, ImageFormat, ImageReader};
-use khepri_core::{Detected, ErrorCode, Format};
 use rs_vips::enums::{BandFormat, Interpretation};
 use rs_vips::voption::{Setter, VOption};
 use rs_vips::{Vips, VipsImage, VipsSource, VipsTarget};
+use spindle_core::{Detected, ErrorCode, Format};
 use std::io::{BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::sync::OnceLock;
 
@@ -33,7 +33,7 @@ fn vips_err(code: ErrorCode, what: &str) -> impl Fn(rs_vips::error::Error) -> En
 pub fn init() -> Result<(), EngineError> {
     static INIT: OnceLock<Result<(), String>> = OnceLock::new();
     INIT.get_or_init(|| {
-        Vips::init("khepri").map_err(|e| format!("libvips init: {e}"))?;
+        Vips::init("spindle").map_err(|e| format!("libvips init: {e}"))?;
         // SAFETY: plain setters on libvips global state, called after a successful init
         // and before any operation runs.
         unsafe {

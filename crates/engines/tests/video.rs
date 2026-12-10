@@ -2,10 +2,10 @@
 //! made by `scripts/make-fixtures`), against the minimal LGPL FFmpeg (OpenH264, SVT-AV1).
 //! Outputs are verified by re-probing (codecs, dims, duration ±0.15 s).
 
-use khepri_core::{ErrorCode, Format, detect};
-use khepri_engines::{EngineError, Options, convert};
 use rsmpeg::avformat::AVFormatContextInput;
 use rsmpeg::ffi;
+use spindle_core::{ErrorCode, Format, detect};
+use spindle_engines::{EngineError, Options, convert};
 use std::ffi::{CStr, CString, OsStr};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
@@ -226,11 +226,11 @@ fn animated_images_become_video() {
     }
 }
 
-fn plan(name: &str, target: Format) -> khepri_engines::video::Plan {
+fn plan(name: &str, target: Format) -> spindle_engines::video::Plan {
     let input = fixture(name);
     let len = input.len() as u64;
     let detected = detect(&input, Some(OsStr::new(name))).expect("input detected");
-    khepri_engines::video::plan_conversion(
+    spindle_engines::video::plan_conversion(
         Box::new(Cursor::new(input)),
         detected,
         target,
@@ -270,7 +270,7 @@ fn plan_matches_what_convert_does() {
     )
     .unwrap();
     let detected = detect(&audio, None).unwrap();
-    let e = khepri_engines::video::plan_conversion(
+    let e = spindle_engines::video::plan_conversion(
         Box::new(Cursor::new(audio)),
         detected,
         Format::Mp4,

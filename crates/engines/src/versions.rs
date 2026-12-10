@@ -1,11 +1,11 @@
 //! What this build links, for the About screen (`CLAUDE.md` Desktop app: engines + library
 //! versions + licences). FFmpeg, libvips and libarchive report their versions at run time;
 //! the libraries inside them are listed with their licences (they ship as shared libraries
-//! next to Khepri: LGPL ones can be replaced by the user).
+//! next to Spindle: LGPL ones can be replaced by the user).
 
 use std::ffi::{CStr, c_char};
 
-pub use khepri_core::versions::Library;
+pub use spindle_core::versions::Library;
 
 fn text(p: *const c_char) -> String {
     if p.is_null() {
@@ -114,7 +114,7 @@ pub fn libraries() -> Vec<Library> {
         },
         Library {
             name: "SQLite (history)",
-            version: "in Khepri".into(),
+            version: "in Spindle".into(),
             licence: "Public domain",
             source: "https://sqlite.org",
         },

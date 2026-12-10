@@ -58,7 +58,7 @@ impl Platform for Os {
     /// helper labels the job's `.part`/staging and scratch). If one of them isn't (a volume
     /// or folder where the helper may not set labels), or the job touches a network share
     /// (closed to Low), stay at Medium: the job must still work.
-    fn sandbox_self(spec: &khepri_core::sandbox::Spec) -> crate::SelfReport {
+    fn sandbox_self(spec: &spindle_core::sandbox::Spec) -> crate::SelfReport {
         use crate::win_sandbox::{lower_self, not_on_network, writable_at_low};
         let writes = || spec.writes.iter().chain(spec.scratch.as_ref()).map(|w| w.0.as_path());
         let state = if crate::forced_missing("low_integrity") {
@@ -76,7 +76,7 @@ impl Platform for Os {
     fn sandbox_setup() -> Result<(), String> {
         if let Err(e) = crate::win_sandbox::contain_children() {
             // Worker jobs still work; only a helper crash mid-spawn could leave one behind.
-            eprintln!("khepri helper: own Job Object: {e}");
+            eprintln!("spindle helper: own Job Object: {e}");
         }
         crate::win_sandbox::check_jobs()
     }
@@ -84,7 +84,7 @@ impl Platform for Os {
     /// A Job Object with `spec`'s limits. The worker starts suspended and without a console
     /// (a console would add a conhost process to the one-process job); [`crate::Confined::started`]
     /// puts it in the job and resumes it.
-    fn confine(cmd: &mut Command, _name: &str, spec: &khepri_core::sandbox::Spec) -> crate::Confined {
+    fn confine(cmd: &mut Command, _name: &str, spec: &spindle_core::sandbox::Spec) -> crate::Confined {
         use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
         match crate::win_sandbox::Job::new(spec) {
             Ok(job) => {
@@ -92,23 +92,23 @@ impl Platform for Os {
                 crate::Confined { job: Some(job) }
             }
             Err(e) => {
-                eprintln!("khepri helper: worker Job Object: {e}; running without it");
+                eprintln!("spindle helper: worker Job Object: {e}; running without it");
                 crate::Confined::default()
             }
         }
     }
 
-    /// `\\.\pipe\khepri-<user>`. Pipes live in one machine-wide namespace; the default pipe
+    /// `\\.\pipe\spindle-<user>`. Pipes live in one machine-wide namespace; the default pipe
     /// security only lets the creating user (and admins/SYSTEM) open it for writing.
     fn ipc_endpoint() -> std::io::Result<PathBuf> {
         let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
-        Ok(PathBuf::from(format!(r"\\.\pipe\khepri-{}", pipe_user(&user))))
+        Ok(PathBuf::from(format!(r"\\.\pipe\spindle-{}", pipe_user(&user))))
     }
 
     fn detach(cmd: &mut Command) {
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
         // CreateProcess passes on *every* inheritable handle, so the helper would keep our
-        // stdout/stderr pipes open (null stdio doesn't stop that) and `khepri ... | tee`
+        // stdout/stderr pipes open (null stdio doesn't stop that) and `spindle ... | tee`
         // would wait until the helper exits. Stop our std handles being inherited; later
         // `Stdio::inherit()` children are unaffected (std duplicates the handle for them).
         use std::os::windows::io::AsRawHandle;
@@ -160,11 +160,11 @@ impl Platform for Os {
     fn sync_filesystem(_path: &Path) {}
 
     fn config_base() -> Option<PathBuf> {
-        env_dir("APPDATA").map(|d| d.join("Khepri"))
+        env_dir("APPDATA").map(|d| d.join("Spindle"))
     }
 
     fn state_base() -> Option<PathBuf> {
-        env_dir("LOCALAPPDATA").map(|d| d.join("Khepri"))
+        env_dir("LOCALAPPDATA").map(|d| d.join("Spindle"))
     }
 
     /// The Downloads known folder (it can be moved, e.g. to another drive or OneDrive).

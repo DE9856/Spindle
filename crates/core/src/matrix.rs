@@ -11,7 +11,7 @@ pub struct Capabilities {
     pub office: bool,
 }
 
-/// Archive formats Khepri can create. RAR creation is never offered.
+/// Archive formats Spindle can create. RAR creation is never offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArchiveKind {
@@ -111,7 +111,7 @@ pub fn can_convert(input: Detected, target: Format, caps: Capabilities) -> bool 
     convert_targets(input, caps).contains(&target)
 }
 
-/// Archives Khepri can extract (libarchive).
+/// Archives Spindle can extract (libarchive).
 pub fn can_extract(f: Format) -> bool {
     f.category() == Category::Archive
 }

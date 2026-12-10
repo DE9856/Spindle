@@ -1,6 +1,6 @@
 [package]
-name = "khepriw"
-description = "Windows menu launcher: starts khepri.exe without a console window"
+name = "spindlew"
+description = "Windows menu launcher: starts spindle.exe without a console window"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

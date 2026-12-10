@@ -110,7 +110,7 @@ pub struct JobSpec {
     pub params: Option<serde_json::Value>,
 }
 
-/// Helper -> worker: the single job a `khepri --worker` process runs (one JSON line on stdin).
+/// Helper -> worker: the single job a `spindle --worker` process runs (one JSON line on stdin).
 /// For `convert`/`extract` exactly one input; for `compress` one or more.
 /// Extraction options: `mode` (`"smart"` | `"folder"`), `into` (folder), `password`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

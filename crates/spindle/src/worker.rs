@@ -1,4 +1,4 @@
-//! `khepri --worker`: runs exactly one job and exits.
+//! `spindle --worker`: runs exactly one job and exits.
 //!
 //! stdin: one `WorkerJob` JSON line. stdout: protocol NDJSON only (`progress`, `needs`,
 //! `done` | `failed`); logs go to stderr. Outputs go only into `options.output`, the `.part`
@@ -9,8 +9,8 @@
 
 use crate::jobs::{self, ExtractMode, Failure};
 use crate::report::{Reporter, emit};
-use khepri_core::protocol::{HelperMsg, JobId, JobSpec, JobState, Op, WirePath, WorkerJob, from_line};
-use khepri_core::{ArchiveKind, ErrorCode, Format};
+use spindle_core::protocol::{HelperMsg, JobId, JobSpec, JobState, Op, WirePath, WorkerJob, from_line};
+use spindle_core::{ArchiveKind, ErrorCode, Format};
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -21,21 +21,21 @@ use std::time::Duration;
 /// Heartbeat interval; the helper declares a worker dead after 60 s of silence.
 pub const HEARTBEAT: Duration = Duration::from_secs(5);
 
-/// Debug builds: `KHEPRI_HEARTBEAT_MS` shortens the heartbeat for tests.
+/// Debug builds: `SPINDLE_HEARTBEAT_MS` shortens the heartbeat for tests.
 fn heartbeat() -> Duration {
     #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("KHEPRI_HEARTBEAT_MS").ok().and_then(|v| v.parse().ok()) {
+    if let Some(ms) = std::env::var("SPINDLE_HEARTBEAT_MS").ok().and_then(|v| v.parse().ok()) {
         return Duration::from_millis(ms);
     }
     HEARTBEAT
 }
 
-/// Debug builds only: `KHEPRI_WORKER_TEST=panic|abort|hang|exit3|panic-once:<marker>|slow|alloc:<MB>`
+/// Debug builds only: `SPINDLE_WORKER_TEST=panic|abort|hang|exit3|panic-once:<marker>|slow|alloc:<MB>`
 /// simulates broken or slow workers for the helper's tests. Release builds ignore it.
 fn test_hook() {
     #[cfg(debug_assertions)]
-    match std::env::var("KHEPRI_WORKER_TEST").as_deref() {
-        Ok("panic") => panic!("KHEPRI_WORKER_TEST=panic"),
+    match std::env::var("SPINDLE_WORKER_TEST").as_deref() {
+        Ok("panic") => panic!("SPINDLE_WORKER_TEST=panic"),
         Ok("abort") => std::process::abort(),
         Ok("hang") => loop {
             std::thread::sleep(Duration::from_secs(3600)); // silent: no heartbeat either
@@ -51,29 +51,29 @@ fn test_hook() {
             // First run creates the marker and crashes; the retry finds it and runs normally.
             let marker = std::path::Path::new(&v["panic-once:".len()..]);
             if std::fs::OpenOptions::new().write(true).create_new(true).open(marker).is_ok() {
-                panic!("KHEPRI_WORKER_TEST=panic-once (first attempt)");
+                panic!("SPINDLE_WORKER_TEST=panic-once (first attempt)");
             }
         }
         _ => {}
     }
 }
 
-/// Debug builds only: `KHEPRI_WORKER_TEST=scratch-once:<marker>` checks the helper's scratch
+/// Debug builds only: `SPINDLE_WORKER_TEST=scratch-once:<marker>` checks the helper's scratch
 /// handling. First run: leave a file in `TMPDIR` and crash. Retry: exit 3 (another crash, so
 /// the job fails) unless `TMPDIR` is the spec's scratch, it was emptied, and the spec names
 /// the `.part` and a memory limit.
 fn scratch_hook(job: &JobSpec) {
     #[cfg(debug_assertions)]
-    if let Ok(v) = std::env::var("KHEPRI_WORKER_TEST")
+    if let Ok(v) = std::env::var("SPINDLE_WORKER_TEST")
         && let Some(marker) = v.strip_prefix("scratch-once:")
     {
         let tmp = std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_default();
         let junk = tmp.join("left-by-attempt-1");
         if std::fs::OpenOptions::new().write(true).create_new(true).open(marker).is_ok() {
             std::fs::write(&junk, b"x").expect("scratch is writable");
-            panic!("KHEPRI_WORKER_TEST=scratch-once (first attempt)");
+            panic!("SPINDLE_WORKER_TEST=scratch-once (first attempt)");
         }
-        let spec: khepri_core::sandbox::Spec = job
+        let spec: spindle_core::sandbox::Spec = job
             .options
             .get("sandbox")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -95,36 +95,36 @@ fn scratch_hook(job: &JobSpec) {
 
 /// Restrict this process before it touches a user file. The spec is the helper's
 /// `options.sandbox`; a worker started by hand (tests) gets one built from the job: read
-/// the inputs, write the reserved output. Debug builds skip it with `KHEPRI_NO_SANDBOX=1`.
+/// the inputs, write the reserved output. Debug builds skip it with `SPINDLE_NO_SANDBOX=1`.
 fn sandbox(job: &JobSpec) {
-    if cfg!(debug_assertions) && std::env::var_os("KHEPRI_NO_SANDBOX").is_some() {
-        eprintln!("khepri worker: sandbox off (KHEPRI_NO_SANDBOX)");
+    if cfg!(debug_assertions) && std::env::var_os("SPINDLE_NO_SANDBOX").is_some() {
+        eprintln!("spindle worker: sandbox off (SPINDLE_NO_SANDBOX)");
         return;
     }
     let spec = job
         .options
         .get("sandbox")
-        .and_then(|v| serde_json::from_value::<khepri_core::sandbox::Spec>(v.clone()).ok())
-        .unwrap_or_else(|| khepri_core::sandbox::Spec {
+        .and_then(|v| serde_json::from_value::<spindle_core::sandbox::Spec>(v.clone()).ok())
+        .unwrap_or_else(|| spindle_core::sandbox::Spec {
             reads: job.inputs.clone(),
             writes: option_path(job, "output").map(WirePath).into_iter().collect(),
             ..Default::default()
         });
-    for (layer, state) in khepri_platform::sandbox_self(&spec) {
+    for (layer, state) in spindle_platform::sandbox_self(&spec) {
         if let Err(e) = state {
-            eprintln!("khepri worker: sandbox layer {layer} missing: {e}");
+            eprintln!("spindle worker: sandbox layer {layer} missing: {e}");
         }
     }
 }
 
-/// Debug builds only: `KHEPRI_WORKER_TEST=escape:<dir>` tries, from inside the sandbox, to
+/// Debug builds only: `SPINDLE_WORKER_TEST=escape:<dir>` tries, from inside the sandbox, to
 /// write `<dir>/escaped`, read `<dir>/secret`, open an IPv4 socket, run `/bin/true`, connect
 /// to the UNIX socket `<dir>/sock` (like the helper's), signal the parent and, for a staging
 /// folder output, write through a symlink planted in it. Prints one `escape: ...` line to
 /// stderr with what happened; the job then runs normally.
 fn escape_hook(job: &JobSpec) {
     #[cfg(debug_assertions)]
-    if let Ok(v) = std::env::var("KHEPRI_WORKER_TEST")
+    if let Ok(v) = std::env::var("SPINDLE_WORKER_TEST")
         && let Some(dir) = v.strip_prefix("escape:")
     {
         let dir = std::path::Path::new(dir);
@@ -139,7 +139,7 @@ fn escape_hook(job: &JobSpec) {
         #[cfg(unix)]
         let (unix, signal) = (
             verdict(std::os::unix::net::UnixStream::connect(dir.join("sock")).is_ok()),
-            verdict(khepri_platform::can_signal(std::os::unix::process::parent_id())),
+            verdict(spindle_platform::can_signal(std::os::unix::process::parent_id())),
         );
         // No UNIX socket stands in for the helper here, and no signals.
         #[cfg(not(unix))]
@@ -163,21 +163,21 @@ fn escape_hook(job: &JobSpec) {
             verdict(exec),
             unix,
             signal,
-            khepri_platform::landlock_abi(),
+            spindle_platform::landlock_abi(),
         );
     }
     #[cfg(not(debug_assertions))]
     let _ = job;
 }
 
-/// Debug builds only: `KHEPRI_WORKER_TEST=ipc:<socket>` connects to that IPC endpoint (UNIX
-/// socket; Windows: the named pipe a `KHEPRI_SOCKET` path maps to) from inside the sandbox
+/// Debug builds only: `SPINDLE_WORKER_TEST=ipc:<socket>` connects to that IPC endpoint (UNIX
+/// socket; Windows: the named pipe a `SPINDLE_SOCKET` path maps to) from inside the sandbox
 /// (as a compromised worker would, to the helper), sends `hello` + `status`, and prints
 /// `ipc: answered|refused|unreachable`. Answered = exit 3 (the job then fails), so a helper
 /// that talks to its own workers is caught.
 fn ipc_hook() {
     #[cfg(debug_assertions)]
-    if let Ok(v) = std::env::var("KHEPRI_WORKER_TEST")
+    if let Ok(v) = std::env::var("SPINDLE_WORKER_TEST")
         && let Some(path) = v.strip_prefix("ipc:")
     {
         use std::io::{BufRead, Write};
@@ -200,7 +200,7 @@ fn ipc_hook() {
         let verdict = match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(khepri_platform::ipc_name(std::path::Path::new(path)))
+            .open(spindle_platform::ipc_name(std::path::Path::new(path)))
         {
             Err(_) => "unreachable",
             Ok(mut s) => {
@@ -226,7 +226,7 @@ fn ipc_hook() {
 
 /// `slow`: pause 2 s on the first progress report, i.e. after the `.part` exists.
 fn test_slow() -> bool {
-    cfg!(debug_assertions) && std::env::var("KHEPRI_WORKER_TEST").as_deref() == Ok("slow")
+    cfg!(debug_assertions) && std::env::var("SPINDLE_WORKER_TEST").as_deref() == Ok("slow")
 }
 
 fn option_str<'a>(job: &'a JobSpec, key: &str) -> Option<&'a str> {
@@ -271,7 +271,7 @@ fn output(job: &JobSpec) -> Result<PathBuf, Failure> {
         .ok_or_else(|| Failure::new(ErrorCode::PathError, "no output reserved for this job"))
 }
 
-fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result<jobs::Done, Failure> {
+fn run_job(job: &JobSpec, progress: &mut dyn spindle_engines::Progress) -> Result<jobs::Done, Failure> {
     let target = job.target.as_deref().unwrap_or("");
     let env = job_env(job);
     match job.op {
@@ -291,8 +291,8 @@ fn run_job(job: &JobSpec, progress: &mut dyn khepri_engines::Progress) -> Result
             let input = single_input(job)?;
             let staging = output(job)?;
             // SIGTERM (helper cancel) stops between entries and keeps finished files.
-            khepri_platform::catch_terminate();
-            let cancel = Some(&khepri_platform::TERMINATE);
+            spindle_platform::catch_terminate();
+            let cancel = Some(&spindle_platform::TERMINATE);
             jobs::extract(&input, &staging, mode, option_str(job, "password"), cancel, &env, progress)
         }
         Op::Compress => {
@@ -352,8 +352,8 @@ pub fn run() -> ExitCode {
         return probe_only(&wj.job, id);
     }
     // From the helper: stdin stays open while we run, and its EOF means "stop".
-    if std::env::var_os("KHEPRI_STOP_ON_EOF").is_some() {
-        khepri_platform::stop_on_eof();
+    if std::env::var_os("SPINDLE_STOP_ON_EOF").is_some() {
+        spindle_platform::stop_on_eof();
     }
     // The hooks write test markers outside the sandbox: before it.
     test_hook();

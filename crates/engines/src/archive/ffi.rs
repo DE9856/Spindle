@@ -1,4 +1,4 @@
-//! Hand-written libarchive declarations: only what Khepri uses (libarchive >= 3.6).
+//! Hand-written libarchive declarations: only what Spindle uses (libarchive >= 3.6).
 //! Kept minimal on purpose; the C API is stable. Signatures follow `archive.h`/`archive_entry.h`.
 
 #![allow(non_camel_case_types)]

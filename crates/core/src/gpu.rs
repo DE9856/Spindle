@@ -25,7 +25,7 @@ pub enum GpuApi {
     Vaapi,
 }
 
-/// Every hardware encoder Khepri knows, by FFmpeg name. A build has a subset (per OS).
+/// Every hardware encoder Spindle knows, by FFmpeg name. A build has a subset (per OS).
 pub const CANDIDATES: &[(&str, VideoCodec, GpuApi)] = &[
     ("h264_nvenc", VideoCodec::H264, GpuApi::Nvenc),
     ("hevc_nvenc", VideoCodec::Hevc, GpuApi::Nvenc),
@@ -48,7 +48,7 @@ pub struct EncoderProbe {
     pub codec: VideoCodec,
     pub api: GpuApi,
     pub ok: bool,
-    /// Why it failed (no device, driver too old, ...), for `khepri info` and logs.
+    /// Why it failed (no device, driver too old, ...), for `spindle info` and logs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -56,11 +56,11 @@ pub struct EncoderProbe {
 /// What the helper caches in `<state>/gpu.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuReport {
-    /// GPU drivers + Khepri binary at probe time; a change means probe again.
+    /// GPU drivers + Spindle binary at probe time; a change means probe again.
     pub fingerprint: String,
     pub encoders: Vec<EncoderProbe>,
     /// The probe process itself failed (crashed, hung, bad output): no encoder is used, and
-    /// it isn't retried until the fingerprint changes (or `khepri info --reprobe`).
+    /// it isn't retried until the fingerprint changes (or `spindle info --reprobe`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

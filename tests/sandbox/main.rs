@@ -1,6 +1,6 @@
 //! Worker sandbox (CLAUDE.md "Worker sandbox", Testing: "worker denied socket/outside
-//! write/exec, per OS"). Each test runs real `khepri --worker` processes with the debug
-//! `KHEPRI_WORKER_TEST=escape:<dir>` hook, which tries to break out from inside the sandbox
+//! write/exec, per OS"). Each test runs real `spindle --worker` processes with the debug
+//! `SPINDLE_WORKER_TEST=escape:<dir>` hook, which tries to break out from inside the sandbox
 //! and prints what happened, then runs its job normally. Linux: Landlock, seccomp, cgroups.
 //! Windows: Job Object (exec, memory) + low integrity (writes); reads, sockets and signals
 //! stay open there until AppContainer, so those checks are Linux-only.
@@ -13,9 +13,9 @@
 mod common;
 
 use common::{fixtures, tree};
-use khepri_core::protocol::{HelperMsg, JobSpec, Op};
-use khepri_helper::{Config, Helper};
 use serde_json::{Value, json};
+use spindle_core::protocol::{HelperMsg, JobSpec, Op};
+use spindle_helper::{Config, Helper};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -52,19 +52,19 @@ impl Run {
 /// sandbox; on Linux the worker's own layers are what is tested here), unless the test turns
 /// the sandbox off.
 fn worker(job: &Value, env: &[(&str, &str)]) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_khepri"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_spindle"));
     cmd.arg("--worker")
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let sandboxed = !env.iter().any(|(k, _)| *k == "KHEPRI_NO_SANDBOX");
+    let sandboxed = !env.iter().any(|(k, _)| *k == "SPINDLE_NO_SANDBOX");
     let mut confined = if cfg!(windows) && sandboxed {
         let limits =
-            khepri_core::sandbox::Spec { memory_bytes: 2048 << 20, cpu_secs: 600, ..Default::default() };
-        khepri_platform::confine(&mut cmd, "sandbox-test", &limits)
+            spindle_core::sandbox::Spec { memory_bytes: 2048 << 20, cpu_secs: 600, ..Default::default() };
+        spindle_platform::confine(&mut cmd, "sandbox-test", &limits)
     } else {
-        khepri_platform::Confined::default()
+        spindle_platform::Confined::default()
     };
     let mut child = cmd.spawn().unwrap();
     confined.started(Some(child.id())).unwrap();
@@ -84,7 +84,7 @@ fn job(op: &str, input: &Path, target: Option<&str>, part: &Path, dir: bool) -> 
     } else {
         std::fs::write(part, b"").unwrap();
     }
-    khepri_platform::label_for_worker(part).unwrap();
+    spindle_platform::label_for_worker(part).unwrap();
     let mut j = json!({ "job_id": ID, "op": op, "inputs": [input], "options": { "output": part } });
     if let Some(t) = target {
         j["target"] = json!(t);
@@ -183,7 +183,7 @@ fn convert_worker_is_contained() {
     let o = outside(tmp.path());
     let src = copy("images/photo.png", tmp.path());
     let part = tmp.path().join("photo.jpg.part");
-    let r = worker(&job("convert", &src, Some("jpg"), &part, false), &[("KHEPRI_WORKER_TEST", &hook(&o))]);
+    let r = worker(&job("convert", &src, Some("jpg"), &part, false), &[("SPINDLE_WORKER_TEST", &hook(&o))]);
     assert!(r.done(), "{}", r.stderr);
     assert_contained(&r, "convert");
     assert!(std::fs::metadata(&part).unwrap().len() > 0);
@@ -198,7 +198,7 @@ fn extract_worker_is_contained() {
     let o = outside(tmp.path());
     let zip = copy("archives/sample.zip", tmp.path());
     let staging = tmp.path().join("sample.part");
-    let r = worker(&job("extract", &zip, None, &staging, true), &[("KHEPRI_WORKER_TEST", &hook(&o))]);
+    let r = worker(&job("extract", &zip, None, &staging, true), &[("SPINDLE_WORKER_TEST", &hook(&o))]);
     assert!(r.done(), "{}", r.stderr);
     if cfg!(unix) {
         assert_ne!(r.escape()["through"], "n/a");
@@ -218,13 +218,13 @@ fn compress_worker_reads_its_folder_only() {
     std::fs::write(folder.join("sub/a.txt"), b"a").unwrap();
     let part = tmp.path().join("folder.zip.part");
     let r =
-        worker(&job("compress", &folder, Some("zip"), &part, false), &[("KHEPRI_WORKER_TEST", &hook(&o))]);
+        worker(&job("compress", &folder, Some("zip"), &part, false), &[("SPINDLE_WORKER_TEST", &hook(&o))]);
     assert!(r.done(), "{}", r.stderr);
     assert_contained(&r, "compress");
     assert!(std::fs::metadata(&part).unwrap().len() > 0);
 }
 
-/// With the sandbox off (debug `KHEPRI_NO_SANDBOX`) the same attempts succeed: the hook can
+/// With the sandbox off (debug `SPINDLE_NO_SANDBOX`) the same attempts succeed: the hook can
 /// tell, so a "denied" above means something.
 #[test]
 fn hook_sees_escapes_without_the_sandbox() {
@@ -234,7 +234,7 @@ fn hook_sees_escapes_without_the_sandbox() {
     let staging = tmp.path().join("sample.part");
     let r = worker(
         &job("extract", &zip, None, &staging, true),
-        &[("KHEPRI_WORKER_TEST", &hook(&o)), ("KHEPRI_NO_SANDBOX", "1")],
+        &[("SPINDLE_WORKER_TEST", &hook(&o)), ("SPINDLE_NO_SANDBOX", "1")],
     );
     assert!(r.done(), "{}", r.stderr);
     for (k, v) in r.escape() {
@@ -256,7 +256,7 @@ fn one_missing_layer_leaves_the_others() {
     let layer = if cfg!(windows) { "low_integrity" } else { "landlock" };
     let r = worker(
         &job("convert", &src, Some("jpg"), &part, false),
-        &[("KHEPRI_WORKER_TEST", &hook(&o)), ("KHEPRI_SANDBOX_FORCE_MISSING", layer)],
+        &[("SPINDLE_WORKER_TEST", &hook(&o)), ("SPINDLE_SANDBOX_FORCE_MISSING", layer)],
     );
     assert!(r.done(), "{}", r.stderr);
     assert!(r.stderr.contains(&format!("sandbox layer {layer} missing: forced missing")), "{}", r.stderr);
@@ -283,12 +283,12 @@ fn probes_run_sandboxed() {
     assert_eq!(r.code, Some(0), "{}", r.stderr);
     assert!(r.stdout.contains(r#""type":"needs""#), "{}", r.stdout);
 
-    let out = Command::new(env!("CARGO_BIN_EXE_khepri")).arg("--gpu-probe").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spindle")).arg("--gpu-probe").output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let list: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
     assert!(!list.is_empty(), "probe answered");
     for e in &list {
-        assert!(khepri_core::gpu::CANDIDATES.iter().any(|c| c.0 == e["encoder"]), "{e}");
+        assert!(spindle_core::gpu::CANDIDATES.iter().any(|c| c.0 == e["encoder"]), "{e}");
     }
 }
 
@@ -297,7 +297,7 @@ fn probes_run_sandboxed() {
 /// session (skipped without one, e.g. in a bare container).
 #[tokio::test(flavor = "multi_thread")]
 async fn memory_limit_kills_the_worker_without_a_retry() {
-    if let Err(e) = khepri_platform::sandbox_setup() {
+    if let Err(e) = spindle_platform::sandbox_setup() {
         eprintln!("skipped: no worker cgroups here ({e})");
         return;
     }
@@ -306,8 +306,8 @@ async fn memory_limit_kills_the_worker_without_a_retry() {
     let run = |alloc_mb: u32, limit: u64| {
         let input = src.clone();
         async move {
-            let mut cfg = Config::new(PathBuf::from(env!("CARGO_BIN_EXE_khepri")));
-            cfg.worker_env = vec![("KHEPRI_WORKER_TEST".into(), format!("alloc:{alloc_mb}"))];
+            let mut cfg = Config::new(PathBuf::from(env!("CARGO_BIN_EXE_spindle")));
+            cfg.worker_env = vec![("SPINDLE_WORKER_TEST".into(), format!("alloc:{alloc_mb}"))];
             cfg.confine = true;
             cfg.worker_memory = limit;
             let h = Helper::new(cfg);
@@ -346,7 +346,7 @@ async fn memory_limit_kills_the_worker_without_a_retry() {
 fn answering_server(path: &Path) {
     use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName, prelude::*};
     use std::io::{BufRead, BufReader};
-    let name = khepri_platform::ipc_name(path).to_fs_name::<GenericFilePath>().unwrap();
+    let name = spindle_platform::ipc_name(path).to_fs_name::<GenericFilePath>().unwrap();
     let listener = ListenerOptions::new().name(name).create_sync().unwrap();
     std::thread::spawn(move || {
         for s in listener.incoming().flatten() {
@@ -361,7 +361,7 @@ fn answering_server(path: &Path) {
 
 /// The helper's endpoint accepts connections (Unix: the socket file exists; Windows: the pipe).
 fn endpoint_up(sock: &Path) -> bool {
-    if cfg!(windows) { khepri_platform::ipc_name(sock).exists() } else { sock.exists() }
+    if cfg!(windows) { spindle_platform::ipc_name(sock).exists() } else { sock.exists() }
 }
 
 /// Below Landlock ABI 9 (Linux), or without low integrity (Windows: Low can't open the
@@ -382,7 +382,7 @@ fn helper_refuses_ipc_from_its_workers() {
     let hook = format!("ipc:{}", fake.display());
     let r = worker(
         &job("convert", &src, Some("jpg"), &part, false),
-        &[("KHEPRI_WORKER_TEST", &hook), ("KHEPRI_SANDBOX_FORCE_MISSING", layer)],
+        &[("SPINDLE_WORKER_TEST", &hook), ("SPINDLE_SANDBOX_FORCE_MISSING", layer)],
     );
     assert!(r.stderr.contains("ipc: answered") && r.code == Some(3), "{}", r.stderr);
 
@@ -391,14 +391,14 @@ fn helper_refuses_ipc_from_its_workers() {
     let hook = format!("ipc:{}", sock.display());
     let state = tmp.path().join("state").to_string_lossy().into_owned();
     let env = [
-        ("KHEPRI_SOCKET", sock.to_str().unwrap()),
-        ("KHEPRI_STATE_DIR", state.as_str()),
-        ("KHEPRI_IDLE_MS", "500"),
-        ("KHEPRI_WORKER_TEST", hook.as_str()),
-        ("KHEPRI_SANDBOX_FORCE_MISSING", layer),
+        ("SPINDLE_SOCKET", sock.to_str().unwrap()),
+        ("SPINDLE_STATE_DIR", state.as_str()),
+        ("SPINDLE_IDLE_MS", "500"),
+        ("SPINDLE_WORKER_TEST", hook.as_str()),
+        ("SPINDLE_SANDBOX_FORCE_MISSING", layer),
     ];
     let log = std::fs::File::create(tmp.path().join("helper.log")).unwrap();
-    let mut helper = Command::new(env!("CARGO_BIN_EXE_khepri"))
+    let mut helper = Command::new(env!("CARGO_BIN_EXE_spindle"))
         .arg("--helper")
         .envs(env.iter().copied())
         .stderr(log)
@@ -409,7 +409,7 @@ fn helper_refuses_ipc_from_its_workers() {
         assert!(std::time::Instant::now() < deadline, "helper did not start");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_khepri"))
+    let out = Command::new(env!("CARGO_BIN_EXE_spindle"))
         .args(["convert", src.to_str().unwrap(), "--to", "webp"])
         .envs(env.iter().copied())
         .output()

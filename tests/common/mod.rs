@@ -1,4 +1,4 @@
-//! Shared helpers for the CLI suites: run `khepri --json`, read its events, probe outputs.
+//! Shared helpers for the CLI suites: run `spindle --json`, read its events, probe outputs.
 #![allow(dead_code)]
 
 use serde_json::Value;
@@ -17,28 +17,28 @@ pub enum Outcome {
     Failed { code: String, detail: String },
 }
 
-/// Run `khepri --json <args>` in `cwd`; returns the last done/failed event.
-pub fn khepri(cwd: &Path, args: &[&std::ffi::OsStr]) -> Outcome {
-    khepri_env(cwd, args, &[])
+/// Run `spindle --json <args>` in `cwd`; returns the last done/failed event.
+pub fn spindle(cwd: &Path, args: &[&std::ffi::OsStr]) -> Outcome {
+    spindle_env(cwd, args, &[])
 }
 
 /// Same, with extra environment variables.
 ///
 /// Each call gets its own helper: a private socket and state folder (never the user's real
 /// helper or history) and a short idle time, so it exits right after. The helper inherits
-/// this environment, and its workers too (`KHEPRI_FAKE_FREE_SPACE` etc. reach them).
-pub fn khepri_env(cwd: &Path, args: &[&std::ffi::OsStr], env: &[(&str, &str)]) -> Outcome {
+/// this environment, and its workers too (`SPINDLE_FAKE_FREE_SPACE` etc. reach them).
+pub fn spindle_env(cwd: &Path, args: &[&std::ffi::OsStr], env: &[(&str, &str)]) -> Outcome {
     let session = tempfile::tempdir().expect("session dir");
-    let out = Command::new(env!("CARGO_BIN_EXE_khepri"))
+    let out = Command::new(env!("CARGO_BIN_EXE_spindle"))
         .current_dir(cwd)
         .arg("--json")
         .args(args)
-        .env("KHEPRI_SOCKET", session.path().join("k.sock"))
-        .env("KHEPRI_STATE_DIR", session.path().join("state"))
-        .env("KHEPRI_IDLE_MS", "300")
+        .env("SPINDLE_SOCKET", session.path().join("k.sock"))
+        .env("SPINDLE_STATE_DIR", session.path().join("state"))
+        .env("SPINDLE_IDLE_MS", "300")
         .envs(env.iter().copied())
         .output()
-        .expect("run khepri");
+        .expect("run spindle");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let last = stdout
         .lines()
@@ -176,15 +176,15 @@ pub fn codec_names(path: &Path) -> Vec<String> {
 /// Image dimensions as displayed (EXIF orientation applied), first frame.
 pub fn image_dims(path: &Path) -> Option<(i32, i32)> {
     let bytes = std::fs::read(path).ok()?;
-    let fmt = khepri_core::detect(&bytes, path.file_name())?.format;
+    let fmt = spindle_core::detect(&bytes, path.file_name())?.format;
     match fmt {
         // libvips here can't read BMP/ICO (ImageMagick loader blocked): read the headers.
-        khepri_core::Format::Bmp => {
+        spindle_core::Format::Bmp => {
             let w = i32::from_le_bytes(bytes.get(18..22)?.try_into().ok()?);
             let h = i32::from_le_bytes(bytes.get(22..26)?.try_into().ok()?);
             Some((w, h.abs()))
         }
-        khepri_core::Format::Ico => {
+        spindle_core::Format::Ico => {
             // Largest entry; a 0 byte means 256.
             let n = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
             (0..n)
@@ -196,7 +196,7 @@ pub fn image_dims(path: &Path) -> Option<(i32, i32)> {
                 .max_by_key(|(w, h)| w * h)
         }
         _ => {
-            khepri_engines::image::init().ok()?;
+            spindle_engines::image::init().ok()?;
             let img = rs_vips::VipsImage::new_from_buffer(&bytes, "").ok()?;
             let orient = img.get_int("orientation").unwrap_or(1);
             let (w, h) = (img.get_width(), img.get_page_height());
@@ -205,10 +205,10 @@ pub fn image_dims(path: &Path) -> Option<(i32, i32)> {
     }
 }
 
-/// Run one job directly in `khepri --worker` (no helper), in `cwd`: `op` is the CLI-style
+/// Run one job directly in `spindle --worker` (no helper), in `cwd`: `op` is the CLI-style
 /// operation (`["convert", "--to", "png"]`, `["extract", "--folder"]`). Used where the test
 /// must own the process doing the work (memory measurement). The output is reserved and
-/// committed with the helper's own code (`khepri_helper::output`), as in a real job.
+/// committed with the helper's own code (`spindle_helper::output`), as in a real job.
 pub fn worker_job(cwd: &Path, op: &[&str], file: &str) -> Outcome {
     use std::io::Write;
     let input = cwd.join(file);
@@ -225,12 +225,12 @@ pub fn worker_job(cwd: &Path, op: &[&str], file: &str) -> Outcome {
         }
         other => panic!("unsupported op {other:?}"),
     }
-    let spec: khepri_core::protocol::JobSpec = serde_json::from_value(job.clone()).expect("job spec");
-    let pending = khepri_helper::output::prepare(&spec, None, khepri_platform::PATH_RULES)
+    let spec: spindle_core::protocol::JobSpec = serde_json::from_value(job.clone()).expect("job spec");
+    let pending = spindle_helper::output::prepare(&spec, None, spindle_platform::PATH_RULES)
         .expect("reserve output")
         .expect("job has an output");
     job["options"]["output"] = serde_json::json!(pending.part());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_khepri"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spindle"))
         .current_dir(cwd)
         .arg("--worker")
         .stdin(std::process::Stdio::piped())

@@ -1,6 +1,6 @@
-//! Embed the path of the minimal FFmpeg (scripts/build-ffmpeg) so `khepri` never loads the
+//! Embed the path of the minimal FFmpeg (scripts/build-ffmpeg) so `spindle` never loads the
 //! system's FFmpeg, whose libraries have the same names. Windows has no rpath: the DLLs go
-//! next to `khepri.exe` (CI copies them; the MSI installs them there).
+//! next to `spindle.exe` (CI copies them; the MSI installs them there).
 fn main() {
     let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/ffmpeg/install/lib");
     println!("cargo:rerun-if-changed={}", lib.display());

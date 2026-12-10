@@ -10,11 +10,11 @@ authors = ["Deepesh"]
 publish = false
 
 [workspace.dependencies]
-khepri-core = { path = "crates/core" }
-khepri-engines = { path = "crates/engines" }
-khepri-platform = { path = "crates/platform" }
-khepri-helper = { path = "crates/helper" }
-khepri-app = { path = "crates/app" }
+spindle-core = { path = "crates/core" }
+spindle-engines = { path = "crates/engines" }
+spindle-platform = { path = "crates/platform" }
+spindle-helper = { path = "crates/helper" }
+spindle-app = { path = "crates/app" }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "signal"] }
 tokio-util = "0.7"
 interprocess = { version = "2.4", features = ["tokio"] }

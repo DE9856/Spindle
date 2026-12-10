@@ -1,6 +1,6 @@
 //! Link libarchive (rs-vips links libvips itself).
 fn main() {
-    // Tests of this crate: same rpath as the binary (see crates/khepri/build.rs).
+    // Tests of this crate: same rpath as the binary (see crates/spindle/build.rs).
     let ff = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/ffmpeg/install/lib");
     println!("cargo:rerun-if-changed={}", ff.display());
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");

@@ -1,5 +1,5 @@
 [package]
-name = "khepri-fixtures"
+name = "spindle-fixtures"
 description = "Dev tool: generates tests/fixtures (never shipped). Run scripts/make-fixtures."
 version.workspace = true
 edition.workspace = true
@@ -12,8 +12,8 @@ name = "make-fixtures"
 path = "src/main.rs"
 
 [dependencies]
-khepri-core.workspace = true
-khepri-engines = { workspace = true, features = ["fixtures"] }
+spindle-core.workspace = true
+spindle-engines = { workspace = true, features = ["fixtures"] }
 rs-vips.workspace = true
 rsmpeg.workspace = true
 image.workspace = true

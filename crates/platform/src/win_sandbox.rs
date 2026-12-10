@@ -339,7 +339,7 @@ pub struct Job {
 
 impl Job {
     /// A job with `spec`'s memory and CPU-time limits, one process, kill on close.
-    pub fn new(spec: &khepri_core::sandbox::Spec) -> io::Result<Job> {
+    pub fn new(spec: &spindle_core::sandbox::Spec) -> io::Result<Job> {
         // SAFETY: anonymous job, default security.
         let job =
             Handle::new(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) }, "CreateJobObject")?;
@@ -472,9 +472,9 @@ fn resume(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether Job Objects work here (`khepri info`): make one and drop it.
+/// Whether Job Objects work here (`spindle info`): make one and drop it.
 pub fn check_jobs() -> Result<(), String> {
-    Job::new(&khepri_core::sandbox::Spec::default()).map(drop).map_err(|e| e.to_string())
+    Job::new(&spindle_core::sandbox::Spec::default()).map(drop).map_err(|e| e.to_string())
 }
 
 /// Put this process (the helper) in a kill-on-close job that only it holds. Every process it
@@ -531,7 +531,7 @@ mod tests {
         };
         const NAME: &str = "win_sandbox::tests::suspended_children_die_with_the_helper";
         let exe = std::env::current_exe().unwrap();
-        match std::env::var("KHEPRI_TEST_CONTAIN").as_deref() {
+        match std::env::var("SPINDLE_TEST_CONTAIN").as_deref() {
             Ok("worker") => return, // never runs: stays suspended
             Ok(mode) => {
                 if mode == "contained" {
@@ -546,7 +546,7 @@ mod tests {
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
-                    .env("KHEPRI_TEST_CONTAIN", "worker")
+                    .env("SPINDLE_TEST_CONTAIN", "worker")
                     .creation_flags(CREATE_SUSPENDED)
                     .spawn()
                     .unwrap();
@@ -558,7 +558,7 @@ mod tests {
         let worker_of = |mode: &str| -> u32 {
             let out = std::process::Command::new(&exe)
                 .args([NAME, "--exact", "--nocapture"])
-                .env("KHEPRI_TEST_CONTAIN", mode)
+                .env("SPINDLE_TEST_CONTAIN", mode)
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout);

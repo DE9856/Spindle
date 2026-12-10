@@ -1,4 +1,4 @@
-# Drives the installed khepri_menu.py with the real Nautilus GI bindings and fake file
+# Drives the installed spindle_menu.py with the real Nautilus GI bindings and fake file
 # objects. Prints one JSON object: scenario -> menu tree ([label, [sub labels], [sub tree]]).
 # `click PATH DIR|FILE "A>B>C" OUTPUT`: activates that item for PATH, exits once OUTPUT exists.
 import importlib.util
@@ -8,7 +8,7 @@ import sys
 import time
 
 ext_path, mode = sys.argv[1], sys.argv[2]
-spec = importlib.util.spec_from_file_location("khepri_menu", ext_path)
+spec = importlib.util.spec_from_file_location("spindle_menu", ext_path)
 menu = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(menu)
 
@@ -47,7 +47,7 @@ def tree(items):
     return out
 
 
-provider = menu.KhepriMenu()
+provider = menu.SpindleMenu()
 if mode == "list":
     d = "/tmp/x"
     cases = {

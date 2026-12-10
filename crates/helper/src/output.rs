@@ -1,14 +1,14 @@
 //! Output files, owned by the helper (Phase 4: the sandboxed worker may write only into what it
 //! is given). Per job: [`prepare`] reserves a free name next to the source (or in the folder
-//! job's mirrored folder, or `Downloads/Khepri` when the source folder is read-only) by
+//! job's mirrored folder, or `Downloads/Spindle` when the source folder is read-only) by
 //! creating an empty `<out>.part` file or `<out>.part/` staging folder. The worker writes into
 //! it; on success [`Pending::commit`] flushes it, copies the source mtime and renames it into
 //! place without replacing anything. Dropping an uncommitted [`Pending`] deletes the `.part`,
 //! so a failure leaves nothing behind. Only names are looked at here, never file contents.
 
-use khepri_core::paths::{PathError, free_path, output_stem, part_path};
-use khepri_core::protocol::{JobSpec, Op, WirePath};
-use khepri_core::{ArchiveKind, Format, PathRules};
+use spindle_core::paths::{PathError, free_path, output_stem, part_path};
+use spindle_core::protocol::{JobSpec, Op, WirePath};
+use spindle_core::{ArchiveKind, Format, PathRules};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -49,8 +49,8 @@ impl From<PathError> for OutputError {
 }
 
 impl OutputError {
-    pub fn code(&self) -> khepri_core::ErrorCode {
-        use khepri_core::ErrorCode;
+    pub fn code(&self) -> spindle_core::ErrorCode {
+        use spindle_core::ErrorCode;
         match self {
             OutputError::Path(e) => e.into(),
             OutputError::Io(e) => match e.kind() {
@@ -185,15 +185,15 @@ fn sync_dir(dir: &Path) {
 /// Let the sandboxed worker write `p` (Windows: Low integrity label). On failure the worker
 /// sees it and runs without that layer, so only log.
 fn let_worker_write(p: &Path) {
-    if let Err(e) = khepri_platform::label_for_worker(p) {
-        eprintln!("khepri helper: {}: worker write label: {e}", p.display());
+    if let Err(e) = spindle_platform::label_for_worker(p) {
+        eprintln!("spindle helper: {}: worker write label: {e}", p.display());
     }
 }
 
 /// Outputs end up like any other new file (no Low label left from the worker).
 fn unlabel(p: &Path) {
-    if let Err(e) = khepri_platform::unlabel_after_worker(p) {
-        eprintln!("khepri helper: {}: removing the worker label: {e}", p.display());
+    if let Err(e) = spindle_platform::unlabel_after_worker(p) {
+        eprintln!("spindle helper: {}: removing the worker label: {e}", p.display());
     }
 }
 
@@ -307,7 +307,7 @@ impl Pending {
 
     fn commit_dir(&self) -> Result<PathBuf, OutputError> {
         // Extracted files: one filesystem flush instead of an fsync per file.
-        khepri_platform::sync_filesystem(&self.part);
+        spindle_platform::sync_filesystem(&self.part);
         self.slot.commit(&self.part, &self.final_path, false)
     }
 
@@ -328,7 +328,7 @@ impl Pending {
                 if ext.is_empty() { name.to_owned() } else { p.file_stem().unwrap_or(name).to_owned() };
             (stem, ext)
         };
-        khepri_platform::sync_filesystem(&self.part);
+        spindle_platform::sync_filesystem(&self.part);
         let slot = Slot {
             dir: self.slot.dir.clone(),
             stem,
@@ -432,8 +432,8 @@ pub fn into_dir(spec: &JobSpec) -> Option<PathBuf> {
 
 type MakeOutput = dyn Fn(&Path) -> Result<Pending, OutputError>;
 
-/// Where outputs go: `base` (the `output` setting: Downloads/Khepri or a chosen folder)
-/// instead of next to the source when set; `fallback` (Downloads/Khepri) when that place
+/// Where outputs go: `base` (the `output` setting: Downloads/Spindle or a chosen folder)
+/// instead of next to the source when set; `fallback` (Downloads/Spindle) when that place
 /// can't be written.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Out<'a> {
@@ -685,8 +685,8 @@ mod tests {
         }
         let s = spec(Op::Compress, &[&file], Some("zip"));
         let e = prepare(&s, None, R).unwrap_err();
-        assert_eq!(e.code(), khepri_core::ErrorCode::IoError, "{e}");
-        let fb = tmp.path().join("Downloads/Khepri");
+        assert_eq!(e.code(), spindle_core::ErrorCode::IoError, "{e}");
+        let fb = tmp.path().join("Downloads/Spindle");
         let p = prepare(&s, Some(&fb), R).unwrap().unwrap();
         assert_eq!(p.part(), fb.join("notes.zip.part"));
         fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();

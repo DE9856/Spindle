@@ -1,8 +1,8 @@
 //! The app's view of the helper's jobs, fed by helper events (no Slint, no I/O: unit-tested
 //! on its own). `apply` returns which rows changed so the Slint model updates only those.
 
-use khepri_core::ErrorCode;
-use khepri_core::protocol::{HelperMsg, JobId, JobSpec, JobState, JobStatus, Op, Refusal};
+use spindle_core::ErrorCode;
+use spindle_core::protocol::{HelperMsg, JobId, JobSpec, JobState, JobStatus, Op, Refusal};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -341,7 +341,7 @@ impl JobModel {
             job.failure = Some(Failure {
                 code,
                 message: code.sentence().to_owned(),
-                detail: Some("lost the connection to the Khepri helper".into()),
+                detail: Some("lost the connection to the Spindle helper".into()),
             });
             changes.push(Change::Updated(i));
         }
@@ -472,7 +472,7 @@ mod tests {
         assert_eq!(tip(many.iter().map(PathBuf::as_path), None), "/d/1\n/d/2\n/d/3\nand 2 more");
         assert_eq!(tip([Path::new("")], None), "");
     }
-    use khepri_core::protocol::{Op, WirePath};
+    use spindle_core::protocol::{Op, WirePath};
 
     fn spec(inputs: &[&str], target: &str) -> JobSpec {
         JobSpec {

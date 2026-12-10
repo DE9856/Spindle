@@ -2,7 +2,7 @@
 
 use crate::shared::Shared;
 use interprocess::local_socket::tokio::{Stream, prelude::*};
-use khepri_core::protocol::{ClientKind, ClientMsg, HelperMsg, PROTO_VERSION, from_line, to_line};
+use spindle_core::protocol::{ClientKind, ClientMsg, HelperMsg, PROTO_VERSION, from_line, to_line};
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -46,7 +46,7 @@ impl Client {
         }
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("--helper").arg("--socket").arg(endpoint);
-        khepri_platform::detach(&mut cmd);
+        spindle_platform::detach(&mut cmd);
         configure(&mut cmd);
         let mut child = cmd.spawn()?;
         let result = Self::wait_started(endpoint, kind, &mut child).await;

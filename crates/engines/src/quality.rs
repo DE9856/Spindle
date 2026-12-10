@@ -6,7 +6,7 @@
 //! 2026-11-30 (`.project-memory/perf.md`, phase 5 step 6; bench `tests/perf` phase6).
 
 use crate::Options;
-pub use khepri_core::settings::Quality;
+pub use spindle_core::settings::Quality;
 use std::ffi::CStr;
 
 /// The job's preset (`options.quality`, which the helper always fills); `Fast` if absent.

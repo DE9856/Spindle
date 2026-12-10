@@ -1,6 +1,6 @@
 //! Phase 2 performance targets (`CLAUDE.md`): queued < 50 ms warm / < 300 ms cold, first
 //! progress < 1 s, idle helper memory. Ignored by default; run against a release build:
-//! `cargo test --release -p khepri --test perf -- --ignored --nocapture`.
+//! `cargo test --release -p spindle --test perf -- --ignored --nocapture`.
 //! Debug builds only print the numbers (they are several times slower).
 
 #[path = "../common/mod.rs"]
@@ -12,15 +12,15 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_khepri");
+const BIN: &str = env!("CARGO_BIN_EXE_spindle");
 
 fn cmd(dir: &Path) -> Command {
     let mut c = Command::new(BIN);
-    c.env("KHEPRI_SOCKET", dir.join("k.sock"))
-        .env("KHEPRI_STATE_DIR", dir.join("state"))
-        .env("KHEPRI_CONFIG_DIR", dir.join("config"))
-        .env("KHEPRI_DOWNLOADS_DIR", dir.join("dl"))
-        .env("KHEPRI_IDLE_MS", "1500")
+    c.env("SPINDLE_SOCKET", dir.join("k.sock"))
+        .env("SPINDLE_STATE_DIR", dir.join("state"))
+        .env("SPINDLE_CONFIG_DIR", dir.join("config"))
+        .env("SPINDLE_DOWNLOADS_DIR", dir.join("dl"))
+        .env("SPINDLE_IDLE_MS", "1500")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     c
@@ -105,7 +105,7 @@ fn phase2_targets() {
                 rss as f64 / 1024.0,
                 pss as f64 / 1024.0
             );
-            // Release builds ignore KHEPRI_IDLE_MS (5 min idle): stop it here.
+            // Release builds ignore SPINDLE_IDLE_MS (5 min idle): stop it here.
             let _ = Command::new("kill").arg(pid.to_string()).status();
             if release {
                 assert!(pss < 30 * 1024, "idle helper PSS {pss} kB");
@@ -213,7 +213,7 @@ fn make_1080p_secs(path: &Path, secs: i32) {
     out.write_trailer().unwrap();
 }
 
-/// `khepri --worker` re-encoding `src` to MP4 with `gpu_encoder` ("none" = OpenH264); returns
+/// `spindle --worker` re-encoding `src` to MP4 with `gpu_encoder` ("none" = OpenH264); returns
 /// the method it reports. The output is deleted.
 fn worker_encode(src: &Path, gpu_encoder: &str) -> String {
     use std::io::Write;
@@ -267,12 +267,12 @@ fn phase3_video_encode() {
         realtime(cpu)
     );
 
-    // The GPU encoder `khepri info` reports (same probe + cache as the helper).
+    // The GPU encoder `spindle info` reports (same probe + cache as the helper).
     let info = cmd(d).args(["--json", "info"]).stdout(Stdio::piped()).output().unwrap();
-    // `khepri info --json` = `{gpu, sandbox}`.
+    // `spindle info --json` = `{gpu, sandbox}`.
     let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
-    let report: khepri_core::gpu::GpuReport = serde_json::from_value(info["gpu"].clone()).unwrap();
-    let best = report.best(khepri_core::gpu::VideoCodec::H264).map(|e| e.encoder.clone());
+    let report: spindle_core::gpu::GpuReport = serde_json::from_value(info["gpu"].clone()).unwrap();
+    let best = report.best(spindle_core::gpu::VideoCodec::H264).map(|e| e.encoder.clone());
     let mut gpu = None;
     if let Some(g) = &best {
         let t = Instant::now();
@@ -314,7 +314,7 @@ fn phase3_video_encode() {
 
 /// Phase 4: "100 photos < 20 s on 8 cores" with every worker sandboxed (cgroup, Landlock,
 /// seccomp). 100 noisy 12 MP JPEGs -> WebP in one batch through the helper. Debug builds also
-/// run it with every layer forced off (`KHEPRI_SANDBOX_FORCE_MISSING=all`, debug-only) to
+/// run it with every layer forced off (`SPINDLE_SANDBOX_FORCE_MISSING=all`, debug-only) to
 /// show the sandbox's share; release builds can't turn it off, so they report the total.
 #[test]
 #[ignore = "perf: run in release with --ignored"]
@@ -324,7 +324,7 @@ fn phase4_sandboxed_photo_batch() {
     let d = tmp.path();
     let src = d.join("src.jpg");
     {
-        khepri_engines::image::init().unwrap();
+        spindle_engines::image::init().unwrap();
         let band = || rs_vips::VipsImage::gaussnoise(4000, 3000).unwrap();
         let img = rs_vips::VipsImage::bandjoin(&[band(), band(), band()]).unwrap();
         img.cast(rs_vips::enums::BandFormat::Uchar).unwrap().jpegsave(src.to_str().unwrap()).unwrap();
@@ -358,14 +358,14 @@ fn phase4_sandboxed_photo_batch() {
         on.as_secs_f64()
     );
     if cfg!(debug_assertions) {
-        let off = run("unsandboxed", &[("KHEPRI_SANDBOX_FORCE_MISSING", "all")]);
+        let off = run("unsandboxed", &[("SPINDLE_SANDBOX_FORCE_MISSING", "all")]);
         println!("  same with every sandbox layer off: {:.2} s (debug build)", off.as_secs_f64());
     } else {
         assert!(on < Duration::from_secs(20), "{on:?}");
     }
 }
 
-/// One `khepri --worker` job into a fresh `.part` (the worker never creates its output; the
+/// One `spindle --worker` job into a fresh `.part` (the worker never creates its output; the
 /// helper normally does). Returns (wall time, output bytes, method). The output is deleted.
 fn worker_job(
     dir: &Path,
@@ -459,7 +459,7 @@ fn make_logs(dir: &Path, files: usize, bytes_each: usize) {
         "cache",
         "miss",
         "hit",
-        "khepri",
+        "spindle",
         "worker",
         "queued",
         "running",
@@ -497,7 +497,7 @@ fn make_logs(dir: &Path, files: usize, bytes_each: usize) {
 }
 
 /// Phase 5 step 6: each quality preset (Fast / Balanced / Smallest) on one realistic input per
-/// encoder family: time and size through `khepri --worker` (the job path users get, without
+/// encoder family: time and size through `spindle --worker` (the job path users get, without
 /// the sandbox). Prints a table for `perf.md`, flagging a slower preset that made a bigger
 /// file (beyond 1% noise).
 #[test]
@@ -512,7 +512,7 @@ fn phase6_quality_presets() {
     let photo_png = d.join("photo.png");
     let photo_jpg = d.join("photo.jpg");
     {
-        khepri_engines::image::init().unwrap();
+        spindle_engines::image::init().unwrap();
         let src = fixtures().join("images/photo.jpg");
         let base = rs_vips::VipsImage::new_from_file(src.to_str().unwrap()).unwrap();
         let scale = 4000.0 / f64::from(base.get_width());
@@ -533,10 +533,10 @@ fn phase6_quality_presets() {
     let clip = d.join("clip10.mkv");
     make_1080p_secs(&clip, 10);
     let info = cmd(d).args(["--json", "info"]).stdout(Stdio::piped()).output().unwrap();
-    // `khepri info --json` = `{gpu, sandbox}`.
+    // `spindle info --json` = `{gpu, sandbox}`.
     let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
-    let report: khepri_core::gpu::GpuReport = serde_json::from_value(info["gpu"].clone()).unwrap();
-    let gpu_h264 = report.best(khepri_core::gpu::VideoCodec::H264).map(|e| e.encoder.clone());
+    let report: spindle_core::gpu::GpuReport = serde_json::from_value(info["gpu"].clone()).unwrap();
+    let gpu_h264 = report.best(spindle_core::gpu::VideoCodec::H264).map(|e| e.encoder.clone());
 
     let mut cases: Vec<(&str, &str, &Path, &str, serde_json::Value)> = vec![
         ("12 MP PNG -> JPG", "convert", &photo_png, "jpg", json!({})),
@@ -559,8 +559,8 @@ fn phase6_quality_presets() {
         )),
         None => println!("(no H.264 GPU encoder here: GPU presets not measured)"),
     }
-    // `KHEPRI_BENCH_ONLY=jpg,avif` runs just the cases whose label contains one of them.
-    let only: Vec<String> = std::env::var("KHEPRI_BENCH_ONLY")
+    // `SPINDLE_BENCH_ONLY=jpg,avif` runs just the cases whose label contains one of them.
+    let only: Vec<String> = std::env::var("SPINDLE_BENCH_ONLY")
         .map(|v| v.split(',').map(|s| s.trim().to_lowercase()).collect())
         .unwrap_or_default();
     cases.retain(|c| only.is_empty() || only.iter().any(|o| c.0.to_lowercase().contains(o.as_str())));

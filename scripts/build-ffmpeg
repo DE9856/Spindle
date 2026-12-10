@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the minimal LGPL FFmpeg that Khepri links (shared libs, CLAUDE.md Hard rules).
+# Build the minimal LGPL FFmpeg that Spindle links (shared libs, CLAUDE.md Hard rules).
 #
 # Only what the engines use: no programs, no network, no hardware autodetection, no GPL or
 # nonfree parts. Installs to third_party/ffmpeg/install; .cargo/config.toml and the build
@@ -9,7 +9,7 @@
 # Needs: gcc, make, nasm, pkg-config, lame-devel, opus-devel, libvorbis-devel, openh264-devel,
 # svt-av1-devel, libdav1d-devel, libvpl-devel, libva-devel.
 # Windows (CI): run from an MSYS2 shell inside a Visual Studio developer environment with
-# KHEPRI_MSVC=1; lame/opus/vorbis/openh264/svt-av1/dav1d/libvpl/amd-amf come from vcpkg
+# SPINDLE_MSVC=1; lame/opus/vorbis/openh264/svt-av1/dav1d/libvpl/amd-amf come from vcpkg
 # (PKG_CONFIG_PATH points at its .pc files).
 # NVIDIA's NVENC/NVDEC headers (nv-codec-headers: MIT, header-only, the driver is loaded at run
 # time) are downloaded and installed into third_party/ffmpeg/deps by this script on all OSes.
@@ -60,7 +60,7 @@ rm -rf "$BASE/src/nv-codec-headers-$NVH_VERSION" "$DEPS"
 tar -C "$BASE/src" -xzf "$NVH_TARBALL"
 # The prefix lands verbatim in ffnvcodec.pc: MSVC's cl needs C:/... paths, not /c/...
 NVH_PREFIX="$DEPS"
-if [ -n "${KHEPRI_MSVC:-}" ]; then NVH_PREFIX="$(cygpath -m "$DEPS")"; fi
+if [ -n "${SPINDLE_MSVC:-}" ]; then NVH_PREFIX="$(cygpath -m "$DEPS")"; fi
 make -C "$BASE/src/nv-codec-headers-$NVH_VERSION" PREFIX="$NVH_PREFIX" install >/dev/null
 PKG_CONFIG_PATH="$DEPS/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export PKG_CONFIG_PATH
@@ -97,7 +97,7 @@ FILTERS="buffer buffersink abuffer abuffersink format aformat null anull scale f
 HW_CODECS="h264 hevc vp9 av1"
 hwaccels() { for c in $HW_CODECS; do for a in "$@"; do printf '%s_%s ' "$c" "$a"; done; done; }
 
-if [ -n "${KHEPRI_MSVC:-}" ]; then
+if [ -n "${SPINDLE_MSVC:-}" ]; then
     PLATFORM_FLAGS="--toolchain=msvc --target-os=win64 --arch=x86_64"
     # vcpkg names the LAME import library libmp3lame.lib, but configure links -lmp3lame
     # (= mp3lame.lib). Alias it in our own dir; the import lib still names libmp3lame.dll.

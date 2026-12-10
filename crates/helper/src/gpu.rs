@@ -1,9 +1,9 @@
 //! GPU encoder report for this machine (CLAUDE.md "GPU encoders"): cached in
-//! `<state>/gpu.json`, probed again when the GPUs, their drivers or the Khepri binary change.
-//! The probe itself runs in a child process (`khepri --gpu-probe`), so a broken driver that
+//! `<state>/gpu.json`, probed again when the GPUs, their drivers or the Spindle binary change.
+//! The probe itself runs in a child process (`spindle --gpu-probe`), so a broken driver that
 //! crashes or hangs costs that process, never the helper.
 
-use khepri_core::gpu::{EncoderProbe, GpuReport};
+use spindle_core::gpu::{EncoderProbe, GpuReport};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -20,34 +20,34 @@ pub fn fingerprint(exe: &Path) -> String {
             format!("{} {}", m.len(), mtime.map_or(0, |d| d.as_secs()))
         })
         .unwrap_or_default();
-    format!("{}\nkhepri {bin}", khepri_platform::gpu_fingerprint())
+    format!("{}\nspindle {bin}", spindle_platform::gpu_fingerprint())
 }
 
 /// The cached report if it matches this machine, else a fresh probe (written to `cache`).
 /// `reprobe` ignores the cache. Blocks for up to [`PROBE_TIMEOUT`].
-/// `khepri info --json` without files, and the app's About screen: which GPU encoders work
+/// `spindle info --json` without files, and the app's About screen: which GPU encoders work
 /// (cached probe, or a fresh one with `reprobe`) and which worker sandbox layers this machine
 /// has (checked live in a child: applying the sandbox can't be undone).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MachineInfo {
     pub gpu: GpuReport,
-    pub sandbox: Vec<khepri_core::sandbox::Layer>,
+    pub sandbox: Vec<spindle_core::sandbox::Layer>,
 }
 
-/// [`MachineInfo`] for the `khepri` executable `exe` (its GPU cache is `<state>/gpu.json`).
+/// [`MachineInfo`] for the `spindle` executable `exe` (its GPU cache is `<state>/gpu.json`).
 pub fn machine_info(exe: &Path, reprobe: bool) -> MachineInfo {
-    let cache = khepri_platform::state_dir().map(|d| d.join("gpu.json"));
+    let cache = spindle_platform::state_dir().map(|d| d.join("gpu.json"));
     MachineInfo { gpu: report(exe, cache.as_deref(), reprobe), sandbox: sandbox_layers(exe) }
 }
 
-/// Run `khepri --sandbox-check` in a child and read the layers it reports.
-pub fn sandbox_layers(exe: &Path) -> Vec<khepri_core::sandbox::Layer> {
+/// Run `spindle --sandbox-check` in a child and read the layers it reports.
+pub fn sandbox_layers(exe: &Path) -> Vec<spindle_core::sandbox::Layer> {
     let failed = |why: String| {
-        vec![khepri_core::sandbox::Layer { layer: "sandbox".into(), active: false, detail: why }]
+        vec![spindle_core::sandbox::Layer { layer: "sandbox".into(), active: false, detail: why }]
     };
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--sandbox-check").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    khepri_platform::hide_window(&mut cmd);
+    spindle_platform::hide_window(&mut cmd);
     let out = match cmd.output() {
         Ok(o) => o,
         Err(e) => return failed(format!("check did not start: {e}")),
@@ -92,7 +92,7 @@ fn save(path: &Path, report: &GpuReport) {
 fn run_probe(exe: &Path, timeout: Duration) -> Result<Vec<EncoderProbe>, String> {
     let mut cmd = Command::new(exe);
     cmd.arg("--gpu-probe").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    khepri_platform::hide_window(&mut cmd);
+    spindle_platform::hide_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| format!("start probe: {e}"))?;
     // The output is a few KB: read it on a thread so a full pipe can't stall the child.
     let mut stdout = child.stdout.take().expect("piped");
@@ -130,7 +130,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let f = fingerprint(&exe);
         let len = std::fs::metadata(&exe).unwrap().len();
-        assert!(f.lines().last().unwrap().starts_with(&format!("khepri {len} ")), "{f}");
+        assert!(f.lines().last().unwrap().starts_with(&format!("spindle {len} ")), "{f}");
     }
 
     #[test]
@@ -138,7 +138,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("gpu.json");
         // Not an executable: the probe can't start.
-        let exe = dir.path().join("missing-khepri");
+        let exe = dir.path().join("missing-spindle");
         let r = report(&exe, Some(&cache), false);
         assert!(r.encoders.is_empty() && r.error.as_deref().unwrap().starts_with("start probe"), "{r:?}");
         let cached: GpuReport = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();

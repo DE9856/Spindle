@@ -5,9 +5,9 @@
 //! and hands over handles, so long/Unicode paths and the sandbox work the same everywhere.
 //! Engines also never pick output names or touch the source; the caller does that.
 //!
-//! This is also the worker's API: in phase 4 these run inside `khepri --worker`.
+//! This is also the worker's API: in phase 4 these run inside `spindle --worker`.
 
-use khepri_core::{ArchiveKind, Detected, ErrorCode, Format};
+use spindle_core::{ArchiveKind, Detected, ErrorCode, Format};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -153,7 +153,7 @@ pub struct Outcome {
 /// container takes the codecs, else encode (OpenH264 / SVT-AV1).
 /// Keep in step with `convert` below; `tests/conversions` checks the two agree.
 pub fn built(input: Detected, target: Format) -> bool {
-    use khepri_core::Category::*;
+    use spindle_core::Category::*;
     match (input.format.category(), target.category()) {
         (Image, Image) => true,
         (Audio | Video, Audio) => true,
@@ -178,7 +178,7 @@ pub fn convert(
     output: Box<dyn Output>,
     progress: &mut dyn Progress,
 ) -> Result<Outcome, EngineError> {
-    use khepri_core::Category::*;
+    use spindle_core::Category::*;
     if detected.format.category() == Image && target.category() == Image
         || target == Format::Pdf && detected.format.category() == Image
     {

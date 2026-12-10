@@ -42,12 +42,12 @@ fn meminfo(key: &str) -> Option<u64> {
 
 impl Platform for Os {
     #[cfg(target_os = "linux")]
-    fn sandbox_self(spec: &khepri_core::sandbox::Spec) -> crate::SelfReport {
+    fn sandbox_self(spec: &spindle_core::sandbox::Spec) -> crate::SelfReport {
         crate::confine_self::sandbox_self(spec, crate::forced_missing)
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn sandbox_self(_spec: &khepri_core::sandbox::Spec) -> crate::SelfReport {
+    fn sandbox_self(_spec: &spindle_core::sandbox::Spec) -> crate::SelfReport {
         vec![("sandbox", Err("not built for this OS".into()))]
     }
 
@@ -61,7 +61,7 @@ impl Platform for Os {
         Err("no worker limits on this OS".into())
     }
 
-    fn confine(cmd: &mut Command, name: &str, spec: &khepri_core::sandbox::Spec) -> crate::Confined {
+    fn confine(cmd: &mut Command, name: &str, spec: &spindle_core::sandbox::Spec) -> crate::Confined {
         use std::os::unix::process::CommandExt;
         #[cfg(target_os = "linux")]
         let group = crate::cgroup::WorkerGroup::new(name, spec.memory_bytes);
@@ -91,17 +91,17 @@ impl Platform for Os {
         }
     }
 
-    /// `$XDG_RUNTIME_DIR/khepri.sock` (a per-user 0700 folder), else a 0700 `khepri-<uid>`
+    /// `$XDG_RUNTIME_DIR/spindle.sock` (a per-user 0700 folder), else a 0700 `spindle-<uid>`
     /// folder in the temp dir. Never an abstract socket: those have no permissions, so any
     /// local user could connect.
     fn ipc_endpoint() -> std::io::Result<PathBuf> {
         if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
-            return Ok(PathBuf::from(dir).join("khepri.sock"));
+            return Ok(PathBuf::from(dir).join("spindle.sock"));
         }
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
         // SAFETY: getuid never fails.
         let uid = unsafe { libc::getuid() };
-        let dir = std::env::temp_dir().join(format!("khepri-{uid}"));
+        let dir = std::env::temp_dir().join(format!("spindle-{uid}"));
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -115,7 +115,7 @@ impl Platform for Os {
                 format!("{} is not a private folder owned by you", dir.display()),
             ));
         }
-        Ok(dir.join("khepri.sock"))
+        Ok(dir.join("spindle.sock"))
     }
 
     fn detach(cmd: &mut Command) {
@@ -199,11 +199,11 @@ impl Platform for Os {
     }
 
     fn config_base() -> Option<PathBuf> {
-        xdg("XDG_CONFIG_HOME", ".config").map(|d| d.join("khepri"))
+        xdg("XDG_CONFIG_HOME", ".config").map(|d| d.join("spindle"))
     }
 
     fn state_base() -> Option<PathBuf> {
-        xdg("XDG_STATE_HOME", ".local/state").map(|d| d.join("khepri"))
+        xdg("XDG_STATE_HOME", ".local/state").map(|d| d.join("spindle"))
     }
 
     /// `XDG_DOWNLOAD_DIR` from `user-dirs.dirs` (localised names), else `~/Downloads`.
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn endpoint_is_private() {
         let p = Os::ipc_endpoint().unwrap();
-        assert!(p.ends_with("khepri.sock"));
+        assert!(p.ends_with("spindle.sock"));
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(p.parent().unwrap()).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "socket folder must be private");

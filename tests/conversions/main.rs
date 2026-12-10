@@ -1,4 +1,4 @@
-//! Every matrix pair via the CLI: each fixture × every target `khepri` offers for it.
+//! Every matrix pair via the CLI: each fixture × every target `spindle` offers for it.
 //!
 //! Checks per pair: the expected outcome (some pairs are still `engine_missing` until their phase),
 //! output detected as the target by content, dims / duration / streams by re-probe, source
@@ -8,9 +8,9 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{Outcome, VideoInfo, fixtures, image_dims, khepri, khepri_env, probe_av, tree, video_info};
-use khepri_core::matrix::Capabilities;
-use khepri_core::{Category, Detected, Format, convert_targets, detect};
+use common::{Outcome, VideoInfo, fixtures, image_dims, probe_av, spindle, spindle_env, tree, video_info};
+use spindle_core::matrix::Capabilities;
+use spindle_core::{Category, Detected, Format, convert_targets, detect};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ fn check(c: &Case) -> Result<String, String> {
     let before = fs::read(&src).unwrap();
     let mtime = fs::metadata(&src).unwrap().modified().unwrap();
     let result =
-        khepri(tmp.path(), &[OsStr::new("convert"), OsStr::new("--to"), OsStr::new(c.target.ext()), name]);
+        spindle(tmp.path(), &[OsStr::new("convert"), OsStr::new("--to"), OsStr::new(c.target.ext()), name]);
 
     // Always: source untouched, no leftovers.
     if fs::read(&src).unwrap() != before {
@@ -106,7 +106,7 @@ fn check(c: &Case) -> Result<String, String> {
         expect(c.detected, c.target)
     };
     // Menus offer exactly the built pairs: `engines::built` must match this table.
-    if khepri_engines::built(c.detected, c.target) != (expect(c.detected, c.target) != Expect::Missing) {
+    if spindle_engines::built(c.detected, c.target) != (expect(c.detected, c.target) != Expect::Missing) {
         return Err(format!("engines::built disagrees for {:?} -> {:?}", c.detected, c.target));
     }
     if must_remux && !matches!(&result, Outcome::Done { method, .. } if method == "remux") {
@@ -296,7 +296,7 @@ fn every_archive_fixture_extracts() {
         let tmp = tempfile::tempdir().unwrap();
         let name = file.file_name().unwrap();
         fs::copy(&file, tmp.path().join(name)).unwrap();
-        let out = khepri(tmp.path(), &[OsStr::new("extract"), name]);
+        let out = spindle(tmp.path(), &[OsStr::new("extract"), name]);
         let Outcome::Done { output, .. } = out else { panic!("{}: {out:?}", rel(&file)) };
         let got = tree(&output);
         let n = name.to_string_lossy();
@@ -317,15 +317,15 @@ fn every_archive_fixture_extracts() {
     }
 }
 
-/// Free space via the debug-only `KHEPRI_FAKE_FREE_SPACE`: 1 GB margin + `extra` bytes.
+/// Free space via the debug-only `SPINDLE_FAKE_FREE_SPACE`: 1 GB margin + `extra` bytes.
 fn with_free(extra: u64, file: &str, args: &[&str]) -> (Outcome, Vec<String>) {
     let tmp = tempfile::tempdir().unwrap();
     let name = Path::new(file).file_name().unwrap();
     fs::copy(fixtures().join(file), tmp.path().join(name)).unwrap();
-    let free = (khepri_core::space::MARGIN + extra).to_string();
+    let free = (spindle_core::space::MARGIN + extra).to_string();
     let mut a: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     a.push(name);
-    let out = khepri_env(tmp.path(), &a, &[("KHEPRI_FAKE_FREE_SPACE", &free)]);
+    let out = spindle_env(tmp.path(), &a, &[("SPINDLE_FAKE_FREE_SPACE", &free)]);
     (out, tree(tmp.path()))
 }
 
@@ -365,12 +365,12 @@ fn parallel_batch_finishes_every_job_with_distinct_outputs() {
     fs::copy(fixtures().join("images/photo.jpg"), tmp.path().join("a.jpg")).unwrap();
     names.extend(["a.png".to_owned(), "a.jpg".to_owned()]);
     let session = tempfile::tempdir().unwrap(); // private helper for this test
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_khepri"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_spindle"))
         .current_dir(tmp.path())
         .args(["--json", "convert", "--to", "webp"])
-        .env("KHEPRI_SOCKET", session.path().join("k.sock"))
-        .env("KHEPRI_STATE_DIR", session.path().join("state"))
-        .env("KHEPRI_IDLE_MS", "300")
+        .env("SPINDLE_SOCKET", session.path().join("k.sock"))
+        .env("SPINDLE_STATE_DIR", session.path().join("state"))
+        .env("SPINDLE_IDLE_MS", "300")
         .args(&names)
         .output()
         .unwrap();
@@ -418,7 +418,7 @@ fn presets_on_one_pair_per_category() {
                 OsStr::new(target.ext()),
                 name,
             ];
-            match khepri(tmp.path(), &args) {
+            match spindle(tmp.path(), &args) {
                 Outcome::Done { output, .. } => {
                     let got = detect(&fs::read(&output).unwrap(), None).map(|d| d.format);
                     if got != Some(target) {
@@ -444,7 +444,7 @@ fn presets_on_one_pair_per_category() {
                 OsStr::new(kind),
                 OsStr::new("docs"),
             ];
-            match khepri(tmp.path(), &args) {
+            match spindle(tmp.path(), &args) {
                 Outcome::Done { output, .. } => {
                     let d = detect(&fs::read(&output).unwrap(), None);
                     if d.is_none_or(|d| d.format.category() != Category::Archive) {
@@ -458,7 +458,7 @@ fn presets_on_one_pair_per_category() {
     // A preset name the CLI doesn't know is refused before anything is queued.
     let tmp = tempfile::tempdir().unwrap();
     fs::copy(fixtures().join("images/photo.png"), tmp.path().join("photo.png")).unwrap();
-    let bad = std::process::Command::new(env!("CARGO_BIN_EXE_khepri"))
+    let bad = std::process::Command::new(env!("CARGO_BIN_EXE_spindle"))
         .current_dir(tmp.path())
         .args(["convert", "--quality", "tiny", "--to", "jpg", "photo.png"])
         .output()

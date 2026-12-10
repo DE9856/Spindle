@@ -1,6 +1,6 @@
 [package]
-name = "khepri"
-description = "Khepri single binary: CLI | --helper | --worker"
+name = "spindle"
+description = "Spindle single binary: CLI | --helper | --worker"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,12 +8,12 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-khepri-core.workspace = true
-khepri-helper.workspace = true
-khepri-app.workspace = true
+spindle-core.workspace = true
+spindle-helper.workspace = true
+spindle-app.workspace = true
 tokio.workspace = true
-khepri-engines.workspace = true
-khepri-platform.workspace = true
+spindle-engines.workspace = true
+spindle-platform.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true

@@ -43,7 +43,7 @@ fn write(path: &Path, value: &str) -> Result<(), String> {
 
 fn delegate() -> Result<PathBuf, String> {
     let pid = std::process::id();
-    let unit = format!("app-khepri-helper-{pid}.scope");
+    let unit = format!("app-spindle-helper-{pid}.scope");
     start_scope(&unit, pid)?;
     // systemd moves us when its job runs: wait for it.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -76,7 +76,7 @@ fn start_scope(unit: &str, pid: u32) -> Result<(), String> {
     zbus::block_on(async {
         let c = zbus::Connection::session().await?;
         let props: Vec<(&str, Value<'_>)> = vec![
-            ("Description", Value::from("Khepri helper and its workers")),
+            ("Description", Value::from("Spindle helper and its workers")),
             ("PIDs", Value::from(vec![pid])),
             ("Delegate", Value::from(true)),
             ("CollectMode", Value::from("inactive-or-failed")),
@@ -119,7 +119,7 @@ impl WorkerGroup {
             write(&dir.join("pids.max"), &PIDS_MAX.to_string())
         })();
         if let Err(e) = made {
-            eprintln!("khepri helper: worker cgroup: {e}; running without it");
+            eprintln!("spindle helper: worker cgroup: {e}; running without it");
             let _ = std::fs::remove_dir(&dir);
             return None;
         }
@@ -174,7 +174,7 @@ impl Drop for WorkerGroup {
                 Err(_) => std::thread::sleep(Duration::from_millis(10)),
             }
         }
-        eprintln!("khepri helper: could not remove {}", self.dir.display());
+        eprintln!("spindle helper: could not remove {}", self.dir.display());
     }
 }
 

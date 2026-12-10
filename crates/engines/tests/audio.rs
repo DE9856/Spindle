@@ -1,10 +1,10 @@
 //! Audio engine: inputs generated in code (WAV writer below), outputs verified by re-probing
 //! with FFmpeg (codec, rate, channels, duration ±0.1 s, bit depth, tags). Never byte equality.
 
-use khepri_core::{ErrorCode, Format, detect};
-use khepri_engines::{EngineError, Options, convert};
 use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput};
 use rsmpeg::ffi;
+use spindle_core::{ErrorCode, Format, detect};
+use spindle_engines::{EngineError, Options, convert};
 use std::ffi::{CStr, CString, OsStr};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
@@ -291,10 +291,10 @@ fn truncated_and_corrupt_inputs_are_corrupt_file() {
 
 #[test]
 fn reports_ffmpeg_licence() {
-    let l = khepri_engines::audio::ffmpeg_license();
+    let l = spindle_engines::audio::ffmpeg_license();
     assert!(l.contains("GPL"), "{l}"); // "LGPL version 2.1 or later" or "GPL version 3 or later"
     // CI and release builds set this: the linked FFmpeg must be the LGPL one.
-    if std::env::var_os("KHEPRI_REQUIRE_LGPL_FFMPEG").is_some() {
+    if std::env::var_os("SPINDLE_REQUIRE_LGPL_FFMPEG").is_some() {
         assert!(l.starts_with("LGPL"), "linked a non-LGPL FFmpeg: {l}");
     }
 }

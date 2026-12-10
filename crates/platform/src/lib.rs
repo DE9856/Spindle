@@ -23,14 +23,14 @@ mod os;
 pub use notify::{notify, notify_now, open_path, reveal};
 pub use os::Os;
 
-use khepri_core::{Capabilities, PathRules};
+use spindle_core::{Capabilities, PathRules};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Everything OS-specific the rest of Khepri needs. One implementation per OS ([`Os`]).
+/// Everything OS-specific the rest of Spindle needs. One implementation per OS ([`Os`]).
 pub trait Platform {
-    /// Default IPC endpoint: Linux `$XDG_RUNTIME_DIR/khepri.sock`, Windows
-    /// `\\.\pipe\khepri-<user>`.
+    /// Default IPC endpoint: Linux `$XDG_RUNTIME_DIR/spindle.sock`, Windows
+    /// `\\.\pipe\spindle-<user>`.
     fn ipc_endpoint() -> std::io::Result<PathBuf>;
     /// Make `cmd` (the helper) outlive its starter, with no terminal or console window.
     fn detach(cmd: &mut Command);
@@ -46,7 +46,7 @@ pub trait Platform {
     fn total_memory() -> Option<u64>;
     fn start_writeback(file: &std::fs::File, offset: u64, len: u64);
     fn sync_filesystem(path: &Path);
-    /// Per-user folders without Khepri's overrides: config, state, Downloads.
+    /// Per-user folders without Spindle's overrides: config, state, Downloads.
     fn config_base() -> Option<PathBuf>;
     fn state_base() -> Option<PathBuf>;
     fn downloads_base() -> Option<PathBuf>;
@@ -60,17 +60,17 @@ pub trait Platform {
     fn sandbox_setup() -> Result<(), String>;
     /// Put the limits of `spec` on the worker `cmd` is about to start (`name`: unique per
     /// attempt). Keep the result until the worker has been waited for.
-    fn confine(cmd: &mut Command, name: &str, spec: &khepri_core::sandbox::Spec) -> Confined;
+    fn confine(cmd: &mut Command, name: &str, spec: &spindle_core::sandbox::Spec) -> Confined;
     /// In the worker, before it touches a user file: restrict this process to `spec`
     /// (Linux: Landlock, seccomp, no_new_privs). Irreversible.
-    fn sandbox_self(spec: &khepri_core::sandbox::Spec) -> SelfReport;
+    fn sandbox_self(spec: &spindle_core::sandbox::Spec) -> SelfReport;
 }
 
 /// One entry per sandbox layer: its name and `Ok(state)` if active, `Err(why)` if missing.
 pub type SelfReport = Vec<(&'static str, Result<String, String>)>;
 
 /// See [`Platform::sandbox_self`].
-pub fn sandbox_self(spec: &khepri_core::sandbox::Spec) -> SelfReport {
+pub fn sandbox_self(spec: &spindle_core::sandbox::Spec) -> SelfReport {
     Os::sandbox_self(spec)
 }
 
@@ -127,14 +127,14 @@ pub fn can_signal(pid: u32) -> bool {
     }
 }
 
-/// Detail of a layer turned off by `KHEPRI_SANDBOX_FORCE_MISSING`.
-pub const FORCED_MISSING: &str = "forced missing (KHEPRI_SANDBOX_FORCE_MISSING)";
+/// Detail of a layer turned off by `SPINDLE_SANDBOX_FORCE_MISSING`.
+pub const FORCED_MISSING: &str = "forced missing (SPINDLE_SANDBOX_FORCE_MISSING)";
 
-/// Debug builds: `KHEPRI_SANDBOX_FORCE_MISSING=landlock,seccomp,cgroups,...` makes those layers
+/// Debug builds: `SPINDLE_SANDBOX_FORCE_MISSING=landlock,seccomp,cgroups,...` makes those layers
 /// act as if this machine lacked them, so tests can check the fallback. Release: never.
 pub fn forced_missing(layer: &str) -> bool {
     cfg!(debug_assertions)
-        && std::env::var("KHEPRI_SANDBOX_FORCE_MISSING")
+        && std::env::var("SPINDLE_SANDBOX_FORCE_MISSING")
             .is_ok_and(|v| v.split(',').any(|l| l.trim() == layer || l.trim() == "all"))
 }
 
@@ -216,14 +216,14 @@ pub fn sandbox_setup() -> Result<(), String> {
     Os::sandbox_setup()
 }
 
-/// What `khepri info` shows for the helper-side layers: the cgroup tree on Linux (after
+/// What `spindle info` shows for the helper-side layers: the cgroup tree on Linux (after
 /// [`sandbox_setup`]), the Job Object on Windows.
 pub fn setup_layer_name() -> &'static str {
     if cfg!(windows) { "job_object" } else { "cgroups" }
 }
 
 /// See [`Platform::confine`].
-pub fn confine(cmd: &mut Command, name: &str, spec: &khepri_core::sandbox::Spec) -> Confined {
+pub fn confine(cmd: &mut Command, name: &str, spec: &spindle_core::sandbox::Spec) -> Confined {
     if cfg!(windows) && forced_missing(setup_layer_name()) {
         return Confined::default();
     }
@@ -287,29 +287,29 @@ pub fn total_memory() -> Option<u64> {
     Os::total_memory()
 }
 
-/// Debug builds with `KHEPRI_STATE_DIR` set (every test) keep config and Downloads inside
+/// Debug builds with `SPINDLE_STATE_DIR` set (every test) keep config and Downloads inside
 /// it too, so tests never read the user's settings or write to their Downloads.
 fn test_dir(sub: &str) -> Option<PathBuf> {
     if cfg!(debug_assertions) {
-        std::env::var_os("KHEPRI_STATE_DIR").map(|d| PathBuf::from(d).join(sub))
+        std::env::var_os("SPINDLE_STATE_DIR").map(|d| PathBuf::from(d).join(sub))
     } else {
         None
     }
 }
 
-/// Per-user state folder for history and logs (`CLAUDE.md`): `KHEPRI_STATE_DIR` if set,
-/// else `$XDG_STATE_HOME/khepri` or `~/.local/state/khepri` (Windows: `%LOCALAPPDATA%\Khepri`).
+/// Per-user state folder for history and logs (`CLAUDE.md`): `SPINDLE_STATE_DIR` if set,
+/// else `$XDG_STATE_HOME/spindle` or `~/.local/state/spindle` (Windows: `%LOCALAPPDATA%\Spindle`).
 pub fn state_dir() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("KHEPRI_STATE_DIR") {
+    if let Some(p) = std::env::var_os("SPINDLE_STATE_DIR") {
         return Some(PathBuf::from(p));
     }
     Os::state_base()
 }
 
-/// Per-user config folder (`settings.json`): `KHEPRI_CONFIG_DIR` if set, else
-/// `$XDG_CONFIG_HOME/khepri` or `~/.config/khepri` (Windows: `%APPDATA%\Khepri`).
+/// Per-user config folder (`settings.json`): `SPINDLE_CONFIG_DIR` if set, else
+/// `$XDG_CONFIG_HOME/spindle` or `~/.config/spindle` (Windows: `%APPDATA%\Spindle`).
 pub fn config_dir() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("KHEPRI_CONFIG_DIR") {
+    if let Some(p) = std::env::var_os("SPINDLE_CONFIG_DIR") {
         return Some(PathBuf::from(p));
     }
     test_dir("config").or_else(Os::config_base)
@@ -317,14 +317,14 @@ pub fn config_dir() -> Option<PathBuf> {
 
 /// The settings file and what it says: defaults when it doesn't exist; defaults plus the
 /// reason when it can't be read or parsed.
-pub fn load_settings() -> (khepri_core::settings::Settings, Option<String>) {
+pub fn load_settings() -> (spindle_core::settings::Settings, Option<String>) {
     load_settings_in(config_dir().as_deref())
 }
 
 /// `load_settings` from `dir`'s `settings.json` (`None`: defaults). The app passes its own
 /// folder (tests: a temp dir, never the user's).
-pub fn load_settings_in(dir: Option<&Path>) -> (khepri_core::settings::Settings, Option<String>) {
-    use khepri_core::settings::Settings;
+pub fn load_settings_in(dir: Option<&Path>) -> (spindle_core::settings::Settings, Option<String>) {
+    use spindle_core::settings::Settings;
     let Some(path) = dir.map(|d| d.join("settings.json")) else {
         return (Settings::default(), None);
     };
@@ -341,13 +341,13 @@ pub fn load_settings_in(dir: Option<&Path>) -> (khepri_core::settings::Settings,
 /// Write the settings file atomically (temp file, fsync, rename over), keeping keys this
 /// version doesn't know. The app is the only writer; the helper re-reads it on
 /// `reload_settings`.
-pub fn save_settings(s: &khepri_core::settings::Settings) -> std::io::Result<PathBuf> {
+pub fn save_settings(s: &spindle_core::settings::Settings) -> std::io::Result<PathBuf> {
     let dir = config_dir().ok_or_else(|| std::io::Error::other("no config folder"))?;
     save_settings_in(&dir, s)
 }
 
 /// `save_settings` into `dir` (created if needed).
-pub fn save_settings_in(dir: &Path, s: &khepri_core::settings::Settings) -> std::io::Result<PathBuf> {
+pub fn save_settings_in(dir: &Path, s: &spindle_core::settings::Settings) -> std::io::Result<PathBuf> {
     use std::io::Write;
     std::fs::create_dir_all(dir)?;
     let path = dir.join("settings.json");
@@ -364,16 +364,16 @@ pub fn save_settings_in(dir: &Path, s: &khepri_core::settings::Settings) -> std:
     Ok(path)
 }
 
-/// The user's Downloads folder (`CLAUDE.md`: outputs go to `Downloads/Khepri/` when the
-/// source folder can't be written). `KHEPRI_DOWNLOADS_DIR` overrides.
+/// The user's Downloads folder (`CLAUDE.md`: outputs go to `Downloads/Spindle/` when the
+/// source folder can't be written). `SPINDLE_DOWNLOADS_DIR` overrides.
 pub fn downloads_dir() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("KHEPRI_DOWNLOADS_DIR") {
+    if let Some(p) = std::env::var_os("SPINDLE_DOWNLOADS_DIR") {
         return Some(PathBuf::from(p));
     }
     test_dir("Downloads").or_else(Os::downloads_base)
 }
 
-/// Where the helper listens. `KHEPRI_SOCKET` overrides (tests, several sessions).
+/// Where the helper listens. `SPINDLE_SOCKET` overrides (tests, several sessions).
 /// This program's path on disk, for starting it again (helper, `--sandbox-check`) or writing
 /// it into the file-manager menu. After an upgrade replaced the running binary (`dnf upgrade`
 /// with the app open), Linux reports `<path> (deleted)`: the new binary at `<path>` is meant.
@@ -398,7 +398,7 @@ mod own_exe_tests {
     #[test]
     fn a_replaced_binary_means_the_new_one_at_its_path() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("khepri");
+        let exe = dir.path().join("spindle");
         let gone = PathBuf::from(format!("{} (deleted)", exe.display()));
         // Uninstalled (nothing at the path): keep what the kernel said.
         assert_eq!(live_exe(gone.clone()), gone);
@@ -409,15 +409,15 @@ mod own_exe_tests {
 }
 
 pub fn ipc_endpoint() -> std::io::Result<PathBuf> {
-    if let Some(p) = std::env::var_os("KHEPRI_SOCKET") {
+    if let Some(p) = std::env::var_os("SPINDLE_SOCKET") {
         return Ok(PathBuf::from(p));
     }
     Os::ipc_endpoint()
 }
 
 /// Where the desktop app listens for a second launch's paths (single instance): next to the
-/// helper's endpoint, so `KHEPRI_SOCKET` isolates it too. `khepri.sock` -> `khepri-app.sock`,
-/// `\\.\pipe\khepri-<user>` -> `\\.\pipe\khepri-<user>-app`.
+/// helper's endpoint, so `SPINDLE_SOCKET` isolates it too. `spindle.sock` -> `spindle-app.sock`,
+/// `\\.\pipe\spindle-<user>` -> `\\.\pipe\spindle-<user>-app`.
 pub fn app_endpoint() -> std::io::Result<PathBuf> {
     Ok(app_endpoint_for(&ipc_endpoint()?))
 }
@@ -434,7 +434,7 @@ fn app_endpoint_for(helper: &Path) -> PathBuf {
 }
 
 /// The name to listen/connect on for `endpoint`. Windows only takes `\\.\pipe\...` names, so
-/// any other path (tests set `KHEPRI_SOCKET` to a temp file) becomes a pipe named after a
+/// any other path (tests set `SPINDLE_SOCKET` to a temp file) becomes a pipe named after a
 /// hash of the path: still one helper per distinct path. Elsewhere the path itself.
 pub fn ipc_name(endpoint: &Path) -> PathBuf {
     const PIPE_PREFIX: &str = r"\\.\pipe\";
@@ -452,7 +452,7 @@ pub fn ipc_name(endpoint: &Path) -> PathBuf {
         .as_encoded_bytes()
         .iter()
         .fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
-    PathBuf::from(format!(r"{PIPE_PREFIX}khepri-path-{hash:016x}"))
+    PathBuf::from(format!(r"{PIPE_PREFIX}spindle-path-{hash:016x}"))
 }
 
 /// Make `cmd` run detached: own process group, no terminal I/O or console window, so
@@ -529,10 +529,10 @@ mod tests {
     #[test]
     fn app_endpoint_sits_next_to_the_helpers() {
         use std::path::Path;
-        let a = super::app_endpoint_for(Path::new("/run/user/1000/khepri.sock"));
-        assert_eq!(a, Path::new("/run/user/1000/khepri-app.sock"));
-        let a = super::app_endpoint_for(Path::new(r"\\.\pipe\khepri-deepesh"));
-        assert!(a.to_string_lossy().ends_with(r"\khepri-deepesh-app"), "{a:?}");
+        let a = super::app_endpoint_for(Path::new("/run/user/1000/spindle.sock"));
+        assert_eq!(a, Path::new("/run/user/1000/spindle-app.sock"));
+        let a = super::app_endpoint_for(Path::new(r"\\.\pipe\spindle-deepesh"));
+        assert!(a.to_string_lossy().ends_with(r"\spindle-deepesh-app"), "{a:?}");
         let a = super::app_endpoint_for(Path::new("/tmp/t/sock"));
         assert_eq!(a, Path::new("/tmp/t/sock-app"));
     }
@@ -571,7 +571,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn cpu_limit_stops_a_busy_worker() {
-        let spec = khepri_core::sandbox::Spec { cpu_secs: 1, ..Default::default() };
+        let spec = spindle_core::sandbox::Spec { cpu_secs: 1, ..Default::default() };
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.args(["-c", "while :; do :; done"]);
         let confined = super::confine(&mut cmd, "cpu-test", &spec);

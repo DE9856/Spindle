@@ -1,4 +1,4 @@
-//! Khepri desktop app (Slint), `CLAUDE.md` "Desktop app (Slint)". The app is just another
+//! Spindle desktop app (Slint), `CLAUDE.md` "Desktop app (Slint)". The app is just another
 //! helper client: no parsing or file writing here (Hard rules), only `settings.json` later.
 
 pub mod about;
@@ -9,10 +9,10 @@ pub mod jobs;
 pub mod settings;
 mod single;
 
-use khepri_core::protocol::{HelperMsg, JobId, JobSpec, Op, Refusal};
-use khepri_core::settings::Quality;
 use slint::winit_030::{WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use spindle_core::protocol::{HelperMsg, JobId, JobSpec, Op, Refusal};
+use spindle_core::settings::Quality;
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -28,15 +28,15 @@ pub enum AppError {
     Io(#[from] std::io::Error),
 }
 
-/// What the `khepri` binary gives the app (it links the engines; this crate doesn't).
+/// What the `spindle` binary gives the app (it links the engines; this crate doesn't).
 #[derive(Clone, Copy)]
 pub struct Host {
     /// The conversion targets this build produces.
     pub offer: convert::Offer,
-    /// `khepri targets --dump` (the menu toggle writes it for the GNOME extension).
+    /// `spindle targets --dump` (the menu toggle writes it for the GNOME extension).
     pub targets_dump: fn() -> String,
     /// Linked libraries and their versions (About).
-    pub libraries: fn() -> Vec<khepri_core::versions::Library>,
+    pub libraries: fn() -> Vec<spindle_core::versions::Library>,
 }
 
 /// Open the window with `paths` added, or hand them to the window that's already open
@@ -49,7 +49,7 @@ pub fn run(paths: Vec<PathBuf>, host: Host) -> Result<(), AppError> {
     select_backend()?;
 
     let ui = AppWindow::new()?;
-    let dirs = Dirs { config: khepri_platform::config_dir(), state: khepri_platform::state_dir() };
+    let dirs = Dirs { config: spindle_platform::config_dir(), state: spindle_platform::state_dir() };
     setup(&ui, host, dirs, paths, client::connect_helper)?;
     window_events(&ui);
 
@@ -88,15 +88,15 @@ fn setup<C, F>(
 ) -> Result<(), AppError>
 where
     C: FnMut() -> F + Send + 'static,
-    F: std::future::Future<Output = std::io::Result<khepri_helper::client::Client>>,
+    F: std::future::Future<Output = std::io::Result<spindle_helper::client::Client>>,
 {
     let Host { offer, targets_dump, libraries } = host;
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     // Settings: shown on the Settings screen; the Convert screen's preset starts at `quality`.
-    let (loaded, problem) = khepri_platform::load_settings_in(dirs.config.as_deref());
+    let (loaded, problem) = spindle_platform::load_settings_in(dirs.config.as_deref());
     let qi = Quality::ALL.iter().position(|q| *q == loaded.quality).unwrap_or(0);
     ui.set_quality_index(i32::try_from(qi).unwrap_or(0));
-    let ram = khepri_platform::total_memory();
+    let ram = spindle_platform::total_memory();
     ui.set_settings_form(form_to_ui(&settings::form(&loaded, ram)));
     ui.set_max_memory_mb(i32::try_from(settings::max_memory_mb(ram)).unwrap_or(i32::MAX));
     ui.set_setting_qualities(strings(&settings::QUALITY_LABELS));
@@ -104,7 +104,7 @@ where
     ui.set_menu_name(
         if cfg!(windows) { "the Explorer right-click menu" } else { "the Files right-click menu" }.into(),
     );
-    ui.set_menu_installed(khepri_platform::menu::is_installed());
+    ui.set_menu_installed(spindle_platform::menu::is_installed());
     ui.set_about_libraries(about_rows(&about::libraries(&libraries())));
     ui.set_about_office(about_rows(&[about::office()]));
     if let Some(p) = problem {
@@ -303,15 +303,15 @@ where
             // Registry / file writes: off the UI thread.
             std::thread::spawn(move || {
                 let result = if on {
-                    khepri_platform::menu::menu_exe()
-                        .and_then(|exe| khepri_platform::menu::install(&exe, &targets_dump()))
+                    spindle_platform::menu::menu_exe()
+                        .and_then(|exe| spindle_platform::menu::install(&exe, &targets_dump()))
                         .map(|done| done.notes.join(" "))
                 } else {
-                    khepri_platform::menu::uninstall().map(|_| String::new())
+                    spindle_platform::menu::uninstall().map(|_| String::new())
                 };
                 let _ = ui.upgrade_in_event_loop(move |ui| {
                     ui.set_menu_busy(false);
-                    ui.set_menu_installed(khepri_platform::menu::is_installed());
+                    ui.set_menu_installed(spindle_platform::menu::is_installed());
                     ui.set_menu_status(
                         match result {
                             Ok(notes) if on => format!("Menu added. {notes}").trim().to_owned(),
@@ -380,7 +380,7 @@ struct State {
     helper: client::Handle,
     next_tag: u64,
     /// Targets behind the "All to" dropdown entries (after its prompt).
-    all_to: Vec<khepri_core::Format>,
+    all_to: Vec<spindle_core::Format>,
     /// Folder requests refused for too many files, waiting for the user's answer (front shown).
     confirms: VecDeque<Vec<JobSpec>>,
     /// Extractions waiting for a password (front shown).
@@ -392,7 +392,7 @@ struct State {
     /// Coalesces History refreshes while many jobs finish.
     history_timer: slint::Timer,
     /// As loaded (fields the Settings screen doesn't show are kept on save).
-    settings: khepri_core::settings::Settings,
+    settings: spindle_core::settings::Settings,
     /// Where `settings.json` lives (`None`: nowhere to save).
     config_dir: Option<PathBuf>,
     /// Saves once the user stops changing values.
@@ -405,13 +405,13 @@ struct State {
 const HISTORY_PAGE: i32 = 2;
 const ABOUT_PAGE: i32 = 5;
 
-/// GPU encoders + sandbox layers, exactly as `khepri info --json` (same function): off the UI
-/// thread (it starts `khepri --sandbox-check`, and `reprobe` test-encodes on every GPU).
+/// GPU encoders + sandbox layers, exactly as `spindle info --json` (same function): off the UI
+/// thread (it starts `spindle --sandbox-check`, and `reprobe` test-encodes on every GPU).
 fn load_machine_info(ui: &AppWindow, reprobe: bool) {
     ui.set_about_state(1);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let info = khepri_platform::own_exe().map(|exe| khepri_helper::gpu::machine_info(&exe, reprobe));
+        let info = spindle_platform::own_exe().map(|exe| spindle_helper::gpu::machine_info(&exe, reprobe));
         let _ = weak.upgrade_in_event_loop(move |ui| match info {
             Ok(info) => {
                 ui.set_about_gpu(about_rows(&about::gpu(&info)));
@@ -420,7 +420,7 @@ fn load_machine_info(ui: &AppWindow, reprobe: bool) {
             }
             Err(e) => {
                 let row = about::Row {
-                    name: "Khepri".into(),
+                    name: "Spindle".into(),
                     value: "unknown".into(),
                     detail: e.to_string(),
                     ok: Some(false),
@@ -598,9 +598,9 @@ impl State {
         let Some(out) = e.output.filter(|_| show || e.can_open) else { return };
         std::thread::spawn(move || {
             if show {
-                khepri_platform::reveal(&[out]);
+                spindle_platform::reveal(&[out]);
             } else {
-                khepri_platform::open_path(&out);
+                spindle_platform::open_path(&out);
             }
         });
     }
@@ -627,7 +627,7 @@ impl State {
         }
         let next = settings::apply(&self.settings, &form);
         let saved = match &self.config_dir {
-            Some(dir) => khepri_platform::save_settings_in(dir, &next),
+            Some(dir) => spindle_platform::save_settings_in(dir, &next),
             None => Err(std::io::Error::other("no config folder")),
         };
         match saved {
@@ -668,7 +668,7 @@ impl State {
     fn show(&self, i: usize) {
         if let Some(out) = self.model.jobs().get(i).and_then(jobs::Job::shown_output) {
             let out = out.to_path_buf();
-            std::thread::spawn(move || khepri_platform::reveal(&[out]));
+            std::thread::spawn(move || spindle_platform::reveal(&[out]));
         }
     }
 
@@ -736,7 +736,7 @@ fn on_helper_event(ui: &AppWindow, event: client::Event) {
             }
             client::Event::Disconnected(why) => {
                 ui.set_helper_status(
-                    format!("Khepri's background helper stopped ({why}). Restarting it…").into(),
+                    format!("Spindle's background helper stopped ({why}). Restarting it…").into(),
                 );
                 s.model.helper_lost()
             }
@@ -803,8 +803,8 @@ fn confirm_text(jobs: &[JobSpec]) -> String {
     let folder = jobs.first().and_then(|j| j.inputs.first()).map(|p| file_name(&p.0)).unwrap_or_default();
     format!(
         "“{folder}” has more than {} {what} to convert. Convert all of them (up to {})? They are queued one by one; you can cancel them in Queue.",
-        khepri_helper::folder::MAX_FOLDER_FILES,
-        khepri_helper::folder::MAX_FOLDER_FILES_CONFIRMED,
+        spindle_helper::folder::MAX_FOLDER_FILES,
+        spindle_helper::folder::MAX_FOLDER_FILES_CONFIRMED,
     )
 }
 
@@ -904,7 +904,7 @@ fn history_row(e: &history::Entry) -> HistoryRow {
 }
 
 fn job_row(job: &jobs::Job) -> JobRow {
-    use khepri_core::protocol::JobState;
+    use spindle_core::protocol::JobState;
     let name = match job.input.file_name() {
         Some(n) => n.to_string_lossy().into_owned(),
         None if job.input.as_os_str().is_empty() => "…".to_owned(),
@@ -916,7 +916,7 @@ fn job_row(job: &jobs::Job) -> JobRow {
     };
     let target = match (&job.target, &job.spec) {
         (Some(t), _) => t.to_uppercase(),
-        (None, Some(s)) if s.op == khepri_core::protocol::Op::Extract => "Extract".into(),
+        (None, Some(s)) if s.op == spindle_core::protocol::Op::Extract => "Extract".into(),
         _ => String::new(),
     };
     JobRow {
@@ -932,19 +932,19 @@ fn job_row(job: &jobs::Job) -> JobRow {
     }
 }
 
-/// Linux: winit over X11 (XWayland under GNOME) unless `KHEPRI_APP_WAYLAND=1`, because only
+/// Linux: winit over X11 (XWayland under GNOME) unless `SPINDLE_APP_WAYLAND=1`, because only
 /// winit's X11 backend reports dropped files; XIM is off there (see below). Elsewhere the default.
 fn select_backend() -> Result<(), slint::PlatformError> {
     let selector = slint::BackendSelector::new().backend_name("winit".into());
     #[cfg(all(unix, not(target_vendor = "apple")))]
     let selector =
-        if std::env::var_os("KHEPRI_APP_WAYLAND").is_none() && std::env::var_os("DISPLAY").is_some() {
+        if std::env::var_os("SPINDLE_APP_WAYLAND").is_none() && std::env::var_os("DISPLAY").is_some() {
             use winit::platform::x11::EventLoopBuilderExtX11;
             // winit always gives an X11 window an XIM input context, even with IME off, and
             // IBus (`ibus-x11`) then draws an empty, see-through preedit box over the window.
             // The only text field (archive password) needs no IME, so XIM stays off unless
-            // `KHEPRI_APP_IME=1`.
-            if std::env::var_os("KHEPRI_APP_IME").is_none() {
+            // `SPINDLE_APP_IME=1`.
+            if std::env::var_os("SPINDLE_APP_IME").is_none() {
                 // SAFETY: called from `run` before the event loop, the IPC thread or the
                 // single-instance thread exist: no other thread reads the environment.
                 unsafe { std::env::set_var("XMODIFIERS", "@im=none") };
@@ -992,15 +992,15 @@ mod screens {
     use i_slint_backend_testing::{ElementHandle, init_no_event_loop, mock_elapsed_time};
     use interprocess::local_socket::tokio::prelude::*;
     use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
-    use khepri_core::ErrorCode;
-    use khepri_core::protocol::{ClientKind, ClientMsg, JobState, WirePath, from_line};
-    use khepri_core::{Capabilities, Detected, Format};
+    use spindle_core::ErrorCode;
+    use spindle_core::protocol::{ClientKind, ClientMsg, JobState, WirePath, from_line};
+    use spindle_core::{Capabilities, Detected, Format};
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
     use tokio::io::AsyncBufReadExt;
 
     fn offer(d: Detected) -> Vec<Format> {
-        khepri_core::convert_targets(d, Capabilities { office: false })
+        spindle_core::convert_targets(d, Capabilities { office: false })
     }
 
     struct Rig {
@@ -1039,7 +1039,7 @@ mod screens {
             let dirs = Dirs { config: Some(config), state: Some(dir.path().join("state")) };
             setup(&ui, host, dirs, paths, move || {
                 let sock = sock.clone();
-                async move { khepri_helper::client::Client::connect(&sock, ClientKind::App).await }
+                async move { spindle_helper::client::Client::connect(&sock, ClientKind::App).await }
             })
             .unwrap();
             // Shown, so `if`/`for` branches and list rows exist (they're built lazily).
@@ -1094,7 +1094,7 @@ mod screens {
     /// Accepts the app's connections and forwards every line it sends.
     fn fake_helper(sock: &std::path::Path) -> Receiver<ClientMsg> {
         let (tx, rx) = channel();
-        let name = khepri_platform::ipc_name(sock).to_fs_name::<GenericFilePath>().unwrap().into_owned();
+        let name = spindle_platform::ipc_name(sock).to_fs_name::<GenericFilePath>().unwrap().into_owned();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             rt.block_on(async move {

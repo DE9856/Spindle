@@ -1,5 +1,5 @@
 [package]
-name = "khepri-core"
+name = "spindle-core"
 description = "Job model, protocol, format detection, target matrix, path rules, archive safety. No OS-specific code."
 version.workspace = true
 edition.workspace = true

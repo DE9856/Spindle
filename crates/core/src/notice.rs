@@ -69,7 +69,7 @@ pub fn batch_done(
         (Op::Compress, _) => format!("Created {n} archives"),
         (Op::Tool, _) => format!("{} done", plural(n, "file", "files")),
     };
-    // Written to Downloads/Khepri because the source folder is read-only: say so.
+    // Written to Downloads/Spindle because the source folder is read-only: say so.
     let moved = fallback.filter(|fb| roots.first().unwrap_or(first).starts_with(fb));
     let note = if moved.is_some() { " (the original folder is read-only)" } else { "" };
     let fb_name = |fb: &Path, below: Option<&Path>| {
@@ -142,7 +142,7 @@ pub fn failed(op: Op, inputs: &[PathBuf], code: ErrorCode) -> Option<Notice> {
 pub fn more_failed(op: Op, n: usize) -> Notice {
     Notice {
         summary: format!("{n} more {} couldn't be {}", if n == 1 { "file" } else { "files" }, past(op)),
-        body: String::from("See History for the reasons (khepri history)."),
+        body: String::from("See History for the reasons (spindle history)."),
         reveal: Vec::new(),
         error: true,
     }
@@ -161,7 +161,7 @@ fn past(op: Op) -> &'static str {
 pub fn not_queued(reason: &str) -> Notice {
     let mut chars = reason.chars();
     let body = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    Notice { summary: String::from("Khepri couldn't start the job"), body, reveal: Vec::new(), error: true }
+    Notice { summary: String::from("Spindle couldn't start the job"), body, reveal: Vec::new(), error: true }
 }
 
 #[cfg(test)]
@@ -216,9 +216,9 @@ mod tests {
 
     #[test]
     fn fallback_folder_is_explained() {
-        let fb = p("/home/u/Downloads/Khepri");
+        let fb = p("/home/u/Downloads/Spindle");
         let n = batch_done(Op::Convert, Some("jpg"), &[fb.join("a.jpg")], 1, &[], Some(&fb)).unwrap();
-        assert_eq!(n.body, "Saved a.jpg in Downloads/Khepri (the original folder is read-only)");
+        assert_eq!(n.body, "Saved a.jpg in Downloads/Spindle (the original folder is read-only)");
         let root = fb.join("Photos (JPG)");
         let n = batch_done(
             Op::Convert,
@@ -231,7 +231,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             n.body,
-            "Saved as JPG in Downloads/Khepri/Photos (JPG) (the original folder is read-only)"
+            "Saved as JPG in Downloads/Spindle/Photos (JPG) (the original folder is read-only)"
         );
         let n = batch_done(Op::Convert, Some("jpg"), &[p("/x/a.jpg")], 1, &[], Some(&fb)).unwrap();
         assert_eq!(n.body, "Saved a.jpg in x");

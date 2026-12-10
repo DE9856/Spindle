@@ -1,6 +1,6 @@
 //! Per-session helper core: queue, pools, worker supervision, events. The IPC server (step 3)
 //! drives this; the helper itself never opens user files (CLAUDE.md hard rule): it reads only
-//! names and sizes, and every job runs in a fresh `khepri --worker` process.
+//! names and sizes, and every job runs in a fresh `spindle --worker` process.
 //!
 //! Per job: wait for a pool slot (FIFO) and a memory slot -> reserve the output name (an empty
 //! `.part` file or staging folder, [`output`]) -> reserve disk space (estimate from extension +
@@ -18,13 +18,13 @@ pub mod output;
 pub mod server;
 mod shared;
 
-use khepri_core::notice::{self, Notice};
-use khepri_core::protocol::{
+use spindle_core::notice::{self, Notice};
+use spindle_core::protocol::{
     ClientKind, HelperMsg, JobId, JobSpec, JobState, JobStatus, Op, WirePath, WorkerJob, from_line, to_line,
 };
-use khepri_core::sandbox;
-use khepri_core::space::{self, Reservations};
-use khepri_core::{Category, ErrorCode, Format};
+use spindle_core::sandbox;
+use spindle_core::space::{self, Reservations};
+use spindle_core::{Category, ErrorCode, Format};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -55,7 +55,7 @@ pub enum Pool {
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The `khepri` binary; workers are `<exe> --worker`.
+    /// The `spindle` binary; workers are `<exe> --worker`.
     pub worker_exe: PathBuf,
     /// Extra environment for workers (tests).
     pub worker_env: Vec<(String, String)>,
@@ -80,19 +80,19 @@ pub struct Config {
     pub notify: Notify,
     /// Which matrix pairs `targets` offers (the binary passes `engines::built`; the helper
     /// doesn't link the engines).
-    pub offer: fn(khepri_core::Detected, Format) -> bool,
+    pub offer: fn(spindle_core::Detected, Format) -> bool,
     /// Settings: "Convert contents" includes subfolders unless the job says otherwise.
     pub recursive_folders: bool,
     /// Settings: extraction limits, sent to every extract job.
-    pub caps: khepri_core::safety::Caps,
+    pub caps: spindle_core::safety::Caps,
     /// Settings: quality preset for jobs that don't name one (`options.quality`).
-    pub quality: khepri_core::settings::Quality,
+    pub quality: spindle_core::settings::Quality,
     /// Settings (`output`): put outputs here instead of next to the source.
     pub output_base: Option<PathBuf>,
-    /// `Downloads/Khepri`: outputs go here when the source folder can't be written.
+    /// `Downloads/Spindle`: outputs go here when the source folder can't be written.
     pub fallback_dir: Option<PathBuf>,
     /// Menu requests for the same action this close together share one batch (Explorer
-    /// starts one `khepri enqueue` per selected file).
+    /// starts one `spindle enqueue` per selected file).
     pub menu_join: Duration,
     /// Menu "Compress to" requests are held this long after the last one for the same
     /// target and folder, then packed into one archive.
@@ -128,14 +128,14 @@ impl Notify {
     pub fn send(&self, n: Notice, exiting: bool) {
         match self {
             Notify::Off => {}
-            Notify::Desktop if exiting => khepri_platform::notify_now(&n),
-            Notify::Desktop => khepri_platform::notify(n),
+            Notify::Desktop if exiting => spindle_platform::notify_now(&n),
+            Notify::Desktop => spindle_platform::notify(n),
             Notify::Log(path) => {
                 use std::io::Write;
                 let line = serde_json::to_string(&n).unwrap_or_default() + "\n";
                 let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
                 if let Err(e) = file.and_then(|mut f| f.write_all(line.as_bytes())) {
-                    eprintln!("khepri: notification log {}: {e}", path.display());
+                    eprintln!("spindle: notification log {}: {e}", path.display());
                 }
             }
         }
@@ -149,16 +149,16 @@ const MEMORY_PER_JOB: u64 = 512 * 1024 * 1024;
 fn auto_parallel() -> usize {
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let by_memory =
-        khepri_platform::available_memory().map_or(cores, |m| (m / MEMORY_PER_JOB).max(1) as usize);
+        spindle_platform::available_memory().map_or(cores, |m| (m / MEMORY_PER_JOB).max(1) as usize);
     cores.min(by_memory)
 }
 
 impl Config {
     pub fn new(worker_exe: PathBuf) -> Self {
-        let defaults = khepri_core::settings::Settings::default();
+        let defaults = spindle_core::settings::Settings::default();
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let by_memory =
-            khepri_platform::available_memory().map_or(cores, |m| (m / MEMORY_PER_JOB).max(1) as usize);
+            spindle_platform::available_memory().map_or(cores, |m| (m / MEMORY_PER_JOB).max(1) as usize);
         let pool_sizes = BTreeMap::from([
             (Pool::PerCore, cores),
             (Pool::Remux, 2),
@@ -183,8 +183,8 @@ impl Config {
             notify: Notify::Off,
             offer: |_, _| true,
             recursive_folders: false,
-            caps: khepri_core::safety::Caps::default(),
-            quality: khepri_core::settings::Quality::default(),
+            caps: spindle_core::safety::Caps::default(),
+            quality: spindle_core::settings::Quality::default(),
             output_base: None,
             fallback_dir: None,
             menu_join: Duration::from_secs(1),
@@ -193,10 +193,10 @@ impl Config {
             gpu_cache: None,
             scratch_dir: None,
             confine: false,
-            worker_memory: sandbox::memory_cap(defaults.worker_memory_mb, khepri_platform::total_memory()),
+            worker_memory: sandbox::memory_cap(defaults.worker_memory_mb, spindle_platform::total_memory()),
             video_worker_memory: sandbox::memory_cap(
                 defaults.video_worker_memory_mb,
-                khepri_platform::total_memory(),
+                spindle_platform::total_memory(),
             ),
         }
     }
@@ -306,7 +306,7 @@ struct Batch {
     app: bool,
     /// Output folders created for folder jobs: empty ones are removed when the batch ends.
     roots: Vec<PathBuf>,
-    /// `Downloads/Khepri`: outputs there are explained in the notification.
+    /// `Downloads/Spindle`: outputs there are explained in the notification.
     fallback: Option<PathBuf>,
     op: Op,
     target: Option<String>,
@@ -368,7 +368,7 @@ struct Inner {
     /// Menu compress jobs still collecting inputs, by (target, folder).
     gathering: Mutex<BTreeMap<(String, PathBuf), Gathering>>,
     /// GPU encoders, probed when the first video job needs them.
-    gpu: tokio::sync::OnceCell<Mutex<khepri_core::gpu::GpuReport>>,
+    gpu: tokio::sync::OnceCell<Mutex<spindle_core::gpu::GpuReport>>,
     /// PIDs of running workers: the IPC server refuses connections from them.
     workers: Mutex<std::collections::HashSet<u32>>,
     /// Settings that apply without a restart (`reload_settings`).
@@ -384,8 +384,8 @@ struct Inner {
 pub struct Live {
     pub max_parallel: usize,
     pub recursive_folders: bool,
-    pub caps: khepri_core::safety::Caps,
-    pub quality: khepri_core::settings::Quality,
+    pub caps: spindle_core::safety::Caps,
+    pub quality: spindle_core::settings::Quality,
     pub worker_memory: u64,
     pub video_worker_memory: u64,
     pub output_base: Option<PathBuf>,
@@ -393,19 +393,19 @@ pub struct Live {
     pub idle: Option<Duration>,
 }
 
-/// Idle exit from the settings (default 5 min); debug builds: `KHEPRI_IDLE_MS` (tests).
-pub fn idle_for(settings: &khepri_core::settings::Settings) -> Duration {
+/// Idle exit from the settings (default 5 min); debug builds: `SPINDLE_IDLE_MS` (tests).
+pub fn idle_for(settings: &spindle_core::settings::Settings) -> Duration {
     #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("KHEPRI_IDLE_MS").ok().and_then(|v| v.parse().ok()) {
+    if let Some(ms) = std::env::var("SPINDLE_IDLE_MS").ok().and_then(|v| v.parse().ok()) {
         return Duration::from_millis(ms);
     }
     Duration::from_secs(settings.idle_timeout_s)
 }
 
 /// Where the `output` setting puts outputs (`None` = next to the source). `downloads` is
-/// Downloads/Khepri.
-pub fn output_base(settings: &khepri_core::settings::Settings, downloads: Option<&Path>) -> Option<PathBuf> {
-    use khepri_core::settings::OutputRule;
+/// Downloads/Spindle.
+pub fn output_base(settings: &spindle_core::settings::Settings, downloads: Option<&Path>) -> Option<PathBuf> {
+    use spindle_core::settings::OutputRule;
     match settings.output {
         OutputRule::NextToSource => None,
         OutputRule::Downloads => downloads.map(Path::to_path_buf),
@@ -463,7 +463,7 @@ enum Attempt {
     TimedOut,
     Crashed(String),
     /// The OS stopped the worker at a sandbox limit: final, a retry would hit it again.
-    Limit(khepri_platform::LimitHit),
+    Limit(spindle_platform::LimitHit),
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -473,9 +473,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Helper {
     pub fn new(cfg: Config) -> Self {
         if cfg.confine
-            && let Err(e) = khepri_platform::sandbox_setup()
+            && let Err(e) = spindle_platform::sandbox_setup()
         {
-            eprintln!("khepri helper: worker limits unavailable ({e}); workers run without them");
+            eprintln!("spindle helper: worker limits unavailable ({e}); workers run without them");
         }
         let pools = cfg.pool_sizes.iter().map(|(p, n)| (*p, Arc::new(Semaphore::new((*n).max(1))))).collect();
         let global = Arc::new(Semaphore::new(cfg.max_parallel.max(1)));
@@ -495,7 +495,7 @@ impl Helper {
         let history = cfg.history.as_deref().and_then(|p| match history::History::open(p) {
             Ok(h) => Some(h),
             Err(e) => {
-                eprintln!("khepri helper: history disabled ({}): {e}", p.display());
+                eprintln!("spindle helper: history disabled ({}): {e}", p.display());
                 None
             }
         });
@@ -537,8 +537,8 @@ impl Helper {
     /// Apply `s` (the app saved settings and sent `reload_settings`). Jobs already queued
     /// keep what they were given; new ones get the new values. A smaller parallel-job count
     /// takes effect as running jobs finish. Must be called inside a tokio runtime.
-    pub fn apply_settings(&self, s: &khepri_core::settings::Settings) {
-        let ram = khepri_platform::total_memory();
+    pub fn apply_settings(&self, s: &spindle_core::settings::Settings) {
+        let ram = spindle_platform::total_memory();
         let max_parallel =
             if s.max_parallel_jobs > 0 { s.max_parallel_jobs } else { self.inner.auto_parallel };
         let next = Live {
@@ -581,7 +581,7 @@ impl Helper {
     /// socket only from ABI 9).
     pub fn is_worker(&self, pid: u32) -> bool {
         let workers = lock(&self.inner.workers).clone();
-        khepri_platform::is_worker_process(pid, &workers)
+        spindle_platform::is_worker_process(pid, &workers)
     }
 
     /// Start one dispatcher per pool (once). Each waits for a pool slot, takes the job with the
@@ -745,7 +745,7 @@ impl Helper {
         target: Option<String>,
         total: usize,
     ) -> Arc<Mutex<Batch>> {
-        // With an output rule, outputs in Downloads/Khepri are the user's choice: no note.
+        // With an output rule, outputs in Downloads/Spindle are the user's choice: no note.
         let rule = lock(&self.inner.live).output_base.is_some();
         Arc::new(Mutex::new(Batch {
             notify,
@@ -949,7 +949,7 @@ impl Helper {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .envs(cfg.worker_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        khepri_platform::hide_window(&mut std_cmd);
+        spindle_platform::hide_window(&mut std_cmd);
         let mut cmd = Command::from(std_cmd);
         cmd.kill_on_drop(true);
         let mut child = cmd.spawn().ok()?;
@@ -1061,9 +1061,9 @@ impl Helper {
     }
 
     /// Conversion targets offered for `d` (matrix pairs this build can produce).
-    pub fn targets(&self, d: khepri_core::Detected) -> Vec<Format> {
+    pub fn targets(&self, d: spindle_core::Detected) -> Vec<Format> {
         let offer = self.inner.cfg.offer;
-        khepri_core::convert_targets(d, khepri_platform::capabilities())
+        spindle_core::convert_targets(d, spindle_platform::capabilities())
             .into_iter()
             .filter(|t| offer(d, *t))
             .collect()
@@ -1086,7 +1086,7 @@ impl Helper {
     /// The GPU encoder for a video encode to `target`: H.264 (AV1 for WebM) from the probe.
     /// `None` for other targets, when GPUs are off, or nothing works.
     async fn gpu_encoder_for(&self, target: Option<&str>) -> Option<String> {
-        use khepri_core::gpu::VideoCodec;
+        use spindle_core::gpu::VideoCodec;
         let cfg = &self.inner.cfg;
         let target = Format::from_name(target?)?;
         if !cfg.gpu || target.category() != Category::Video || target == Format::Gif {
@@ -1100,13 +1100,13 @@ impl Helper {
                 let (exe, cache) = (cfg.worker_exe.clone(), cfg.gpu_cache.clone());
                 let r = tokio::task::spawn_blocking(move || gpu::report(&exe, cache.as_deref(), false))
                     .await
-                    .unwrap_or_else(|e| khepri_core::gpu::GpuReport {
+                    .unwrap_or_else(|e| spindle_core::gpu::GpuReport {
                         fingerprint: String::new(),
                         encoders: Vec::new(),
                         error: Some(format!("probe task: {e}")),
                     });
                 if let Some(e) = &r.error {
-                    eprintln!("khepri helper: GPU probe failed ({e}); encoding on the CPU");
+                    eprintln!("spindle helper: GPU probe failed ({e}); encoding on the CPU");
                 }
                 Mutex::new(r)
             })
@@ -1118,7 +1118,7 @@ impl Helper {
         if let HelperMsg::Done { gpu_failed: Some(g), .. } = &msg
             && let Some(report) = self.inner.gpu.get()
         {
-            eprintln!("khepri helper: GPU encoder {g} failed in a job; not used until the next probe");
+            eprintln!("spindle helper: GPU encoder {g} failed in a job; not used until the next probe");
             lock(report).mark_failed(g, "failed during a job");
         }
         let id = match &msg {
@@ -1175,7 +1175,7 @@ impl Helper {
         // 2. The output name: an empty `.part` the worker may write into (and nothing else).
         let live = self.live();
         let out = output::Out { base: live.output_base.as_deref(), fallback: cfg.fallback_dir.as_deref() };
-        let pending = match output::prepare_in(&spec, out, khepri_platform::PATH_RULES) {
+        let pending = match output::prepare_in(&spec, out, spindle_platform::PATH_RULES) {
             Ok(p) => p,
             Err(e) => return self.finish(failed(e.code(), format!("output: {e}"))),
         };
@@ -1211,7 +1211,7 @@ impl Helper {
             Some(p) => p.part().parent().map(Path::to_path_buf).unwrap_or_else(|| output_dir(&spec)),
             None => output_dir(&spec),
         };
-        let free = cfg.fake_free_space.or_else(|| khepri_platform::free_space(&dir));
+        let free = cfg.fake_free_space.or_else(|| spindle_platform::free_space(&dir));
         let refused = free.and_then(|free| lock(&self.inner.ledger).reserve(need, free).err());
         if let Some(e) = refused {
             discard(pending).await;
@@ -1226,7 +1226,7 @@ impl Helper {
         }
         // The preset: the job's own (app/CLI `--quality`) if valid, else the setting.
         if matches!(spec.op, Op::Convert | Op::Compress)
-            && khepri_core::settings::Quality::of(&spec.options).is_none()
+            && spindle_core::settings::Quality::of(&spec.options).is_none()
         {
             spec.options.insert("quality".into(), live.quality.as_str().into());
         }
@@ -1293,11 +1293,11 @@ impl Helper {
                 Attempt::Limit(hit) => {
                     discard(pending).await;
                     let (code, detail) = match hit {
-                        khepri_platform::LimitHit::Memory => (
+                        spindle_platform::LimitHit::Memory => (
                             ErrorCode::WorkerCrash,
                             format!("memory limit reached ({} MB)", sb.memory_bytes / sandbox::MB),
                         ),
-                        khepri_platform::LimitHit::CpuTime => {
+                        spindle_platform::LimitHit::CpuTime => {
                             (ErrorCode::Timeout, format!("CPU-time limit reached ({} s)", sb.cpu_secs))
                         }
                     };
@@ -1333,16 +1333,16 @@ impl Helper {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Stdin stays open while the job runs; closing it is the stop request (all OSes).
-            .env("KHEPRI_STOP_ON_EOF", "1")
+            .env("SPINDLE_STOP_ON_EOF", "1")
             // SVT-AV1 logs to stderr itself (not via FFmpeg); errors only.
             .env("SVT_LOG", "1")
             .envs(cfg.worker_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        khepri_platform::hide_window(&mut std_cmd);
+        spindle_platform::hide_window(&mut std_cmd);
         // Held until the worker has been waited for (its cgroup goes with it).
         let mut confined = if cfg.confine {
-            khepri_platform::confine(&mut std_cmd, name, limits)
+            spindle_platform::confine(&mut std_cmd, name, limits)
         } else {
-            khepri_platform::Confined::default()
+            spindle_platform::Confined::default()
         };
         let mut cmd = Command::from(std_cmd);
         cmd.kill_on_drop(true);
@@ -1354,7 +1354,7 @@ impl Helper {
         let _registered = WorkerPid::new(self, child.id());
         // Windows: the worker waits suspended until it is in its Job Object.
         if let Err(e) = confined.started(child.id()) {
-            eprintln!("khepri helper: worker limits not applied: {e}");
+            eprintln!("spindle helper: worker limits not applied: {e}");
         }
         let mut stdin = child.stdin.take();
         if let Some(pipe) = stdin.as_mut() {
@@ -1443,7 +1443,7 @@ impl Helper {
     async fn stop(&self, child: &mut Child, stdin: Option<tokio::process::ChildStdin>) {
         drop(stdin);
         if let Some(pid) = child.id() {
-            khepri_platform::request_stop(pid);
+            spindle_platform::request_stop(pid);
         }
         if tokio::time::timeout(self.inner.cfg.stop_grace, child.wait()).await.is_err() {
             let _ = child.kill().await;
@@ -1456,7 +1456,7 @@ impl Helper {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refused {
     pub message: String,
-    pub reason: Option<khepri_core::protocol::Refusal>,
+    pub reason: Option<spindle_core::protocol::Refusal>,
 }
 
 impl From<String> for Refused {
@@ -1698,7 +1698,7 @@ mod tests {
 
     #[test]
     fn timeouts_follow_the_spec() {
-        let h = Helper::new(Config::new(PathBuf::from("khepri")));
+        let h = Helper::new(Config::new(PathBuf::from("spindle")));
         assert_eq!(h.timeout_for(Pool::PerCore, 5_000_000_000), Duration::from_secs(120));
         assert_eq!(h.timeout_for(Pool::Remux, 2_000_000_000), Duration::from_secs(600 + 240));
         assert_eq!(h.timeout_for(Pool::Archive, 10_000_000_000), Duration::from_secs(120 + 600));

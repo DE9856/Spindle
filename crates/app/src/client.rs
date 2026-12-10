@@ -4,8 +4,8 @@
 //! reports that and reconnects, starting a new helper (with backoff). While connected the
 //! subscription keeps the helper from idle exit (`CLAUDE.md`: stays alive while app open).
 
-use khepri_core::protocol::{ClientMsg, HelperMsg, JobId, JobSpec};
-use khepri_helper::client::Client;
+use spindle_core::protocol::{ClientMsg, HelperMsg, JobId, JobSpec};
+use spindle_helper::client::Client;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
@@ -78,16 +78,16 @@ where
     let (tx, rx) = mpsc::unbounded_channel();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     std::thread::Builder::new()
-        .name("khepri-app-ipc".into())
+        .name("spindle-app-ipc".into())
         .spawn(move || rt.block_on(run(connect, rx, on_event)))?;
     Ok(Handle { tx })
 }
 
 /// The production connection: this binary's helper on the usual endpoint.
 pub async fn connect_helper() -> io::Result<Client> {
-    let endpoint = khepri_platform::ipc_endpoint()?;
-    let exe = khepri_platform::own_exe()?;
-    Client::connect_or_start(&endpoint, &exe, khepri_core::protocol::ClientKind::App).await
+    let endpoint = spindle_platform::ipc_endpoint()?;
+    let exe = spindle_platform::own_exe()?;
+    Client::connect_or_start(&endpoint, &exe, spindle_core::protocol::ClientKind::App).await
 }
 
 async fn run<C, F>(mut connect: C, mut rx: mpsc::UnboundedReceiver<Command>, on_event: impl Fn(Event))
@@ -167,12 +167,12 @@ mod tests {
     use super::*;
     use interprocess::local_socket::tokio::{Listener, Stream, prelude::*};
     use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
-    use khepri_core::protocol::{ClientKind, JobState, from_line, to_line};
+    use spindle_core::protocol::{ClientKind, JobState, from_line, to_line};
     use std::path::{Path, PathBuf};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     fn name(p: &Path) -> interprocess::local_socket::Name<'static> {
-        khepri_platform::ipc_name(p).to_fs_name::<GenericFilePath>().unwrap()
+        spindle_platform::ipc_name(p).to_fs_name::<GenericFilePath>().unwrap()
     }
 
     fn listen(p: &Path) -> Listener {

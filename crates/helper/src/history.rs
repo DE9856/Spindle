@@ -4,9 +4,9 @@
 //! helper crash, `recover` marks unfinished jobs failed (no auto-retry) and returns their
 //! leftover paths for deletion. History is best effort: a failing database never fails a job.
 
-use khepri_core::protocol::{HelperMsg, JobId, JobSpec, WirePath};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use spindle_core::protocol::{HelperMsg, JobId, JobSpec, WirePath};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -50,7 +50,7 @@ fn path_from(s: &str) -> Option<WirePath> {
     serde_json::from_str(s).ok()
 }
 
-/// One history row, as `khepri history --json` prints it.
+/// One history row, as `spindle history --json` prints it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Row {
     pub id: String,
@@ -116,7 +116,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
 }
 
 fn warn(what: &str, e: rusqlite::Error) {
-    eprintln!("khepri history: {what}: {e}");
+    eprintln!("spindle history: {what}: {e}");
 }
 
 impl History {
@@ -285,8 +285,8 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use khepri_core::ErrorCode;
-    use khepri_core::protocol::Op;
+    use spindle_core::ErrorCode;
+    use spindle_core::protocol::Op;
 
     fn spec(input: &str) -> JobSpec {
         JobSpec {

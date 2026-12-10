@@ -5,13 +5,13 @@
 mod common;
 
 use common::fixtures;
-use khepri_core::protocol::{ClientKind, ClientMsg, HelperMsg, JobId, JobSpec, Op};
-use khepri_helper::client::Client;
+use spindle_core::protocol::{ClientKind, ClientMsg, HelperMsg, JobId, JobSpec, Op};
+use spindle_helper::client::Client;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_khepri");
+const BIN: &str = env!("CARGO_BIN_EXE_spindle");
 
 /// A helper process for one test, killed on drop.
 struct HelperProc {
@@ -26,12 +26,12 @@ impl Drop for HelperProc {
 }
 
 /// Helpers in tests never touch the user's real history: state goes next to the socket
-/// (callers may override `KHEPRI_STATE_DIR`).
+/// (callers may override `SPINDLE_STATE_DIR`).
 fn start_helper(sock: &Path, env: &[(&str, &str)]) -> HelperProc {
     let child = Command::new(BIN)
         .args(["--helper", "--socket"])
         .arg(sock)
-        .env("KHEPRI_STATE_DIR", sock.with_extension("state"))
+        .env("SPINDLE_STATE_DIR", sock.with_extension("state"))
         .envs(env.iter().copied())
         .spawn()
         .unwrap();
@@ -88,10 +88,10 @@ async fn final_of(c: &mut Client, id: JobId) -> HelperMsg {
 #[tokio::test(flavor = "multi_thread")]
 async fn started_on_demand_and_exits_when_idle() {
     let tmp = tempfile::tempdir().unwrap();
-    let sock = tmp.path().join("khepri.sock");
+    let sock = tmp.path().join("spindle.sock");
     let start = Instant::now();
     let mut c = Client::connect_or_start_with(&sock, Path::new(BIN), ClientKind::Menu, |cmd| {
-        cmd.env("KHEPRI_IDLE_MS", "400").env("KHEPRI_STATE_DIR", sock.with_extension("state"));
+        cmd.env("SPINDLE_IDLE_MS", "400").env("SPINDLE_STATE_DIR", sock.with_extension("state"));
     })
     .await
     .unwrap();
@@ -123,7 +123,7 @@ async fn one_helper_per_socket_and_stale_sockets_are_reclaimed() {
     let b = Command::new(BIN)
         .args(["--helper", "--socket"])
         .arg(&sock)
-        .env("KHEPRI_STATE_DIR", tmp.path().join("state-b"))
+        .env("SPINDLE_STATE_DIR", tmp.path().join("state-b"))
         .status()
         .unwrap();
     assert!(b.success(), "second helper exits cleanly");
@@ -160,7 +160,7 @@ async fn subscribers_see_jobs_from_other_clients() {
 async fn status_and_cancel_over_the_socket() {
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("k.sock");
-    let _h = start_helper(&sock, &[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let _h = start_helper(&sock, &[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     let mut c = connect(&sock).await;
     c.send(&ClientMsg::Subscribe).await.unwrap();
     let png = png_in(tmp.path());
@@ -213,7 +213,7 @@ async fn history_command_shows_helper_jobs() {
     let sock = tmp.path().join("k.sock");
     let state = tmp.path().join("state");
     let state_s = state.to_str().unwrap().to_owned();
-    let _h = start_helper(&sock, &[("KHEPRI_STATE_DIR", &state_s)]);
+    let _h = start_helper(&sock, &[("SPINDLE_STATE_DIR", &state_s)]);
     let mut c = connect(&sock).await;
     c.send(&ClientMsg::Subscribe).await.unwrap();
     let png = png_in(tmp.path());
@@ -234,7 +234,7 @@ async fn history_command_shows_helper_jobs() {
     }
     let run = |json: bool| {
         let mut cmd = Command::new(BIN);
-        cmd.env("KHEPRI_STATE_DIR", &state_s);
+        cmd.env("SPINDLE_STATE_DIR", &state_s);
         if json {
             cmd.arg("--json");
         }
@@ -252,7 +252,7 @@ async fn history_command_shows_helper_jobs() {
     );
 
     let empty = tmp.path().join("nothing");
-    let out = Command::new(BIN).env("KHEPRI_STATE_DIR", &empty).arg("history").output().unwrap();
+    let out = Command::new(BIN).env("SPINDLE_STATE_DIR", &empty).arg("history").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "No history yet.");
 }
 
@@ -265,7 +265,7 @@ async fn a_helper_that_cannot_start_is_reported_at_once() {
     let long = tmp.path().join("x".repeat(120)).join("k.sock");
     let start = Instant::now();
     let r = Client::connect_or_start_with(&long, Path::new(BIN), ClientKind::Cli, |cmd| {
-        cmd.env("KHEPRI_STATE_DIR", tmp.path().join("state"));
+        cmd.env("SPINDLE_STATE_DIR", tmp.path().join("state"));
     })
     .await;
     assert!(r.is_err());
@@ -296,7 +296,7 @@ async fn menu_jobs_notify_cli_jobs_do_not() {
     };
     assert!(matches!(final_of(&mut cli, id).await, HelperMsg::Done { .. }));
     let lines = std::fs::read_to_string(&log).unwrap();
-    let n: Vec<khepri_core::notice::Notice> =
+    let n: Vec<spindle_core::notice::Notice> =
         lines.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(n.len(), 1, "{n:?}");
     assert_eq!(n[0].summary, "Converted photo.webp");
@@ -372,7 +372,7 @@ async fn abusive_clients_do_not_hurt_the_helper() {
     let mut big = connect(&sock).await;
     let chunk = vec![b'a'; 1 << 20];
     let mut cut = false;
-    for _ in 0..(khepri_helper::server::MAX_LINE >> 20) + 2 {
+    for _ in 0..(spindle_helper::server::MAX_LINE >> 20) + 2 {
         if big.send_raw_bytes(&chunk).await.is_err() {
             cut = true;
             break;
@@ -393,14 +393,14 @@ async fn abusive_clients_do_not_hurt_the_helper() {
 /// starts itself, jobs flow into the app's model, and closing the app lets the helper exit.
 #[tokio::test(flavor = "multi_thread")]
 async fn app_client_keeps_helper_alive_and_restarts_it() {
-    use khepri_app::client::{self, Command as AppCmd, Event};
-    use khepri_app::jobs::JobModel;
-    use khepri_core::protocol::JobState;
+    use spindle_app::client::{self, Command as AppCmd, Event};
+    use spindle_app::jobs::JobModel;
+    use spindle_core::protocol::JobState;
 
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("a.sock");
     let state = sock.with_extension("state");
-    let mut first = start_helper(&sock, &[("KHEPRI_IDLE_MS", "400")]);
+    let mut first = start_helper(&sock, &[("SPINDLE_IDLE_MS", "400")]);
     let _ = connect(&sock).await;
 
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
@@ -410,7 +410,7 @@ async fn app_client_keeps_helper_alive_and_restarts_it() {
             let (ep, st) = (ep.clone(), st.clone());
             async move {
                 Client::connect_or_start_with(&ep, Path::new(BIN), ClientKind::App, |cmd| {
-                    cmd.env("KHEPRI_IDLE_MS", "400").env("KHEPRI_STATE_DIR", &st);
+                    cmd.env("SPINDLE_IDLE_MS", "400").env("SPINDLE_STATE_DIR", &st);
                 })
                 .await
             }
@@ -543,14 +543,14 @@ fn zipcrypto(name: &str, data: &[u8], password: &str) -> Vec<u8> {
 /// the app confirms (`many_files`, honoured for the app only).
 #[tokio::test(flavor = "multi_thread")]
 async fn app_convert_screen_requests_end_to_end() {
-    use khepri_app::client::{self, Command as AppCmd, Event};
-    use khepri_app::convert::{self as conv, List};
-    use khepri_app::jobs::{Change, JobModel};
-    use khepri_core::protocol::{JobState, Refusal};
-    use khepri_core::{Capabilities, Detected, Format};
+    use spindle_app::client::{self, Command as AppCmd, Event};
+    use spindle_app::convert::{self as conv, List};
+    use spindle_app::jobs::{Change, JobModel};
+    use spindle_core::protocol::{JobState, Refusal};
+    use spindle_core::{Capabilities, Detected, Format};
 
     fn every_pair(d: Detected) -> Vec<Format> {
-        khepri_core::convert_targets(d, Capabilities { office: false })
+        spindle_core::convert_targets(d, Capabilities { office: false })
     }
 
     let tmp = tempfile::tempdir().unwrap();
@@ -661,7 +661,7 @@ async fn app_convert_screen_requests_end_to_end() {
     // for `many_files` is still refused; the app's confirmed resend is accepted.
     let big = work.join("Big");
     std::fs::create_dir(&big).unwrap();
-    for i in 0..=khepri_helper::folder::MAX_FOLDER_FILES {
+    for i in 0..=spindle_helper::folder::MAX_FOLDER_FILES {
         std::fs::write(big.join(format!("{i}.png")), b"").unwrap();
     }
     let mut list = List::new(every_pair);
@@ -692,8 +692,10 @@ async fn app_convert_screen_requests_end_to_end() {
     let rows_before = model.jobs().len();
     model.note_request("big2", confirmed.clone());
     handle.send(AppCmd::Enqueue { tag: "big2".into(), jobs: confirmed });
-    pump(&mut model, &mut |m, _| m.jobs().len() == rows_before + khepri_helper::folder::MAX_FOLDER_FILES + 1)
-        .await;
+    pump(&mut model, &mut |m, _| {
+        m.jobs().len() == rows_before + spindle_helper::folder::MAX_FOLDER_FILES + 1
+    })
+    .await;
     // Don't convert 501 empty files: cancel them.
     menu.send(&ClientMsg::Cancel { job_id: None, all: true }).await.unwrap();
     drop(handle);
@@ -704,13 +706,13 @@ async fn app_convert_screen_requests_end_to_end() {
 /// row and finishes), and closing the app never cancels: a running job still completes.
 #[tokio::test(flavor = "multi_thread")]
 async fn app_queue_cancel_retry_and_close_keep_running() {
-    use khepri_app::client::{self, Command as AppCmd, Event};
-    use khepri_app::jobs::JobModel;
-    use khepri_core::protocol::JobState;
+    use spindle_app::client::{self, Command as AppCmd, Event};
+    use spindle_app::jobs::JobModel;
+    use spindle_core::protocol::JobState;
 
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("q.sock");
-    let _h = start_helper(&sock, &[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let _h = start_helper(&sock, &[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     let _ = connect(&sock).await;
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     let ep = sock.clone();
@@ -790,11 +792,11 @@ async fn app_queue_cancel_retry_and_close_keep_running() {
 /// helper (the only writer), drops finished jobs and keeps a running one.
 #[tokio::test(flavor = "multi_thread")]
 async fn clear_history_through_the_helper() {
-    use khepri_core::protocol::JobState;
-    use khepri_helper::history::{Filter, History};
+    use spindle_core::protocol::JobState;
+    use spindle_helper::history::{Filter, History};
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("h.sock");
-    let _h = start_helper(&sock, &[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let _h = start_helper(&sock, &[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     let mut c = connect(&sock).await;
     c.send(&ClientMsg::Subscribe).await.unwrap();
     let input = png_in(tmp.path());
@@ -839,7 +841,7 @@ async fn settings_reload_and_app_focus() {
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("s.sock");
     let state = sock.with_extension("state");
-    // Debug + KHEPRI_STATE_DIR: the helper's config folder is `<state>/config`.
+    // Debug + SPINDLE_STATE_DIR: the helper's config folder is `<state>/config`.
     let config = state.join("config");
     std::fs::create_dir_all(&config).unwrap();
     let mut h = start_helper(&sock, &[]);

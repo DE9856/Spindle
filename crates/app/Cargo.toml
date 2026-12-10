@@ -1,5 +1,5 @@
 [package]
-name = "khepri-app"
+name = "spindle-app"
 description = "Slint desktop app. Phase 5."
 version.workspace = true
 edition.workspace = true
@@ -11,9 +11,9 @@ publish.workspace = true
 # No `system-tray` (pulls Unlicense-only `ksni`); licence: LicenseRef-Slint-Royalty-free-2.0 (deny.toml).
 slint = { version = "1.19", default-features = false, features = ["std", "backend-default", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-2", "unstable-winit-030"] }
 
-khepri-core.workspace = true
-khepri-platform.workspace = true
-khepri-helper.workspace = true
+spindle-core.workspace = true
+spindle-platform.workspace = true
+spindle-helper.workspace = true
 tokio.workspace = true
 interprocess.workspace = true
 rfd = "0.18"

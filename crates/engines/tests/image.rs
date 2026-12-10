@@ -1,11 +1,11 @@
 //! Image engine: every check re-reads the output (format by magic, dims, pixels), never
 //! compares bytes. Test images are generated in code, so no fixtures are needed here.
 
-use khepri_core::{ErrorCode, Format, detect};
-use khepri_engines::{EngineError, Options, convert, image::init};
 use rs_vips::VipsImage;
 use rs_vips::enums::BandFormat;
 use rs_vips::voption::{Setter, VOption};
+use spindle_core::{ErrorCode, Format, detect};
+use spindle_engines::{EngineError, Options, convert, image::init};
 use std::ffi::OsStr;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 

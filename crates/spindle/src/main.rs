@@ -1,4 +1,4 @@
-//! `khepri` binary: CLI | `--helper` | `--worker` (`CLAUDE.md` Layout).
+//! `spindle` binary: CLI | `--helper` | `--worker` (`CLAUDE.md` Layout).
 //! convert/extract/compress/enqueue go through the helper; info/targets/history are local.
 
 mod helper;
@@ -10,17 +10,17 @@ mod worker;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
-use khepri_core::protocol::{HelperMsg, JobId, JobSpec, Op, to_line};
-use khepri_core::settings::Quality;
-use khepri_core::{ArchiveKind, Category, Detected, Format, convert_targets, matrix::can_extract};
-use khepri_platform::capabilities;
 use report::Reporter;
 use serde::Serialize;
+use spindle_core::protocol::{HelperMsg, JobId, JobSpec, Op, to_line};
+use spindle_core::settings::Quality;
+use spindle_core::{ArchiveKind, Category, Detected, Format, convert_targets, matrix::can_extract};
+use spindle_platform::capabilities;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "khepri", version, about = "Local file converter and archive tool")]
+#[command(name = "spindle", version, about = "Local file converter and archive tool")]
 struct Cli {
     /// Print protocol messages (NDJSON) instead of human-readable lines.
     #[arg(long, global = true)]
@@ -81,7 +81,7 @@ impl FolderArgs {
 
 #[derive(Subcommand)]
 enum MenuAction {
-    /// Install the menu for this khepri binary (rerun after moving it).
+    /// Install the menu for this spindle binary (rerun after moving it).
     Install,
     /// Remove the menu.
     Uninstall,
@@ -175,7 +175,7 @@ enum Cmd {
         mime: Option<String>,
         file: Option<PathBuf>,
         /// Print the whole table (MIME type -> targets, plus extractable types) as JSON, for
-        /// menus to cache instead of starting `khepri` on every right-click.
+        /// menus to cache instead of starting `spindle` on every right-click.
         #[arg(long, conflicts_with = "file")]
         dump: bool,
     },
@@ -192,7 +192,7 @@ enum Cmd {
     },
     /// Show the settings file and the values in effect (defaults for anything not set).
     Settings,
-    /// Show what Khepri detects in files; without files, the GPU encoders on this machine.
+    /// Show what Spindle detects in files; without files, the GPU encoders on this machine.
     Info {
         files: Vec<PathBuf>,
         /// Probe the GPU encoders again instead of using the cached result.
@@ -253,32 +253,32 @@ struct Info {
     extractable: bool,
 }
 
-/// `khepri --sandbox-check` (run by `khepri info`): set up the worker sandbox exactly as a
+/// `spindle --sandbox-check` (run by `spindle info`): set up the worker sandbox exactly as a
 /// helper + worker would, in this throwaway process, and print one JSON array of
-/// [`Layer`](khepri_core::sandbox::Layer)s.
+/// [`Layer`](spindle_core::sandbox::Layer)s.
 fn sandbox_check() -> ExitCode {
-    use khepri_core::sandbox::{Layer, Spec};
-    let setup = khepri_platform::sandbox_setup().map(|()| "ready".to_owned());
-    let mut layers = vec![Layer::from_result(khepri_platform::setup_layer_name(), &setup)];
+    use spindle_core::sandbox::{Layer, Spec};
+    let setup = spindle_platform::sandbox_setup().map(|()| "ready".to_owned());
+    let mut layers = vec![Layer::from_result(spindle_platform::setup_layer_name(), &setup)];
     layers.extend(
-        khepri_platform::sandbox_self(&Spec::default()).iter().map(|(n, r)| Layer::from_result(n, r)),
+        spindle_platform::sandbox_self(&Spec::default()).iter().map(|(n, r)| Layer::from_result(n, r)),
     );
     println!("{}", serde_json::to_string(&layers).expect("serializable"));
     ExitCode::SUCCESS
 }
 
-/// `khepri info` without files: which GPU encoders work (cached in `<state>/gpu.json`) and
+/// `spindle info` without files: which GPU encoders work (cached in `<state>/gpu.json`) and
 /// which worker sandbox layers this machine has (checked live).
 fn gpu_info(rep: Reporter, reprobe: bool) -> bool {
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("khepri: own path: {e}");
+            eprintln!("spindle: own path: {e}");
             return false;
         }
     };
     // Same data as the app's About screen.
-    let info = khepri_helper::gpu::machine_info(&exe, reprobe);
+    let info = spindle_helper::gpu::machine_info(&exe, reprobe);
     if rep.json {
         println!("{}", serde_json::to_string(&info).expect("serializable"));
         return true;
@@ -309,19 +309,19 @@ fn gpu_info(rep: Reporter, reprobe: bool) -> bool {
     true
 }
 
-/// `khepri --gpu-probe` (run by [`khepri_helper::gpu`]): test-encode with every GPU encoder,
+/// `spindle --gpu-probe` (run by [`spindle_helper::gpu`]): test-encode with every GPU encoder,
 /// print the results as one JSON array.
 fn gpu_probe() -> ExitCode {
     // Reads no user file and writes nothing: the tightest sandbox (proves GPU drivers work
-    // under it). Debug builds skip it with `KHEPRI_NO_SANDBOX=1`.
-    if !(cfg!(debug_assertions) && std::env::var_os("KHEPRI_NO_SANDBOX").is_some()) {
-        for (layer, state) in khepri_platform::sandbox_self(&khepri_core::sandbox::Spec::default()) {
+    // under it). Debug builds skip it with `SPINDLE_NO_SANDBOX=1`.
+    if !(cfg!(debug_assertions) && std::env::var_os("SPINDLE_NO_SANDBOX").is_some()) {
+        for (layer, state) in spindle_platform::sandbox_self(&spindle_core::sandbox::Spec::default()) {
             if let Err(e) = state {
-                eprintln!("khepri gpu probe: sandbox layer {layer} missing: {e}");
+                eprintln!("spindle gpu probe: sandbox layer {layer} missing: {e}");
             }
         }
     }
-    println!("{}", serde_json::to_string(&khepri_engines::gpu::probe()).expect("serializable"));
+    println!("{}", serde_json::to_string(&spindle_engines::gpu::probe()).expect("serializable"));
     ExitCode::SUCCESS
 }
 
@@ -376,7 +376,7 @@ fn info(rep: Reporter, files: &[PathBuf]) -> bool {
 /// Keyed by the MIME types GNOME Files reports; `animated` holds the extra video targets for
 /// GIF/WebP (the menu can't see animation from a MIME type). Only built pairs (`offered`).
 fn dump_targets() -> String {
-    use khepri_core::matrix::can_extract;
+    use spindle_core::matrix::can_extract;
     let mut convert = serde_json::Map::new();
     let mut animated = serde_json::Map::new();
     let mut extract = Vec::new();
@@ -410,7 +410,7 @@ fn dump_targets() -> String {
         contents.insert(c.name().into(), all.iter().map(|t| t.ext()).collect::<Vec<_>>().into());
     }
     let aliases: serde_json::Map<_, _> =
-        khepri_core::format::MIME_ALIASES.iter().map(|(a, f)| ((*a).to_owned(), f.mime().into())).collect();
+        spindle_core::format::MIME_ALIASES.iter().map(|(a, f)| ((*a).to_owned(), f.mime().into())).collect();
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "convert": convert,
@@ -425,8 +425,8 @@ fn dump_targets() -> String {
 
 fn menu(action: &MenuAction) -> ExitCode {
     let result = match action {
-        MenuAction::Install => khepri_platform::menu::menu_exe()
-            .and_then(|exe| khepri_platform::menu::install(&exe, &dump_targets()))
+        MenuAction::Install => spindle_platform::menu::menu_exe()
+            .and_then(|exe| spindle_platform::menu::install(&exe, &dump_targets()))
             .map(|done| {
                 for f in &done.files {
                     println!("wrote {}", f.display());
@@ -435,7 +435,7 @@ fn menu(action: &MenuAction) -> ExitCode {
                     println!("{n}");
                 }
             }),
-        MenuAction::Uninstall => khepri_platform::menu::uninstall().map(|removed| {
+        MenuAction::Uninstall => spindle_platform::menu::uninstall().map(|removed| {
             if removed.is_empty() {
                 println!("The menu was not installed.");
             }
@@ -447,15 +447,15 @@ fn menu(action: &MenuAction) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("khepri: menu: {e}");
+            eprintln!("spindle: menu: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
 fn settings(rep: Reporter) -> bool {
-    let path = khepri_platform::config_dir().map(|d| d.join("settings.json"));
-    let (s, problem) = khepri_platform::load_settings();
+    let path = spindle_platform::config_dir().map(|d| d.join("settings.json"));
+    let (s, problem) = spindle_platform::load_settings();
     let values = serde_json::to_string_pretty(&s).expect("serializable");
     if rep.json {
         println!("{}", serde_json::json!({"path": path, "settings": s, "error": problem}));
@@ -468,7 +468,7 @@ fn settings(rep: Reporter) -> bool {
         println!("{values}");
     }
     if let Some(p) = &problem {
-        eprintln!("khepri: settings file ignored: {p}");
+        eprintln!("spindle: settings file ignored: {p}");
     }
     problem.is_none()
 }
@@ -488,8 +488,8 @@ fn ago(ms: i64) -> String {
 }
 
 fn history(rep: Reporter, limit: usize) -> bool {
-    let Some(path) = khepri_platform::state_dir().map(|d| d.join("history.db")) else {
-        eprintln!("khepri: no state folder (HOME unset)");
+    let Some(path) = spindle_platform::state_dir().map(|d| d.join("history.db")) else {
+        eprintln!("spindle: no state folder (HOME unset)");
         return false;
     };
     if !path.exists() {
@@ -498,10 +498,10 @@ fn history(rep: Reporter, limit: usize) -> bool {
         }
         return true;
     }
-    let h = match khepri_helper::history::History::open(&path) {
+    let h = match spindle_helper::history::History::open(&path) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("khepri: {}: {e}", path.display());
+            eprintln!("spindle: {}: {e}", path.display());
             return false;
         }
     };
@@ -520,7 +520,7 @@ fn history(rep: Reporter, limit: usize) -> bool {
         let what = match (r.state.as_str(), &r.output, &r.code) {
             ("done", Some(out), _) => format!("-> {}", out.0.display()),
             (_, _, Some(code)) => {
-                let sentence = serde_json::from_value::<khepri_core::ErrorCode>(code.clone().into())
+                let sentence = serde_json::from_value::<spindle_core::ErrorCode>(code.clone().into())
                     .map(|c| c.sentence().to_owned())
                     .unwrap_or_else(|_| code.clone());
                 match &r.detail {
@@ -537,7 +537,7 @@ fn history(rep: Reporter, limit: usize) -> bool {
 
 /// Targets the menus and `targets` offer: matrix pairs this build has an engine for.
 fn offered(d: Detected) -> Vec<Format> {
-    convert_targets(d, capabilities()).into_iter().filter(|t| khepri_engines::built(d, *t)).collect()
+    convert_targets(d, capabilities()).into_iter().filter(|t| spindle_engines::built(d, *t)).collect()
 }
 
 fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Result<()> {
@@ -564,15 +564,15 @@ fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Re
 
 /// The desktop app; a second launch hands its paths to the open window.
 fn app(paths: Vec<PathBuf>) -> ExitCode {
-    let host = khepri_app::Host {
+    let host = spindle_app::Host {
         offer: offered,
         targets_dump: dump_targets,
-        libraries: khepri_engines::versions::libraries,
+        libraries: spindle_engines::versions::libraries,
     };
-    match khepri_app::run(paths, host) {
+    match spindle_app::run(paths, host) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("khepri: {e}");
+            eprintln!("spindle: {e}");
             ExitCode::FAILURE
         }
     }
@@ -603,7 +603,7 @@ fn main() -> ExitCode {
         }
         Cmd::Enqueue { to, extract, folder, compress, contents, paths } => {
             if contents.contents.is_some() && to.is_none() {
-                eprintln!("khepri: --contents needs --to");
+                eprintln!("spindle: --contents needs --to");
                 return ExitCode::from(2);
             }
             let job = match (to, compress) {
@@ -622,7 +622,7 @@ fn main() -> ExitCode {
             let mut options = no_options();
             options.insert("mode".into(), (if *folder { "folder" } else { "smart" }).into());
             if let Some(dir) = to {
-                let into = khepri_core::protocol::WirePath(remote::absolute(dir));
+                let into = spindle_core::protocol::WirePath(remote::absolute(dir));
                 options.insert("into".into(), serde_json::to_value(into).unwrap_or_default());
             }
             if let Some(pw) = password {
@@ -651,7 +651,7 @@ fn main() -> ExitCode {
                 Some(Ok(id)) => Some(id),
                 Some(Err(s)) => {
                     let f = remote::invalid_id(s);
-                    eprintln!("khepri: {}", f.detail);
+                    eprintln!("spindle: {}", f.detail);
                     return ExitCode::from(2);
                 }
                 None => None,
@@ -665,7 +665,7 @@ fn main() -> ExitCode {
         Cmd::Targets { mime, file, .. } => match targets(rep, mime.as_deref(), file.as_deref()) {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("khepri: {e:#}");
+                eprintln!("spindle: {e:#}");
                 false
             }
         },

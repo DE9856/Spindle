@@ -1,10 +1,10 @@
 //! Archive engine: round trips for every created format, and malicious archives built by hand
 //! (tar/zip/gzip writers below) for every safety rule.
 
-use khepri_core::paths::PathRules;
-use khepri_core::safety::Caps;
-use khepri_core::{ArchiveKind, ErrorCode, detect};
-use khepri_engines::{EngineError, ExtractOptions, Extracted, compress, extract};
+use spindle_core::paths::PathRules;
+use spindle_core::safety::Caps;
+use spindle_core::{ArchiveKind, ErrorCode, detect};
+use spindle_engines::{EngineError, ExtractOptions, Extracted, compress, extract};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -444,7 +444,7 @@ fn cancel_keeps_finished_entries_and_drops_the_partial_one() {
     let flag = AtomicBool::new(false);
     /// Cancels once half the archive has been read.
     struct CancelAfter<'a>(&'a AtomicBool);
-    impl khepri_engines::Progress for CancelAfter<'_> {
+    impl spindle_engines::Progress for CancelAfter<'_> {
         fn percent(&mut self, p: f32) {
             if p >= 50.0 {
                 self.0.store(true, Ordering::Relaxed);

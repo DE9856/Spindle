@@ -3,8 +3,8 @@
 //! window adds them and comes to the front.
 
 use interprocess::local_socket::{GenericFilePath, Listener, ListenerOptions, Stream, ToFsName, prelude::*};
-use khepri_core::protocol::WirePath;
 use serde::{Deserialize, Serialize};
+use spindle_core::protocol::WirePath;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
@@ -19,12 +19,12 @@ struct Open {
 }
 
 fn name(endpoint: &Path) -> io::Result<interprocess::local_socket::Name<'static>> {
-    khepri_platform::ipc_name(endpoint).to_fs_name::<GenericFilePath>()
+    spindle_platform::ipc_name(endpoint).to_fs_name::<GenericFilePath>()
 }
 
 /// Become the app instance, or forward `paths` to the running one.
 pub(crate) fn claim(paths: &[PathBuf]) -> io::Result<Claim> {
-    let endpoint = khepri_platform::app_endpoint()?;
+    let endpoint = spindle_platform::app_endpoint()?;
     // Two launches at once: one binds, the other's bind fails and its retry connects.
     for _ in 0..3 {
         if forward(&endpoint, paths).is_ok() {
@@ -49,7 +49,7 @@ pub(crate) fn claim(paths: &[PathBuf]) -> io::Result<Claim> {
             Err(e) => return Err(e),
         }
     }
-    Err(io::Error::other("another Khepri window holds the app endpoint but doesn't answer"))
+    Err(io::Error::other("another Spindle window holds the app endpoint but doesn't answer"))
 }
 
 /// Send `paths` and wait for the `ok` line, so a dead socket isn't mistaken for a live app.

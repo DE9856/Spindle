@@ -16,9 +16,9 @@ mod handle;
 
 use crate::{EngineError, Input, Output, Progress, TrackedOutput, io_code};
 use handle::{Entry, Kind, NewEntry, Reader, Writer};
-use khepri_core::paths::{EntryError, EntryPath, ExtractGuard, PathRules, normalize_entry};
-use khepri_core::safety::{Budget, Caps, Declared, SafetyError, precheck};
-use khepri_core::{ArchiveKind, Category, Detected, ErrorCode, Format, detect};
+use spindle_core::paths::{EntryError, EntryPath, ExtractGuard, PathRules, normalize_entry};
+use spindle_core::safety::{Budget, Caps, Declared, SafetyError, precheck};
+use spindle_core::{ArchiveKind, Category, Detected, ErrorCode, Format, detect};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -36,7 +36,7 @@ pub struct ExtractOptions<'a> {
     pub raw_name: &'a OsStr,
     pub password: Option<&'a str>,
     /// Bytes that may be written before the disk drops below the free-space margin
-    /// (`khepri_core::space::write_limit`); `None` = unknown.
+    /// (`spindle_core::space::write_limit`); `None` = unknown.
     pub disk_limit: Option<u64>,
     /// Set when the job is cancelled: stop between entries/chunks, delete only the file being
     /// written, and fail with `cancelled` (finished files stay in `dest`).
@@ -563,7 +563,7 @@ fn zstd_options(level: u32) -> String {
     }
 }
 
-/// Fixture generator only: formats Khepri reads but never creates (tar, tar.bz2, tar.xz, iso).
+/// Fixture generator only: formats Spindle reads but never creates (tar, tar.bz2, tar.xz, iso).
 #[cfg(feature = "fixtures")]
 pub fn pack_for_fixtures(
     inputs: &[PathBuf],

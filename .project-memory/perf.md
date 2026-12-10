@@ -1,5 +1,5 @@
 # Performance (updated 2026-11-26)
-Benches: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase2|phase3|phase4`. Laptop on battery (`powersave`): warm up first.
+Benches: `cargo test --release -p spindle --test perf -- --ignored --nocapture phase2|phase3|phase4`. Laptop on battery (`powersave`): warm up first.
 
 ## Targets status (CLAUDE.md "Performance targets"; release builds)
 | Target | Fedora (2026-11-24) | Windows | Status |
@@ -18,7 +18,7 @@ Benches: `cargo test --release -p khepri --test perf -- --ignored --nocapture ph
 ## Phase 1 review (2026-11-21)
 Measured on the Fedora laptop (16 threads, on battery, `powersave`), release build. Options below were offered; 1A-7A applied (see "After the perf pass").
 
-## Startup (every CLI run, incl. menu `khepri targets`)
+## Startup (every CLI run, incl. menu `spindle targets`)
 - 90 ms, 59 MB RSS for `--version`; 291 shared libs. Plain Rust binary: ~0 ms, 2 MB.
 - dlopen cost: libavfilter 68 ms (267 libs), libavformat 47 ms (231), libvips 16 ms, libavcodec 13 ms, libarchive 1 ms.
 - System FFmpeg is fat (network protocols, Vulkan, every codec). libavfilter only used for audio `aformat`.
@@ -42,7 +42,7 @@ Measured on the Fedora laptop (16 threads, on battery, `powersave`), release bui
 ## Disk flush
 - 1 GB random write: 107 ms; + fsync at end 550 ms; progressive `sync_file_range` every 16 MB: 410 ms total.
 - btrfs here mounts `compress=zstd:1`: constant-byte benchmarks lie; use random data.
-- Remux 1 GB: khepri 1.27 s (0.71 s without fsync) vs ffmpeg -c copy 0.40-0.52 s (ffmpeg overlaps demux/mux threads).
+- Remux 1 GB: spindle 1.27 s (0.71 s without fsync) vs ffmpeg -c copy 0.40-0.52 s (ffmpeg overlaps demux/mux threads).
 
 ## After the perf pass (2026-11-21, options 1A 2A 3A 4A 5A 6A 7A applied; 4B scripted, not built yet)
 - Startup 90 -> 70 ms, 291 -> 266 libs (libavfilter gone). `targets --dump` 70 ms.
@@ -54,7 +54,7 @@ Measured on the Fedora laptop (16 threads, on battery, `powersave`), release bui
 - Next startup lever: minimal libvips for packaging. Menu target (<100 ms) already met.
 
 ## Phase 3 video encode (2026-11-24, Windows laptop, Intel Arc iGPU, 18 threads, release)
-Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase3` (30 s 1080p30 H.264 source, synthetic detail ~8 Mbps, `reencode` -> MP4 via `khepri --worker`).
+Bench: `cargo test --release -p spindle --test perf -- --ignored --nocapture phase3` (30 s 1080p30 H.264 source, synthetic detail ~8 Mbps, `reencode` -> MP4 via `spindle --worker`).
 - CPU OpenH264: 0.37x realtime with FFmpeg defaults (1 slice = 1 thread) -> 1.12x (10 s clip) / 1.58x (30 s) with `slices` = threads (min 4 MB rows each). Target >= 1x met.
 - GPU h264_qsv: 8.8x (30 s clip; 10 s clip only 3.4-4.1x: ~1.5-2 s fixed start-up per job = worker + QSV/D3D11 init). Target >= 4x met.
 - GPU parallel (pool size): 1 = 7.4x, 2 = 10.6x total, 3 = 11.0x total -> QSV pool stays 2 (3rd adds 3%). NVENC: see Fedora section.
@@ -70,12 +70,12 @@ Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phas
 
 ## Phase 4 sandbox (2026-11-26, Fedora, battery, `powersave`)
 - `phase4_sandboxed_photo_batch`: 100 x 12 MP noisy JPEG -> WebP via helper, release sandboxed 16.09 s (16 threads).
-- Debug on/off (`KHEPRI_SANDBOX_FORCE_MISSING=all`, debug-only): on 15.80 / 16.49 / 14.43 s vs off 14.31 / 14.46 / 14.35 s. 0-14%, noisy (sandboxed run always first). Rerun on AC.
+- Debug on/off (`SPINDLE_SANDBOX_FORCE_MISSING=all`, debug-only): on 15.80 / 16.49 / 14.43 s vs off 14.31 / 14.46 / 14.35 s. 0-14%, noisy (sandboxed run always first). Rerun on AC.
 - Per worker: Landlock+seccomp setup within noise (40 small jobs ~70-100 ms each either way); `--sandbox-check` 88 ms; cold enqueue incl. systemd scope 0.14 s debug.
 
 
 ## Phase 5 step 6: quality presets (2026-11-30, Windows laptop, Arc iGPU, 18 threads, release, on AC)
-Bench: `cargo test --release -p khepri --test perf -- --ignored --nocapture phase6` (`KHEPRI_BENCH_ONLY=avif,zst` filters cases). Through `khepri --worker`, sandboxed (own Spec: inputs, `.part`, scratch `TMPDIR`). Inputs: 12 MP grainy photo (fixture upscaled + noise), 5 min synthetic stereo WAV, 10 s synthetic 1080p30, 8 x 10 MB log-like text.
+Bench: `cargo test --release -p spindle --test perf -- --ignored --nocapture phase6` (`SPINDLE_BENCH_ONLY=avif,zst` filters cases). Through `spindle --worker`, sandboxed (own Spec: inputs, `.part`, scratch `TMPDIR`). Inputs: 12 MP grainy photo (fixture upscaled + noise), 5 min synthetic stereo WAV, 10 s synthetic 1080p30, 8 x 10 MB log-like text.
 Final values (user-approved 2026-11-30), time / size:
 | Case | Fast | Balanced | Smallest |
 |---|---|---|---|

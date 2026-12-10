@@ -1,4 +1,4 @@
-//! Malicious inputs, run in `khepri --worker` (`tests/fixtures/malicious/`): each must be refused with the
+//! Malicious inputs, run in `spindle --worker` (`tests/fixtures/malicious/`): each must be refused with the
 //! right code (or safely handled), write nothing outside the target, leave no partial output,
 //! and keep memory under a cap. Worker-sandbox checks (no exec/sockets/outside writes) come
 //! with phase 4; "helper survives" with phase 2.
@@ -147,14 +147,14 @@ fn malicious_inputs_are_handled() {
         ("truncated.7z", extract, corrupt),
         ("truncated.tar.gz", extract, corrupt),
     ];
-    assert!(!Path::new("/tmp/khepri-evil.txt").exists(), "leftover from an earlier run");
+    assert!(!Path::new("/tmp/spindle-evil.txt").exists(), "leftover from an earlier run");
     let mut failures = Vec::new();
     for (file, op, want) in &cases {
         if let Err(e) = check(file, op, *want) {
             failures.push(format!("{file}: {e}"));
         }
     }
-    assert!(!Path::new("/tmp/khepri-evil.txt").exists(), "absolute-path entry escaped");
+    assert!(!Path::new("/tmp/spindle-evil.txt").exists(), "absolute-path entry escaped");
     // Every malicious fixture must be covered here.
     let mut on_disk: Vec<String> = fs::read_dir(fixtures().join("malicious"))
         .unwrap()

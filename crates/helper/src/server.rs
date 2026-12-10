@@ -10,8 +10,8 @@ use crate::Helper;
 use crate::shared::Shared;
 use interprocess::local_socket::tokio::{Stream, prelude::*};
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
-use khepri_core::protocol::{ClientKind, ClientMsg, HelperMsg, PROTO_VERSION, from_line, to_line};
-use khepri_core::{Detected, Format};
+use spindle_core::protocol::{ClientKind, ClientMsg, HelperMsg, PROTO_VERSION, from_line, to_line};
+use spindle_core::{Detected, Format};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,7 +29,7 @@ pub struct ServerConfig {
 }
 
 pub(crate) fn name(endpoint: &Path) -> io::Result<interprocess::local_socket::Name<'static>> {
-    khepri_platform::ipc_name(endpoint).to_fs_name::<GenericFilePath>()
+    spindle_platform::ipc_name(endpoint).to_fs_name::<GenericFilePath>()
 }
 
 /// Bind the endpoint. `Ok(None)`: another helper already answers there.
@@ -71,7 +71,7 @@ pub async fn serve(helper: Helper, cfg: ServerConfig) -> io::Result<bool> {
                     if let Some(pid) = peer
                         && helper.is_worker(pid)
                     {
-                        eprintln!("khepri helper: refused a connection from worker process {pid}");
+                        eprintln!("spindle helper: refused a connection from worker process {pid}");
                         drop(conn);
                         continue;
                     }
@@ -79,7 +79,7 @@ pub async fn serve(helper: Helper, cfg: ServerConfig) -> io::Result<bool> {
                     let (h, subs) = (helper.clone(), subscribers.clone());
                     tokio::spawn(async move { connection(conn, h, subs).await });
                 }
-                Err(e) => eprintln!("khepri helper: accept: {e}"),
+                Err(e) => eprintln!("spindle helper: accept: {e}"),
             },
             _ = tick.tick() => {
                 if helper.active() > 0 || subscribers.load(Ordering::Relaxed) > 0 {
@@ -212,9 +212,9 @@ async fn connection(conn: Stream, helper: Helper, subscribers: Arc<AtomicUsize>)
             ClientMsg::Status => reply(&HelperMsg::Status { jobs: helper.status() }),
             ClientMsg::ClearHistory => reply(&HelperMsg::HistoryCleared { count: helper.clear_history() }),
             ClientMsg::ReloadSettings => {
-                let (settings, problem) = khepri_platform::load_settings();
+                let (settings, problem) = spindle_platform::load_settings();
                 if let Some(p) = &problem {
-                    eprintln!("khepri helper: settings ignored ({p})");
+                    eprintln!("spindle helper: settings ignored ({p})");
                 }
                 helper.apply_settings(&settings);
                 reply(&HelperMsg::SettingsReloaded { problem });

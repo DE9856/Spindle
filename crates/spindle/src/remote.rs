@@ -8,9 +8,9 @@
 
 use crate::jobs::{Done, Failure};
 use crate::report::{Reporter, emit};
-use khepri_core::ErrorCode;
-use khepri_core::protocol::{ClientKind, ClientMsg, HelperMsg, JobId, JobSpec};
-use khepri_helper::client::Client;
+use spindle_core::ErrorCode;
+use spindle_core::protocol::{ClientKind, ClientMsg, HelperMsg, JobId, JobSpec};
+use spindle_helper::client::Client;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -21,7 +21,7 @@ fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 }
 
 fn exit_err(e: impl std::fmt::Display) -> ExitCode {
-    eprintln!("khepri: {e}");
+    eprintln!("spindle: {e}");
     ExitCode::FAILURE
 }
 
@@ -39,7 +39,7 @@ fn display(p: &Path) -> PathBuf {
 }
 
 async fn connect(start: bool, kind: ClientKind) -> std::io::Result<Client> {
-    let endpoint = khepri_platform::ipc_endpoint()?;
+    let endpoint = spindle_platform::ipc_endpoint()?;
     if start {
         let exe = std::env::current_exe()?;
         Client::connect_or_start(&endpoint, &exe, kind).await
@@ -55,7 +55,7 @@ pub enum Mode {
     Wait,
     /// CLI, returning once queued (`--no-wait`). Silent: no notifications either.
     NoWait,
-    /// `khepri enqueue` from a file-manager menu: returns once queued; the helper notifies.
+    /// `spindle enqueue` from a file-manager menu: returns once queued; the helper notifies.
     Menu,
 }
 
@@ -73,7 +73,7 @@ pub fn run(rep: Reporter, specs: Vec<JobSpec>, labels: Vec<PathBuf>, mode: Mode)
     // From a menu nobody reads stderr: say it in a notification too.
     let exit_err = |e: &dyn std::fmt::Display| {
         if mode == Mode::Menu {
-            let n = khepri_core::notice::not_queued(&e.to_string());
+            let n = spindle_core::notice::not_queued(&e.to_string());
             crate::helper::notify_config().send(n, true);
         }
         exit_err(e)
@@ -173,7 +173,7 @@ pub fn run(rep: Reporter, specs: Vec<JobSpec>, labels: Vec<PathBuf>, mode: Mode)
                         return ExitCode::from(130);
                     }
                     cancelling = true;
-                    eprintln!("khepri: cancelling {} job(s)... (Ctrl+C again to leave them running)", left.len());
+                    eprintln!("spindle: cancelling {} job(s)... (Ctrl+C again to leave them running)", left.len());
                     for id in left.keys() {
                         let _ = c.send(&ClientMsg::Cancel { job_id: Some(*id), all: false }).await;
                     }
@@ -190,7 +190,7 @@ pub fn run(rep: Reporter, specs: Vec<JobSpec>, labels: Vec<PathBuf>, mode: Mode)
     })
 }
 
-/// `khepri status`: jobs queued or running in the helper (doesn't start one).
+/// `spindle status`: jobs queued or running in the helper (doesn't start one).
 pub fn status(rep: Reporter) -> ExitCode {
     let rt = match runtime() {
         Ok(rt) => rt,
@@ -238,7 +238,7 @@ pub fn status(rep: Reporter) -> ExitCode {
     })
 }
 
-/// `khepri cancel <id> | --all`.
+/// `spindle cancel <id> | --all`.
 pub fn cancel(rep: Reporter, id: Option<JobId>, all: bool) -> ExitCode {
     let rt = match runtime() {
         Ok(rt) => rt,

@@ -3,11 +3,11 @@
 
 use crate::readahead::ReadAhead;
 use crate::{EngineError, Input, Output, TrackedOutput, WriteErrors};
-use khepri_core::{ErrorCode, Format};
 use rsmpeg::avformat::{AVFormatContextOutput, AVIOContextContainer, AVIOContextCustom};
 use rsmpeg::avutil::AVMem;
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
+use spindle_core::{ErrorCode, Format};
 use std::ffi::CStr;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex};
@@ -36,7 +36,7 @@ pub fn ffmpeg_license() -> String {
 }
 
 /// Once per process: FFmpeg logs only errors (warnings about damaged packets would flood
-/// stderr). Routing into Khepri's own log comes with the helper.
+/// stderr). Routing into Spindle's own log comes with the helper.
 pub(crate) fn init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     // SAFETY: sets a global integer.

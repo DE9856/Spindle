@@ -1,7 +1,7 @@
 //! Printing job results: one human line per file, or protocol NDJSON with `--json`.
 
 use crate::jobs::{Done, Failure};
-use khepri_core::protocol::{HelperMsg, JobId, JobState, to_line};
+use spindle_core::protocol::{HelperMsg, JobId, JobState, to_line};
 use std::io::Write;
 use std::path::Path;
 

@@ -2,8 +2,8 @@
 //! writer; clearing goes through it), turned into display rows. No Slint here: unit-tested.
 
 use crate::jobs;
-use khepri_core::ErrorCode;
-use khepri_helper::history::{Filter, History, Row};
+use spindle_core::ErrorCode;
+use spindle_helper::history::{Filter, History, Row};
 use std::path::{Path, PathBuf};
 
 /// Rows loaded per "Show more".
@@ -21,7 +21,7 @@ pub struct Entry {
     pub outcome: String,
     pub failed: bool,
     pub output: Option<PathBuf>,
-    /// Open with the default app: only conversions (a format Khepri wrote) and folders,
+    /// Open with the default app: only conversions (a format Spindle wrote) and folders,
     /// never a file hoisted out of an archive (it could be a program).
     pub can_open: bool,
     /// Hover text: full input and output paths (`jobs::tip`).
@@ -167,7 +167,7 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use khepri_core::protocol::{HelperMsg, JobId, JobSpec, Op};
+    use spindle_core::protocol::{HelperMsg, JobId, JobSpec, Op};
 
     fn spec(op: Op, inputs: &[&str], target: Option<&str>) -> JobSpec {
         JobSpec {

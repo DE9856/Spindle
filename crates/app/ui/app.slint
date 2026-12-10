@@ -1,4 +1,4 @@
-// Khepri desktop app (CLAUDE.md "Desktop app (Slint)").
+// Spindle desktop app (CLAUDE.md "Desktop app (Slint)").
 import { Button, ListView, Palette, AboutSlint, ScrollView, ProgressIndicator, ComboBox, CheckBox, LineEdit, SpinBox, GroupBox } from "std-widgets.slint";
 
 // The Settings screen's values (app `settings.rs` Form; ints in the units shown).
@@ -266,7 +266,7 @@ component AboutList inherits GroupBox {
     }
 }
 
-// About: version, engines + licences, GPU encoders, worker sandbox (same as `khepri info`),
+// About: version, engines + licences, GPU encoders, worker sandbox (same as `spindle info`),
 // Office engine, Slint attribution (required by its royalty-free licence).
 component AboutPage inherits ScrollView {
     in property <string> version;
@@ -281,7 +281,7 @@ component AboutPage inherits ScrollView {
         padding: 20px;
         spacing: 14px;
         alignment: start;
-        Text { text: "Khepri " + version; font-size: 22px; font-weight: 600; }
+        Text { text: "Spindle " + version; font-size: 22px; font-weight: 600; }
         Text { text: "Local file converter and archive tool. Your files never leave this computer: no uploads, no telemetry."; wrap: word-wrap; }
         HorizontalLayout {
             spacing: 8px;
@@ -302,7 +302,7 @@ component AboutPage inherits ScrollView {
         AboutList { title: "Documents"; rows: office; }
         AboutList { title: "Libraries and licences"; rows: libraries; }
         Text {
-            text: "LGPL libraries ship as separate files next to Khepri: you can replace them with your own builds. Their sources are at the addresses above.";
+            text: "LGPL libraries ship as separate files next to Spindle: you can replace them with your own builds. Their sources are at the addresses above.";
             wrap: word-wrap;
             font-size: 11px;
             color: Palette.foreground.transparentize(0.45);
@@ -392,12 +392,12 @@ component SettingsPage inherits Rectangle {
             GroupBox {
                 title: "Right-click menu";
                 SettingRow {
-                    label: "Show Khepri in " + root.menu-name;
+                    label: "Show Spindle in " + root.menu-name;
                     note: root.menu-busy ? "Working…" : root.menu-status;
                     menu-box := CheckBox {
                         checked: root.menu-installed;
                         enabled: !root.menu-busy;
-                        accessible-label: "Show Khepri in " + root.menu-name;
+                        accessible-label: "Show Spindle in " + root.menu-name;
                         // A click breaks the `checked` binding: show the real state again (a
                         // failed install must not stay ticked); `changed` below follows it.
                         toggled => {
@@ -735,7 +735,7 @@ component Dialog inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Khepri";
+    title: "Spindle";
     preferred-width: 920px;
     preferred-height: 620px;
     min-width: 600px;
@@ -817,7 +817,7 @@ export component AppWindow inherits Window {
                 alignment: start;
                 HorizontalLayout {
                     padding-left: 14px;
-                    Text { text: "Khepri"; font-size: 18px; font-weight: 700; height: 44px; vertical-alignment: center; }
+                    Text { text: "Spindle"; font-size: 18px; font-weight: 700; height: 44px; vertical-alignment: center; }
                 }
                 NavItem { label: "Convert"; selected: page == 0; clicked => { page = 0; } }
                 NavItem { label: "Queue"; selected: page == 1; clicked => { page = 1; } }

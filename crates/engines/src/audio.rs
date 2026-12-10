@@ -14,13 +14,13 @@
 pub use crate::ff::ffmpeg_license;
 use crate::ff::{demuxer, err, init, input_io, open_output, require_streams};
 use crate::{EngineError, Input, Options, Outcome, Output, Progress, WriteErrors};
-use khepri_core::{Detected, ErrorCode, Format};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVPacket};
 use rsmpeg::avformat::{AVFormatContextInput, AVFormatContextOutput, AVIOContextContainer, AVInputFormat};
 use rsmpeg::avutil::{AVAudioFifo, AVChannelLayout, AVDictionary, AVFrame, ra};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 use rsmpeg::swresample::SwrContext;
+use spindle_core::{Detected, ErrorCode, Format};
 use std::ffi::CStr;
 use std::io::SeekFrom;
 

@@ -19,15 +19,15 @@ impl Session {
     fn new(extra: &[(&str, &str)]) -> Session {
         let dir = tempfile::tempdir().unwrap();
         let mut env = vec![
-            ("KHEPRI_SOCKET".to_owned(), dir.path().join("k.sock").to_string_lossy().into_owned()),
-            ("KHEPRI_STATE_DIR".to_owned(), dir.path().join("state").to_string_lossy().into_owned()),
-            ("KHEPRI_IDLE_MS".to_owned(), "500".to_owned()),
+            ("SPINDLE_SOCKET".to_owned(), dir.path().join("k.sock").to_string_lossy().into_owned()),
+            ("SPINDLE_STATE_DIR".to_owned(), dir.path().join("state").to_string_lossy().into_owned()),
+            ("SPINDLE_IDLE_MS".to_owned(), "500".to_owned()),
         ];
         env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         Session { dir, work: tempfile::tempdir().unwrap(), env }
     }
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_khepri"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_spindle"));
         c.current_dir(self.work.path())
             .args(args)
             .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
@@ -42,7 +42,7 @@ impl Session {
         name
     }
     /// Wait for the helper to exit (idle) so the temp dirs can go.
-    /// Asks `khepri status` (works on both OSes: a Windows pipe has no file to poll).
+    /// Asks `spindle status` (works on both OSes: a Windows pipe has no file to poll).
     fn wait_idle(&self) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline && !text(&self.run(&["status"])).0.contains("helper not running") {
@@ -51,7 +51,7 @@ impl Session {
     }
     /// Start the helper now (a job-less `--helper` launch), so timings exclude cold start.
     fn warm(&self) {
-        // It exits by itself when idle (KHEPRI_IDLE_MS); reap it then.
+        // It exits by itself when idle (SPINDLE_IDLE_MS); reap it then.
         let mut helper = self.cmd(&["--helper"]).spawn().unwrap();
         std::thread::spawn(move || helper.wait());
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -82,7 +82,7 @@ fn convert_prints_relative_paths_and_exit_codes() {
 
 #[test]
 fn enqueue_returns_at_once_then_status_and_cancel() {
-    let s = Session::new(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let s = Session::new(&[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     let png = s.copy("images/photo.png");
     // What's checked is not waiting for the job; a cold helper start under a loaded test run
     // can alone take > 1 s on Windows (measured ~200 ms when idle).
@@ -114,7 +114,7 @@ fn enqueue_returns_at_once_then_status_and_cancel() {
 #[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_our_jobs_and_exits_130() {
-    let s = Session::new(&[("KHEPRI_WORKER_TEST", "slow"), ("KHEPRI_HEARTBEAT_MS", "200")]);
+    let s = Session::new(&[("SPINDLE_WORKER_TEST", "slow"), ("SPINDLE_HEARTBEAT_MS", "200")]);
     let png = s.copy("images/photo.png");
     let child =
         s.cmd(&["convert", "--to", "jpg", &png]).stderr(std::process::Stdio::piped()).spawn().unwrap();
@@ -134,11 +134,11 @@ fn ctrl_c_cancels_our_jobs_and_exits_130() {
     s.wait_idle();
 }
 
-/// `khepri info` without files: GPU probe in a child process, cached in `<state>/gpu.json`.
+/// `spindle info` without files: GPU probe in a child process, cached in `<state>/gpu.json`.
 /// CI has no GPU, so this checks the report and the cache, not which encoders work.
 #[test]
 fn info_reports_gpu_encoders_and_caches_them() {
-    use khepri_core::gpu::{CANDIDATES, GpuReport};
+    use spindle_core::gpu::{CANDIDATES, GpuReport};
     let s = Session::new(&[]);
     let probe = |args: &[&str]| -> GpuReport {
         let o = s.run(args);
@@ -160,11 +160,11 @@ fn info_reports_gpu_encoders_and_caches_them() {
     assert!(!s.run(&["info", "--reprobe", "x.png"]).status.success(), "--reprobe takes no files");
 }
 
-/// `khepri info` lists the worker sandbox layers, checked live. Debug builds can force layers
-/// missing (`KHEPRI_SANDBOX_FORCE_MISSING`): info says so, and jobs still run.
+/// `spindle info` lists the worker sandbox layers, checked live. Debug builds can force layers
+/// missing (`SPINDLE_SANDBOX_FORCE_MISSING`): info says so, and jobs still run.
 #[test]
 fn info_reports_sandbox_layers_and_jobs_run_without_them() {
-    use khepri_core::sandbox::Layer;
+    use spindle_core::sandbox::Layer;
     let layers = |s: &Session| -> Vec<Layer> {
         let o = s.run(&["--json", "info"]);
         assert!(o.status.success(), "{:?}", text(&o));
@@ -182,7 +182,7 @@ fn info_reports_sandbox_layers_and_jobs_run_without_them() {
     let human = text(&s.run(&["info"])).0;
     assert!(human.contains("Worker sandbox"), "{human}");
 
-    let s = Session::new(&[("KHEPRI_SANDBOX_FORCE_MISSING", "all")]);
+    let s = Session::new(&[("SPINDLE_SANDBOX_FORCE_MISSING", "all")]);
     for l in layers(&s) {
         assert!(!l.active, "{l:?}");
     }
@@ -293,7 +293,7 @@ fn settings_file_and_downloads_fallback() {
     assert!(s.run(&["convert", "--to", "jpg", "--contents", "image", "P"]).status.success());
     assert!(w.join("P (JPG)/sub/a.jpg").exists());
 
-    // A read-only source folder: outputs go to Downloads/Khepri, and the notice says so.
+    // A read-only source folder: outputs go to Downloads/Spindle, and the notice says so.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -306,7 +306,7 @@ fn settings_file_and_downloads_fallback() {
         } else {
             let o = s.run(&["convert", "--to", "webp", "ro/photo.png"]);
             assert!(o.status.success(), "{}", text(&o).1);
-            assert!(state.join("Downloads/Khepri/photo.webp").exists(), "{}", text(&o).0);
+            assert!(state.join("Downloads/Spindle/photo.webp").exists(), "{}", text(&o).0);
             assert!(s.run(&["enqueue", "--to", "bmp", "ro/photo.png"]).status.success());
             let log = state.join("notifications.jsonl");
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -316,7 +316,7 @@ fn settings_file_and_downloads_fallback() {
             }
             let n = std::fs::read_to_string(&log).unwrap();
             assert!(
-                n.contains("Saved photo.bmp in Downloads/Khepri (the original folder is read-only)"),
+                n.contains("Saved photo.bmp in Downloads/Spindle (the original folder is read-only)"),
                 "{n}"
             );
         }

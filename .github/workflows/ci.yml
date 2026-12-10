@@ -60,14 +60,14 @@ jobs:
         run: cargo fmt --all --check
 
       - name: clippy
-        run: cargo clippy --workspace --all-targets --exclude khepri-fixtures -- -D warnings
+        run: cargo clippy --workspace --all-targets --exclude spindle-fixtures -- -D warnings
 
       - name: test
         env:
-          KHEPRI_REQUIRE_LGPL_FFMPEG: "1"
+          SPINDLE_REQUIRE_LGPL_FFMPEG: "1"
         # The fixture generator needs the system FFmpeg's encoders; it is a dev tool and is not
         # built or tested here (fixtures are committed).
-        run: cargo test --workspace --exclude khepri-fixtures --no-fail-fast
+        run: cargo test --workspace --exclude spindle-fixtures --no-fail-fast
 
       - uses: taiki-e/install-action@v2
         with:
@@ -94,11 +94,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: clippy (core, platform, helper, app)
-        run: cargo clippy -p khepri-core -p khepri-platform -p khepri-helper -p khepri-app --all-targets -- -D warnings
+        run: cargo clippy -p spindle-core -p spindle-platform -p spindle-helper -p spindle-app --all-targets -- -D warnings
 
       # The app's screen tests run headless (Slint testing backend): no display needed.
       - name: test (core, platform, helper, app)
-        run: cargo test -p khepri-core -p khepri-platform -p khepri-helper -p khepri-app
+        run: cargo test -p spindle-core -p spindle-platform -p spindle-helper -p spindle-app
 
   windows-full:
     runs-on: windows-latest
@@ -164,7 +164,7 @@ jobs:
         shell: msys2 {0}
         run: |
           V=$(cygpath -m "C:/vcpkg/installed/$VCPKG_TRIPLET")
-          export KHEPRI_MSVC=1 PKG_CONFIG_PATH="$(cygpath -u "$V")/lib/pkgconfig"
+          export SPINDLE_MSVC=1 PKG_CONFIG_PATH="$(cygpath -u "$V")/lib/pkgconfig"
           export CONFIGURE_EXTRA="--extra-cflags=-I$V/include --extra-ldflags=-LIBPATH:$V/lib"
           scripts/build-ffmpeg
 
@@ -177,7 +177,7 @@ jobs:
 
       - name: build + test
         env:
-          KHEPRI_REQUIRE_LGPL_FFMPEG: "1"
+          SPINDLE_REQUIRE_LGPL_FFMPEG: "1"
           FFMPEG_LINK_MODE: dynamic
           LIBARCHIVE_LIB_DIR: C:\vcpkg\installed\x64-windows\lib
         shell: pwsh
@@ -187,7 +187,7 @@ jobs:
           # MSVC-generated bindings (third_party/ffmpeg/README.md); overrides .cargo/config.toml.
           $env:FFMPEG_BINDING_PATH = "$PWD\third_party\ffmpeg\binding-ffmpeg-8.1-msvc.rs"
           $env:RUSTFLAGS = "-L native=C:\vips\lib"
-          # No rpath on Windows: DLLs are found through PATH here, next to khepri.exe in the MSI.
+          # No rpath on Windows: DLLs are found through PATH here, next to spindle.exe in the MSI.
           $env:PATH = "$ff\bin;C:\vips\bin;C:\vcpkg\installed\x64-windows\bin;$env:PATH"
-          cargo build --workspace --exclude khepri-fixtures
-          cargo test --workspace --exclude khepri-fixtures --no-fail-fast
+          cargo build --workspace --exclude spindle-fixtures
+          cargo test --workspace --exclude spindle-fixtures --no-fail-fast

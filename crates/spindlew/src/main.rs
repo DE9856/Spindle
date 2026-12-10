@@ -1,8 +1,8 @@
-//! `khepriw.exe`: what Explorer's menu entries run. `khepri.exe` is a console program (so the
+//! `spindlew.exe`: what Explorer's menu entries run. `spindle.exe` is a console program (so the
 //! CLI prints to its terminal), and Windows opens a console window for every console program
-//! Explorer starts. This stub is a GUI-subsystem program: it starts `khepri.exe` from its own
+//! Explorer starts. This stub is a GUI-subsystem program: it starts `spindle.exe` from its own
 //! folder with the same arguments and no window, waits, and passes on the exit code.
-//! No logic here: errors become notifications inside `khepri enqueue` itself.
+//! No logic here: errors become notifications inside `spindle enqueue` itself.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::process::ExitCode;
@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let Ok(exe) = std::env::current_exe() else { return ExitCode::FAILURE };
-    let status = Command::new(exe.with_file_name("khepri.exe"))
+    let status = Command::new(exe.with_file_name("spindle.exe"))
         .args(std::env::args_os().skip(1))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -29,6 +29,6 @@ fn main() -> ExitCode {
 
 #[cfg(not(windows))]
 fn main() -> ExitCode {
-    eprintln!("khepriw is the Windows menu launcher; run khepri instead");
+    eprintln!("spindlew is the Windows menu launcher; run spindle instead");
     ExitCode::from(2)
 }

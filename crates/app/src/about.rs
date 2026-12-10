@@ -1,8 +1,8 @@
 //! The About screen's rows (no Slint: unit-tested): libraries + licences, GPU encoders,
-//! sandbox layers, Office engine. Same data as `khepri info --json` (`helper::gpu::machine_info`).
+//! sandbox layers, Office engine. Same data as `spindle info --json` (`helper::gpu::machine_info`).
 
-use khepri_core::versions::Library;
-use khepri_helper::gpu::MachineInfo;
+use spindle_core::versions::Library;
+use spindle_helper::gpu::MachineInfo;
 
 /// One line: a name, its state, and a detail (licence, reason, source link).
 #[derive(Debug, Clone, PartialEq)]
@@ -68,7 +68,7 @@ fn reason(detail: &str) -> &str {
     detail.split('`').nth(1).filter(|r| !r.trim().is_empty()).unwrap_or(detail)
 }
 
-/// Worker sandbox layers, as `khepri info` shows them.
+/// Worker sandbox layers, as `spindle info` shows them.
 pub fn sandbox(info: &MachineInfo) -> Vec<Row> {
     info.sandbox
         .iter()
@@ -94,8 +94,8 @@ pub fn office() -> Row {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use khepri_core::gpu::{EncoderProbe, GpuApi, GpuReport, VideoCodec};
-    use khepri_core::sandbox::Layer;
+    use spindle_core::gpu::{EncoderProbe, GpuApi, GpuReport, VideoCodec};
+    use spindle_core::sandbox::Layer;
 
     fn info(encoders: Vec<EncoderProbe>, error: Option<&str>) -> MachineInfo {
         MachineInfo {
@@ -162,9 +162,9 @@ mod tests {
         assert_eq!(reason("odd `` quotes"), "odd `` quotes");
     }
 
-    /// The About screen shows what `khepri info --json` reports (same function, same JSON).
+    /// The About screen shows what `spindle info --json` reports (same function, same JSON).
     #[test]
-    fn machine_info_round_trips_like_khepri_info() {
+    fn machine_info_round_trips_like_spindle_info() {
         let i = info(vec![probe("h264_qsv", true)], None);
         let json = serde_json::to_value(&i).unwrap();
         assert!(json.get("gpu").is_some() && json.get("sandbox").is_some());

@@ -11,11 +11,11 @@
 //! A denylist, not an allowlist: GPU drivers make ioctl-heavy calls an allowlist would keep
 //! breaking. Each layer reports whether it is active; a missing one never stops the job.
 
-use khepri_core::sandbox::Spec;
 use landlock::{
     ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, RestrictSelfAttr, Ruleset, RulesetAttr,
     RulesetCreatedAttr, RulesetStatus, Scope, path_beneath_rules,
 };
+use spindle_core::sandbox::Spec;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

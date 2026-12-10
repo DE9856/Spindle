@@ -2,7 +2,7 @@
 //! app keeps the loaded `Settings` and only changes what the screen shows, so fields it
 //! doesn't show survive; `platform::save_settings` keeps keys this version doesn't know.
 
-use khepri_core::settings::{OutputRule, Quality, Settings};
+use spindle_core::settings::{OutputRule, Quality, Settings};
 
 /// Same (decimal) GB as `core::safety`'s caps.
 const GB: u64 = 1_000_000_000;
@@ -29,7 +29,7 @@ pub struct Form {
 
 pub const OUTPUT_RULES: [(OutputRule, &str); 3] = [
     (OutputRule::NextToSource, "Next to the original"),
-    (OutputRule::Downloads, "Downloads/Khepri"),
+    (OutputRule::Downloads, "Downloads/Spindle"),
     (OutputRule::Folder, "A folder I choose"),
 ];
 
@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn edits_apply_and_hidden_fields_stay() {
         let base = Settings {
-            extraction: khepri_core::safety::Caps { ratio_floor_bytes: 7, ..Default::default() },
+            extraction: spindle_core::safety::Caps { ratio_floor_bytes: 7, ..Default::default() },
             ..Settings::default()
         };
         let mut f = form(&base, RAM_16G);

@@ -1,4 +1,4 @@
-//! Khepri core: job model, protocol, format detection, target matrix, path rules and
+//! Spindle core: job model, protocol, format detection, target matrix, path rules and
 //! archive safety checks. Pure Rust, no OS-specific code, no I/O.
 
 pub mod error;

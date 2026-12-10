@@ -1,14 +1,14 @@
-//! File-manager menus (`khepri menu install|uninstall`). GNOME Files: a nautilus-python
-//! extension in `$XDG_DATA_HOME/nautilus-python/extensions/` with the khepri path written in,
+//! File-manager menus (`spindle menu install|uninstall`). GNOME Files: a nautilus-python
+//! extension in `$XDG_DATA_HOME/nautilus-python/extensions/` with the spindle path written in,
 //! plus a warm copy of the `targets --dump` cache so the first right-click is instant.
 //! Windows: static verbs in `HKCU\Software\Classes` (`explorer.rs`), recorded in
-//! `HKCU\Software\Khepri` so uninstall removes exactly what install wrote.
+//! `HKCU\Software\Spindle` so uninstall removes exactly what install wrote.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
-const EXTENSION: &str = include_str!("../../../integrations/nautilus/khepri_menu.py");
+const EXTENSION: &str = include_str!("../../../integrations/nautilus/spindle_menu.py");
 
 /// What `install` did, for the CLI to report.
 #[derive(Debug)]
@@ -30,16 +30,16 @@ fn xdg(var: &str, fallback: &str) -> io::Result<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn extension_path() -> io::Result<PathBuf> {
-    Ok(xdg("XDG_DATA_HOME", ".local/share")?.join("nautilus-python/extensions/khepri_menu.py"))
+    Ok(xdg("XDG_DATA_HOME", ".local/share")?.join("nautilus-python/extensions/spindle_menu.py"))
 }
 
-/// Must match `_cache_path` in `khepri_menu.py`.
+/// Must match `_cache_path` in `spindle_menu.py`.
 #[cfg(target_os = "linux")]
 fn cache_path() -> io::Result<PathBuf> {
-    Ok(xdg("XDG_CACHE_HOME", ".cache")?.join("khepri/menu-targets.json"))
+    Ok(xdg("XDG_CACHE_HOME", ".cache")?.join("spindle/menu-targets.json"))
 }
 
-/// `[size, mtime_ns]` of the binary; must match `_stamp` in `khepri_menu.py`.
+/// `[size, mtime_ns]` of the binary; must match `_stamp` in `spindle_menu.py`.
 #[cfg(target_os = "linux")]
 fn stamp(exe: &Path) -> io::Result<[u128; 2]> {
     let m = std::fs::metadata(exe)?;
@@ -57,16 +57,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// Install the menu for `exe` (an absolute path). `dump` is `khepri targets --dump`.
+/// Install the menu for `exe` (an absolute path). `dump` is `spindle targets --dump`.
 pub fn install(exe: &Path, dump: &str) -> io::Result<Installed> {
     #[cfg(target_os = "linux")]
     {
         let exe_str = exe
             .to_str()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "khepri's path is not UTF-8"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "spindle's path is not UTF-8"))?;
         // A JSON string is a valid Python string literal.
         let literal = serde_json::to_string(exe_str).map_err(io::Error::other)?;
-        let source = EXTENSION.replace("\"@KHEPRI_EXE@\"", &literal);
+        let source = EXTENSION.replace("\"@SPINDLE_EXE@\"", &literal);
         let ext = extension_path()?;
         write_atomic(&ext, source.as_bytes())?;
         let dump: serde_json::Value = serde_json::from_str(dump).map_err(io::Error::other)?;
@@ -91,7 +91,7 @@ pub fn install(exe: &Path, dump: &str) -> io::Result<Installed> {
         use crate::explorer::{RECORD_KEY, RECORD_VALUE, layout};
         use crate::os::registry;
         let exe_str = exe.to_str().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "khepri's path is not valid Unicode")
+            io::Error::new(io::ErrorKind::InvalidInput, "spindle's path is not valid Unicode")
         })?;
         // `canonicalize` gives `\\?\C:\...`: Explorer commands want the plain form.
         let plain;
@@ -142,10 +142,10 @@ fn remove_recorded() -> io::Result<Vec<PathBuf>> {
 }
 
 /// The program menu entries run: this executable, or on Windows the GUI-subsystem launcher
-/// `khepriw.exe` next to it when present (no console window flashing on every click).
+/// `spindlew.exe` next to it when present (no console window flashing on every click).
 pub fn menu_exe() -> io::Result<PathBuf> {
     let exe = crate::own_exe()?.canonicalize()?;
-    Ok(match exe.with_file_name("khepriw.exe") {
+    Ok(match exe.with_file_name("spindlew.exe") {
         w if cfg!(windows) && w.is_file() => w,
         _ => exe,
     })

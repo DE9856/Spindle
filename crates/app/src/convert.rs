@@ -6,12 +6,12 @@
 //! `targets{path}`: the app never opens user files (Hard rules). The worker still detects by
 //! content and fails a file whose name lies.
 
-use khepri_core::matrix::can_extract;
-use khepri_core::protocol::{JobSpec, Op, WirePath};
-use khepri_core::{Category, Detected, Format};
+use spindle_core::matrix::can_extract;
+use spindle_core::protocol::{JobSpec, Op, WirePath};
+use spindle_core::{Category, Detected, Format};
 use std::path::{Path, PathBuf};
 
-/// Conversion targets this build produces for `d` (`khepri`'s `offered`: matrix pairs with an
+/// Conversion targets this build produces for `d` (`spindle`'s `offered`: matrix pairs with an
 /// engine), passed in because the app crate doesn't link the engines.
 pub type Offer = fn(Detected) -> Vec<Format>;
 
@@ -44,7 +44,7 @@ pub struct Contents {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
-    /// `format` from the name; `actions` empty = nothing Khepri can do with it.
+    /// `format` from the name; `actions` empty = nothing Spindle can do with it.
     File {
         format: Option<Format>,
         actions: Vec<Action>,
@@ -314,7 +314,7 @@ impl List {
     }
 
     fn file_kind(&self, p: &Path) -> Kind {
-        let format = khepri_helper::ext_format(p);
+        let format = spindle_helper::ext_format(p);
         let mut actions = Vec::new();
         if let Some(f) = format {
             // Animated GIF/WebP can't be told from the name: offer the video targets too,
@@ -417,11 +417,11 @@ pub fn with_password(mut spec: JobSpec, password: &str) -> JobSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use khepri_core::Capabilities;
+    use spindle_core::Capabilities;
 
     /// Every matrix pair, as if every engine were built.
     fn all(d: Detected) -> Vec<Format> {
-        khepri_core::convert_targets(d, Capabilities { office: false })
+        spindle_core::convert_targets(d, Capabilities { office: false })
     }
 
     fn list_with(paths: &[&Path]) -> List {

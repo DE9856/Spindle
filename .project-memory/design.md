@@ -1,10 +1,10 @@
 # Design rationale (updated 2026-11-24)
-Source: `docs/Khepri — Design Doc.pdf` (2026-11-20). Only what `CLAUDE.md` doesn't already say.
+Source: `docs/Spindle — Design Doc.pdf` (2026-11-20). Only what `CLAUDE.md` doesn't already say.
 
 ## Goals / non-goals (v1)
 - Goals: 2 frontends 1 engine; self-contained (no "install FFmpeg first"); one Rust codebase (~90% shared); fastest path (remux > GPU > fast settings); safe by default; nothing resident (helper on demand).
 - Non-goals: Win11 top-level menu, web UI, macOS, file managers other than Nautilus, full editor / multi-step recipes, local AI, PDF -> editable DOCX (deferred, not ruled out).
-- Name: Khepri = Egyptian scarab god of transformation.
+- Name: Spindle = Egyptian scarab god of transformation.
 
 ## Stack choices + why
 - Rust: single fast binary, memory-safe parsing of untrusted files, good C bindings.
@@ -36,7 +36,7 @@ Source: `docs/Khepri — Design Doc.pdf` (2026-11-20). Only what `CLAUDE.md` doe
 ## Release checklist (moved from MEMORY.md 2026-11-24)
 - Own code `MIT OR Apache-2.0`: set `license` in every crate, add LICENSE-MIT + LICENSE-APACHE.
 - Before making the repo public: add `.project-memory/` to `.gitignore` and `git rm -r --cached` it.
-- Minor open items (moved from MEMORY.md 2026-11-24): idle RSS 31 MB vs 30 target; real `.heic` fixture; repo name; rare `.part` leak in cancel tests under load; Defender exclusion for `.khepri-target`?
+- Minor open items (moved from MEMORY.md 2026-11-24): idle RSS 31 MB vs 30 target; real `.heic` fixture; repo name; rare `.part` leak in cancel tests under load; Defender exclusion for `.spindle-target`?
 - Read `docs/*.pdf` with `pdftotext -layout` (moved from MEMORY.md 2026-11-24).
 - Open (2026-11-24): AVI target loses phone rotation (no flag in AVI); bake it in with a transpose re-encode? Rare; deferred.
 - AVI encodes use no B-frames (AVI has no pts; reorder delay became empty audio chunks + longer length with NVENC). (2026-11-24)

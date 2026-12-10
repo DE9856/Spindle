@@ -18,7 +18,6 @@ use crate::ff::{demuxer, err, init, input_io, open_output, require_streams};
 use crate::gpu::HwFrames;
 use crate::{EngineError, Input, Options, Outcome, Output, Progress, WriteErrors};
 use crate::{audio, quality};
-use khepri_core::{Detected, ErrorCode, Format};
 use rsmpeg::avcodec::{
     AVBSFContext, AVBSFContextUninit, AVBitStreamFilter, AVCodec, AVCodecContext, AVCodecParameters, AVPacket,
 };
@@ -27,6 +26,7 @@ use rsmpeg::avutil::{AVDictionary, AVFrame, ra};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 use rsmpeg::swscale::SwsContext;
+use spindle_core::{Detected, ErrorCode, Format};
 use std::ffi::CStr;
 use std::io::Cursor;
 
@@ -125,7 +125,7 @@ fn gpu_encoder(name: &str) -> Option<VideoEnc> {
 /// Can `target` hold what GPU encoder `name` makes? WebM: AV1 only; AVI: H.264 only
 /// (players); MP4/MKV/MOV: H.264, HEVC, AV1.
 fn gpu_fits(name: &str, target: Format) -> bool {
-    use khepri_core::gpu::{CANDIDATES, VideoCodec};
+    use spindle_core::gpu::{CANDIDATES, VideoCodec};
     let Some(&(_, codec, _)) = CANDIDATES.iter().find(|c| c.0 == name) else { return false };
     match target {
         Format::WebM => codec == VideoCodec::Av1,
@@ -134,11 +134,11 @@ fn gpu_fits(name: &str, target: Format) -> bool {
     }
 }
 
-/// Debug builds: `KHEPRI_TEST_GPU_FAIL=open|encode` makes the requested GPU encoder fail to
+/// Debug builds: `SPINDLE_TEST_GPU_FAIL=open|encode` makes the requested GPU encoder fail to
 /// open, or (the CPU encoder standing in for it) fail at the fourth frame. Tests the CPU
 /// fallback on machines without a GPU.
 fn test_gpu_fail() -> Option<String> {
-    if cfg!(debug_assertions) { std::env::var("KHEPRI_TEST_GPU_FAIL").ok() } else { None }
+    if cfg!(debug_assertions) { std::env::var("SPINDLE_TEST_GPU_FAIL").ok() } else { None }
 }
 
 /// CPU encoder for a target container.
@@ -274,7 +274,7 @@ struct VideoLane {
     hw: Option<HwFrames>,
     /// The GPU encoder in use (FFmpeg name): encode errors carry it.
     gpu: Option<String>,
-    /// Tests: fail after this many frames (`KHEPRI_TEST_GPU_FAIL=encode`).
+    /// Tests: fail after this many frames (`SPINDLE_TEST_GPU_FAIL=encode`).
     fail_after: Option<u32>,
     sws: Option<SwsContext>,
     out: usize,
@@ -1074,7 +1074,7 @@ fn open_source(
     detected: Detected,
     target: Format,
 ) -> Result<(AVFormatContextInput, &'static CStr), EngineError> {
-    use khepri_core::Category;
+    use spindle_core::Category;
     match detected.format.category() {
         Category::Video => {}
         Category::Audio => return Err(EngineError::new(ErrorCode::NoStream, "audio file has no video")),

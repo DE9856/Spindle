@@ -89,7 +89,7 @@ impl ReadAhead {
         let (req_tx, req_rx) = sync_channel(1);
         let (msg_tx, msg_rx) = sync_channel(AHEAD);
         let thread = std::thread::Builder::new()
-            .name("khepri-readahead".into())
+            .name("spindle-readahead".into())
             .spawn(move || worker(input, req_rx, msg_tx))?;
         Ok(ReadAhead {
             req: Some(req_tx),

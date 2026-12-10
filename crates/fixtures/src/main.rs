@@ -1,12 +1,10 @@
 //! `make-fixtures <dir>`: regenerates the committed test fixtures from code.
 //!
-//! Dev tool only (never shipped). Uses libvips, the dev FFmpeg's encoders and Khepri's own
+//! Dev tool only (never shipped). Uses libvips, the dev FFmpeg's encoders and Spindle's own
 //! engines. Every file stays under 1 MB except where noted. Formats that can't be generated
 //! here (HEIC: no HEVC encoder; RAR: no free writer; CAB) can be dropped into the folders by
 //! hand: the conversion and safety suites test whatever files they find.
 
-use khepri_core::{ArchiveKind, Format, detect};
-use khepri_engines::{Options, archive::pack_for_fixtures, compress, convert};
 use rs_vips::VipsImage;
 use rs_vips::enums::BandFormat;
 use rs_vips::voption::{Setter, VOption};
@@ -15,6 +13,8 @@ use rsmpeg::avformat::AVFormatContextOutput;
 use rsmpeg::avutil::{AVChannelLayout, AVDictionary, AVFrame, ra};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
+use spindle_core::{ArchiveKind, Format, detect};
+use spindle_engines::{Options, archive::pack_for_fixtures, compress, convert};
 use std::ffi::{CStr, CString, OsStr};
 use std::fs;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
@@ -65,7 +65,7 @@ fn engine(bytes: &[u8], name: &str, target: Format) -> Vec<u8> {
 }
 
 fn tempfile_file() -> fs::File {
-    let dir = std::env::temp_dir().join(format!("khepri-fixtures-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("spindle-fixtures-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let p = dir.join(format!("t{}", rand_suffix()));
     let f = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&p).unwrap();
@@ -406,7 +406,7 @@ fn av(spec: Av) -> Vec<u8> {
 }
 
 fn tempfile_path() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("khepri-fixtures-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("spindle-fixtures-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir.join(format!("av{}", rand_suffix()))
 }
@@ -423,7 +423,7 @@ fn audio(dir: &Path) {
     write(dir, "tone.aiff", &tone(c"aiff", c"pcm_s16be"));
     write(dir, "tone.wma", &tone(c"asf", c"wmav2"));
     let tags: &[(&CStr, &str)] =
-        &[(c"title", "गाना — Song"), (c"artist", "Khepri Tests"), (c"album", "Fixtures")];
+        &[(c"title", "गाना — Song"), (c"artist", "Spindle Tests"), (c"album", "Fixtures")];
     write(
         dir,
         "tagged.mp3",
@@ -574,7 +574,7 @@ fn sample_tree(root: &Path) -> PathBuf {
     let top = root.join("sample");
     fs::create_dir_all(top.join("docs")).unwrap();
     fs::create_dir_all(top.join("empty")).unwrap();
-    fs::write(top.join("docs/readme.txt"), "Khepri sample archive.\n".repeat(20)).unwrap();
+    fs::write(top.join("docs/readme.txt"), "Spindle sample archive.\n".repeat(20)).unwrap();
     fs::write(top.join("docs/हिंदी नोट 😀.txt"), "नमस्ते दुनिया\n").unwrap();
     fs::write(top.join("numbers.csv"), (0..200).map(|i| format!("{i},{}\n", i * i)).collect::<String>())
         .unwrap();
@@ -743,7 +743,7 @@ fn malicious(dir: &Path, fixtures: &Path, scratch: &Path) {
     write(dir, "zip-slip.zip", &zip(&[stored("ok.txt", b"fine"), stored("../evil.txt", b"escaped")]));
     write(dir, "zip-slip-backslash.zip", &zip(&[stored("..\\..\\evil.txt", b"escaped")]));
     write(dir, "drive-letter.zip", &zip(&[stored("C:\\Windows\\evil.txt", b"escaped")]));
-    write(dir, "absolute-path.tar", &tar(&[("/tmp/khepri-evil.txt", b'0', "", b"escaped")]));
+    write(dir, "absolute-path.tar", &tar(&[("/tmp/spindle-evil.txt", b'0', "", b"escaped")]));
     write(dir, "reserved-name.zip", &zip(&[stored("docs/CON", b"device"), stored("docs/ok.txt", b"fine")]));
     // Links (rule 4).
     write(
@@ -818,7 +818,7 @@ fn malicious(dir: &Path, fixtures: &Path, scratch: &Path) {
 
 fn main() {
     let root = PathBuf::from(std::env::args().nth(1).expect("usage: make-fixtures <dir>"));
-    khepri_engines::image::init().expect("libvips");
+    spindle_engines::image::init().expect("libvips");
     // SAFETY: global log level.
     unsafe { ffi::av_log_set_level(ffi::AV_LOG_ERROR as i32) };
     let cats = ["images", "audio", "video", "archives", "docs", "malicious"];
@@ -829,7 +829,7 @@ fn main() {
         }
         fs::create_dir_all(&d).unwrap();
     }
-    let scratch = std::env::temp_dir().join(format!("khepri-fixtures-{}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!("spindle-fixtures-{}", std::process::id()));
     fs::create_dir_all(&scratch).unwrap();
 
     images(&root.join("images"));

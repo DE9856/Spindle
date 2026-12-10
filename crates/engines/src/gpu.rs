@@ -1,15 +1,15 @@
 //! GPU encoder probe: test-encode one small frame with every hardware encoder this FFmpeg
-//! build has (CLAUDE.md "GPU encoders"). Runs in its own process (`khepri --gpu-probe`): a
+//! build has (CLAUDE.md "GPU encoders"). Runs in its own process (`spindle --gpu-probe`): a
 //! broken driver can crash or hang it without touching the helper.
 //!
 //! NVENC, QSV and AMF take frames from system memory (NV12); VAAPI needs them uploaded into
 //! a VAAPI frame pool first.
 
-use khepri_core::gpu::{CANDIDATES, EncoderProbe, GpuApi};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext};
 use rsmpeg::avutil::{AVFrame, ra};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
+use spindle_core::gpu::{CANDIDATES, EncoderProbe, GpuApi};
 use std::ffi::CString;
 use std::ptr;
 

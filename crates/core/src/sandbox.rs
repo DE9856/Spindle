@@ -23,7 +23,7 @@ pub struct Spec {
     pub cpu_secs: u64,
 }
 
-/// One sandbox layer as `khepri info` shows it (`khepri --sandbox-check` output).
+/// One sandbox layer as `spindle info` shows it (`spindle --sandbox-check` output).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layer {
     /// `cgroups`, `no_new_privs`, `landlock`, `seccomp`, `job_object`, ...

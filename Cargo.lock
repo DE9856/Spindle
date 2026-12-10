@@ -2600,116 +2600,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "khepri"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "interprocess",
- "khepri-app",
- "khepri-core",
- "khepri-engines",
- "khepri-helper",
- "khepri-platform",
- "rs-vips",
- "rsmpeg",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "ulid",
-]
-
-[[package]]
-name = "khepri-app"
-version = "0.1.0"
-dependencies = [
- "i-slint-backend-testing",
- "interprocess",
- "khepri-core",
- "khepri-helper",
- "khepri-platform",
- "rfd",
- "serde",
- "serde_json",
- "slint",
- "slint-build",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "khepri-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "ulid",
-]
-
-[[package]]
-name = "khepri-engines"
-version = "0.1.0"
-dependencies = [
- "image",
- "khepri-core",
- "pkg-config",
- "rs-vips",
- "rsmpeg",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "khepri-fixtures"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "image",
- "khepri-core",
- "khepri-engines",
- "rs-vips",
- "rsmpeg",
-]
-
-[[package]]
-name = "khepri-helper"
-version = "0.1.0"
-dependencies = [
- "interprocess",
- "khepri-core",
- "khepri-platform",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "khepri-platform"
-version = "0.1.0"
-dependencies = [
- "khepri-core",
- "landlock",
- "libc",
- "notify-rust",
- "seccompiler",
- "serde_json",
- "tempfile",
- "windows-sys 0.61.2",
- "zbus 6.5.0",
-]
-
-[[package]]
-name = "khepriw"
-version = "0.1.0"
-
-[[package]]
 name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4749,6 +4639,116 @@ checksum = "076e103ed41b9864aa838287efe5f4e3a7a0362dd00671ae62a212e5e4612da2"
 dependencies = [
  "pin-utils",
 ]
+
+[[package]]
+name = "spindle"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "interprocess",
+ "rs-vips",
+ "rsmpeg",
+ "serde",
+ "serde_json",
+ "spindle-app",
+ "spindle-core",
+ "spindle-engines",
+ "spindle-helper",
+ "spindle-platform",
+ "tempfile",
+ "tokio",
+ "ulid",
+]
+
+[[package]]
+name = "spindle-app"
+version = "0.1.0"
+dependencies = [
+ "i-slint-backend-testing",
+ "interprocess",
+ "rfd",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "spindle-core",
+ "spindle-helper",
+ "spindle-platform",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "spindle-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ulid",
+]
+
+[[package]]
+name = "spindle-engines"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "pkg-config",
+ "rs-vips",
+ "rsmpeg",
+ "serde_json",
+ "spindle-core",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "spindle-fixtures"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "image",
+ "rs-vips",
+ "rsmpeg",
+ "spindle-core",
+ "spindle-engines",
+]
+
+[[package]]
+name = "spindle-helper"
+version = "0.1.0"
+dependencies = [
+ "interprocess",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "spindle-core",
+ "spindle-platform",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "spindle-platform"
+version = "0.1.0"
+dependencies = [
+ "landlock",
+ "libc",
+ "notify-rust",
+ "seccompiler",
+ "serde_json",
+ "spindle-core",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "zbus 6.5.0",
+]
+
+[[package]]
+name = "spindlew"
+version = "0.1.0"
 
 [[package]]
 name = "spirv"

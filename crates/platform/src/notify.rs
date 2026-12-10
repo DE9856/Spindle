@@ -3,9 +3,9 @@
 //! (`org.freedesktop.FileManager1.ShowItems`) to open the folder with the outputs selected.
 //! No process is started. Windows: a toast (WinRT, via notify-rust); "Open folder" calls
 //! `SHOpenFolderAndSelectItems`. Toasts use PowerShell's app ID until the MSI installs a Start
-//! menu shortcut with Khepri's own AUMID (phase 7), so they are labelled "Windows PowerShell".
+//! menu shortcut with Spindle's own AUMID (phase 7), so they are labelled "Windows PowerShell".
 
-use khepri_core::notice::Notice;
+use spindle_core::notice::Notice;
 
 /// Show `n` without blocking the caller. Errors (no session bus, no notification service)
 /// are ignored: a notification is never worth failing a job over.
@@ -49,7 +49,7 @@ pub fn reveal(paths: &[std::path::PathBuf]) {
 /// Open `path` with its default app, or a folder in the file manager: `ShellExecuteW`
 /// ("open") on Windows; on Linux the desktop portal's `OpenFile` (files) or FileManager1
 /// `ShowFolders` (folders), over D-Bus, so no process is started here. Callers only pass
-/// outputs Khepri made (never an extracted file: that could be a program). Blocks briefly:
+/// outputs Spindle made (never an extracted file: that could be a program). Blocks briefly:
 /// call it off a UI thread.
 pub fn open_path(path: &std::path::Path) {
     #[cfg(windows)]
@@ -62,8 +62,8 @@ pub fn open_path(path: &std::path::Path) {
 
 #[cfg(windows)]
 mod windows {
-    use khepri_core::notice::Notice;
     use notify_rust::NotificationResponse;
+    use spindle_core::notice::Notice;
     use std::collections::BTreeMap;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
@@ -73,7 +73,7 @@ mod windows {
 
     fn build(n: &Notice, actions: bool) -> notify_rust::Notification {
         let mut x = notify_rust::Notification::new();
-        x.appname("Khepri").summary(&n.summary).body(&n.body);
+        x.appname("Spindle").summary(&n.summary).body(&n.body);
         if actions && !n.reveal.is_empty() {
             x.action("open", if n.error { "Show file" } else { "Open folder" });
         }
@@ -178,7 +178,7 @@ mod windows {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use khepri_core::notice::Notice;
+    use spindle_core::notice::Notice;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
@@ -207,7 +207,7 @@ mod linux {
 
     fn build(n: &Notice, actions: bool) -> notify_rust::Notification {
         let mut x = notify_rust::Notification::new();
-        x.appname("Khepri").summary(&n.summary).body(&escape(&n.body)).icon(if n.error {
+        x.appname("Spindle").summary(&n.summary).body(&escape(&n.body)).icon(if n.error {
             "dialog-error"
         } else {
             "emblem-default"

@@ -2,7 +2,7 @@
 
 use super::ffi::{self, archive, archive_entry};
 use crate::{EngineError, Input, Output, io_code};
-use khepri_core::{ErrorCode, Format};
+use spindle_core::{ErrorCode, Format};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ptr;

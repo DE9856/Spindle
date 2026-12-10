@@ -1,17 +1,17 @@
 //! One function per job kind, run inside the worker: open + detect the input, check the
 //! matrix, run the engine into the output the helper reserved (`options.output`: an empty
 //! `.part` file or staging folder). The helper picks names and commits outputs
-//! (`khepri_helper::output`), so the worker never creates, renames or deletes anything
+//! (`spindle_helper::output`), so the worker never creates, renames or deletes anything
 //! outside that `.part` (Phase 4 sandbox).
 
 use crate::limit::LimitedOutput;
-use khepri_core::format::DETECT_HEAD_LEN;
-use khepri_core::matrix::{can_convert, can_extract};
-use khepri_core::safety::Caps;
-use khepri_core::space;
-use khepri_core::{ArchiveKind, Detected, ErrorCode, Format, detect};
-use khepri_engines::{self as engines, EngineError, ExtractOptions, Options, Progress};
-use khepri_platform::{PATH_RULES, capabilities};
+use spindle_core::format::DETECT_HEAD_LEN;
+use spindle_core::matrix::{can_convert, can_extract};
+use spindle_core::safety::Caps;
+use spindle_core::space;
+use spindle_core::{ArchiveKind, Detected, ErrorCode, Format, detect};
+use spindle_engines::{self as engines, EngineError, ExtractOptions, Options, Progress};
+use spindle_platform::{PATH_RULES, capabilities};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
@@ -45,8 +45,8 @@ impl From<io::Error> for Failure {
     }
 }
 
-impl From<khepri_core::paths::PathError> for Failure {
-    fn from(e: khepri_core::paths::PathError) -> Self {
+impl From<spindle_core::paths::PathError> for Failure {
+    fn from(e: spindle_core::paths::PathError) -> Self {
         Failure::new((&e).into(), e.to_string())
     }
 }
@@ -95,14 +95,14 @@ pub fn open_input(path: &Path) -> Result<Opened, Failure> {
     Ok(Opened { file, meta, detected })
 }
 
-/// Free space of the volume holding `dir`. Debug builds honour `KHEPRI_FAKE_FREE_SPACE`
+/// Free space of the volume holding `dir`. Debug builds honour `SPINDLE_FAKE_FREE_SPACE`
 /// (bytes) so tests can exercise `out_of_space` without filling a disk.
 fn free_space(dir: &Path) -> Option<u64> {
     #[cfg(debug_assertions)]
-    if let Some(v) = std::env::var_os("KHEPRI_FAKE_FREE_SPACE").and_then(|v| v.to_str()?.parse().ok()) {
+    if let Some(v) = std::env::var_os("SPINDLE_FAKE_FREE_SPACE").and_then(|v| v.to_str()?.parse().ok()) {
         return Some(v);
     }
-    khepri_platform::free_space(dir)
+    spindle_platform::free_space(dir)
 }
 
 /// Space promised to jobs running now (parallel batches). One ledger for the process:
@@ -262,7 +262,7 @@ pub fn extract(
     if !can_extract(input.detected.format) {
         return Err(Failure::new(ErrorCode::UnsupportedFormat, "not an archive"));
     }
-    let stem = khepri_core::paths::output_stem(path)
+    let stem = spindle_core::paths::output_stem(path)
         .ok_or_else(|| Failure::new(ErrorCode::PathError, "no file name"))?;
     // Declared size is checked by the engine (ZIP/ISO headers); here: 3x the archive.
     let (disk_limit, _reserved) =
@@ -273,13 +273,13 @@ pub fn extract(
     let (raw, method, bytes) = match result {
         Ok(done) => (done.raw, done.method, done.bytes),
         Err(e) if e.code == ErrorCode::Cancelled => {
-            khepri_platform::propagate_zone(path, staging);
+            spindle_platform::propagate_zone(path, staging);
             // The engine's detail says "kept N of M files" (the helper keeps M for the Queue).
             return Err(Failure::new(ErrorCode::Cancelled, e.detail));
         }
         Err(e) => return Err(e.into()),
     };
-    khepri_platform::propagate_zone(path, staging);
+    spindle_platform::propagate_zone(path, staging);
     let top: Vec<PathBuf> =
         std::fs::read_dir(staging)?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
     let output = match (mode, top.as_slice()) {
@@ -333,8 +333,8 @@ pub fn compress(
 mod tests {
     //! The worker functions, run between the helper's prepare and commit as a real job is.
     use super::*;
-    use khepri_core::protocol::{JobSpec, Op, WirePath};
-    use khepri_helper::output::{Pending, prepare};
+    use spindle_core::protocol::{JobSpec, Op, WirePath};
+    use spindle_helper::output::{Pending, prepare};
     use std::fs;
 
     fn noop() -> impl FnMut(f32) {
