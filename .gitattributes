@@ -1,0 +1,3 @@
+# Fixtures are test inputs: keep them byte-exact (no CRLF conversion on Windows checkouts).
+tests/fixtures/** -text
+crates/fixtures/static/** -text

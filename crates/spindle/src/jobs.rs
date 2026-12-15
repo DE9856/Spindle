@@ -6,14 +6,14 @@
 
 use crate::limit::LimitedOutput;
 use spindle_core::format::DETECT_HEAD_LEN;
-use spindle_core::matrix::{can_convert, can_extract};
+use spindle_core::matrix::{can_convert, can_extract, writes_folder};
 use spindle_core::safety::Caps;
 use spindle_core::space;
 use spindle_core::{ArchiveKind, Detected, ErrorCode, Format, detect};
 use spindle_engines::{self as engines, EngineError, ExtractOptions, Options, Progress};
 use spindle_platform::{PATH_RULES, capabilities};
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -184,11 +184,23 @@ pub fn convert(
             format!("{} -> {}", from.ext(), target.ext()),
         ));
     }
+    if writes_folder(from, target) {
+        return convert_sheets(path, input, target, out, env, progress, start);
+    }
     let file = open_part(out)?;
     let job = space::Job::Convert { from, to: target, in_bytes: input.meta.len() };
     let (limit, _reserved) = preflight(parent_dir(out), job)?;
     let limit = limit.unwrap_or(u64::MAX);
     let mut options = env.engine.clone();
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        // Document engines name things inside the file after it (a CSV's worksheet).
+        options.entry("title").or_insert_with(|| stem.into());
+    }
+    if let Some(dir) = path.parent().and_then(|d| d.to_str()).filter(|d| !d.is_empty()) {
+        // Markdown -> PDF embeds local images from the file's own folder (read-only; the
+        // helper adds that folder to the sandbox's reads for these jobs).
+        options.entry("base_dir").or_insert_with(|| dir.into());
+    }
     let (in_bytes, detected) = (input.meta.len(), input.detected);
     let writer = Box::new(LimitedOutput::new(file.try_clone()?, limit)?);
     let outcome = match engines::convert(Box::new(input.file), detected, target, &options, writer, progress) {
@@ -217,6 +229,114 @@ pub fn convert(
         duration: start.elapsed(),
         gpu_failed: outcome.gpu_failed,
     })
+}
+
+/// Workbook -> CSV into the staging folder `out` the helper reserved: one sheet comes out as
+/// `<name>.csv` (reported alone, the helper puts it next to the source), several as one CSV
+/// per sheet (the folder is reported, the helper names it `<name> (CSV)`).
+fn convert_sheets(
+    path: &Path,
+    input: Opened,
+    target: Format,
+    out: &Path,
+    env: &JobEnv,
+    progress: &mut dyn Progress,
+    start: Instant,
+) -> Result<Done, Failure> {
+    if !out.is_dir() {
+        return Err(Failure::new(ErrorCode::PathError, format!("no staging folder at {}", out.display())));
+    }
+    let from = input.detected.format;
+    let in_bytes = input.meta.len();
+    let job = space::Job::Convert { from, to: target, in_bytes };
+    let (limit, _reserved) = preflight(parent_dir(out), job)?;
+    let budget = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(limit.unwrap_or(u64::MAX)));
+    let stem = path.file_stem().unwrap_or(std::ffi::OsStr::new("sheet")).to_owned();
+    let mut written: Vec<PathBuf> = Vec::new();
+    let mut open = |sheet: &str, count: usize| -> io::Result<Box<dyn Write>> {
+        let name = if count == 1 {
+            let mut n = stem.clone();
+            n.push(".");
+            n.push(target.ext());
+            n
+        } else {
+            sheet_file_name(sheet, target.ext(), &written)
+        };
+        let file_path = out.join(name);
+        let file = OpenOptions::new().write(true).create_new(true).open(&file_path)?;
+        written.push(file_path);
+        Ok(Box::new(io::BufWriter::new(Budgeted { file, left: budget.clone() })))
+    };
+    let mtime = input.meta.modified().ok();
+    let outcome = engines::sheet::sheets_to_csv(Box::new(input.file), from, &env.caps, &mut open, progress)?;
+    // Outputs carry the source's modification time (the helper does it for single files).
+    if let Some(t) = mtime {
+        for f in &written {
+            OpenOptions::new().write(true).open(f)?.set_modified(t)?;
+        }
+    }
+    let output = match written.as_slice() {
+        [one] => one.clone(),
+        _ => out.to_path_buf(),
+    };
+    Ok(Done {
+        out_bytes: tree_size(out),
+        output,
+        method: outcome.method,
+        in_bytes,
+        duration: start.elapsed(),
+        gpu_failed: None,
+    })
+}
+
+/// A file name for a sheet: the name comes from inside the file (untrusted), so anything a
+/// path could use is replaced, it's kept short, made safe for Windows, and kept distinct
+/// from the others (case-insensitively: Windows and macOS file systems ignore case).
+fn sheet_file_name(sheet: &str, ext: &str, taken: &[PathBuf]) -> std::ffi::OsString {
+    let mut base: String = sheet
+        .chars()
+        .map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c })
+        .take(100)
+        .collect();
+    base = base.trim().trim_matches('.').trim().to_owned();
+    if base.is_empty() {
+        base = "Sheet".to_owned();
+    }
+    let used = |name: &str| {
+        taken
+            .iter()
+            .any(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+    };
+    let mut n = 1;
+    loop {
+        let candidate = if n == 1 { format!("{base}.{ext}") } else { format!("{base} ({n}).{ext}") };
+        let safe = spindle_core::paths::safe_component(std::ffi::OsStr::new(&candidate), PATH_RULES);
+        if !used(&safe.to_string_lossy()) {
+            return safe;
+        }
+        n += 1;
+    }
+}
+
+/// A file write that stops at the shared free-space budget (several sheets, one limit).
+struct Budgeted {
+    file: File,
+    left: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Write for Budgeted {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        use std::sync::atomic::Ordering;
+        let n = buf.len() as u64;
+        self.left
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(n))
+            .map_err(|_| io::Error::new(io::ErrorKind::StorageFull, "free-space margin reached"))?;
+        self.file.write_all(buf)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
 }
 
 /// What converting the video at `path` to `target` will take (`options.probe_only`): opens

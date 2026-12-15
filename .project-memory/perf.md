@@ -118,3 +118,7 @@ Same bench, same values. Worker sandboxed like a helper job (bench now passes a 
 - Every `spindle.exe` start costs ~145 ms (`--help`, `status`, `targets --dump` alike) vs ~25 ms for a bare process: ~115 ms loading ~100 DLLs (vips/glib, FFmpeg, libarchive...), maybe also Defender. Menu click = spindlew + spindle ~250 ms. Menus themselves are static registry entries (no start-up cost to show).
 - Fixed same day: `/DELAYLOAD` for engine DLLs (libarchive, vips/glib/gobject, 7 FFmpeg) + Slint's system DLLs (opengl32, dwrite, uiautomationcore, dwmapi, uxtheme, imm32) in `crates/spindle/build.rs`. Engines only: ~100 ms (idle helper 100 -> 33 modules); + UI DLLs: `--help` / `targets --dump` / warm `status` 30-40 ms (target <100 met). No data imports (link would fail LNK1194).
 - Found while checking: 274 MB log text -> 7z Smallest hits the archive timeout (2 min + 1 min/GB) on Windows; Fast 12 s. Same root cause as the 7x slower Windows 7z above.
+
+## Phase 6 step 3: Typst PDF (Windows release, 2026-12-15)
+- spindle.exe 23.7 MB -> 65.4 MB (Typst + its data; bundled Noto fonts 2.9 MB). `--help` still ~40 ms (delay-load unaffected).
+- notes.md 1 page 27 ms · long.txt 4 pages 52 ms · report.md (image + emoji: system font scan) 157 ms · long-table.md 58 pages 1.27 s (debug build: 16.8 s). Target 10-page MD < 1 s: met.

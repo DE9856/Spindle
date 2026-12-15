@@ -18,6 +18,7 @@ rs-vips.workspace = true
 rsmpeg.workspace = true
 image.workspace = true
 flate2 = "1"
+rust_xlsxwriter = "0.106"
 
 [lints]
 workspace = true

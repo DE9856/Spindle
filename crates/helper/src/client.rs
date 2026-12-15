@@ -9,9 +9,12 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::time::Instant;
 
-/// How long to wait for a freshly started helper (`CLAUDE.md`: queued < 300 ms cold;
-/// the limit is generous for slow disks).
-const START_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for a freshly started helper (`CLAUDE.md`: queued < 300 ms cold).
+/// Costs nothing when it starts (we connect as soon as it answers) and a helper that exits
+/// is reported at once; only a slow start waits. 5 s was too short on loaded CI Windows
+/// runners (8 parallel cold starts + antivirus scans: `every_matrix_pair`, 2026-11-30 and
+/// 2026-12-15), and a first start after install on a slow laptop is no faster.
+const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct Client {
     lines: Lines<BufReader<Shared>>,

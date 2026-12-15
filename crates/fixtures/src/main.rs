@@ -618,6 +618,111 @@ fn docs(dir: &Path) {
     write(dir, "notes.md", "# Notes\n\n- one\n- **two**\n\n`code`\n".as_bytes());
     write(dir, "notes.txt", "Plain text.\nनमस्ते.\n".as_bytes());
     write(dir, "readme with space.md", b"# Title\n\nBody.\n");
+    // GitHub-flavoured Markdown with everything the engines must handle, including raw HTML
+    // that must not run (script, event handler, meta refresh) and front matter.
+    write(
+        dir,
+        "gfm.md",
+        "---\ntitle: front matter\n---\n# हिंदी नोट 😀\n\n| Item | Qty |\n|------|----:|\n| चाय | 2 |\n| ~~coffee~~ | 0 |\n\n- [x] done\n- [ ] todo\n\n> [!NOTE]\n> An alert.\n\nFootnote here[^1].\n\n```rust\nfn main() {}\n```\n\n![photo](photo.png)\n\n<script>document.title='pwned'</script>\n<img src=x onerror=\"document.title='pwned'\">\n<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid\">\n\n[^1]: The note.\n"
+            .as_bytes(),
+    );
+    // Markdown saved as Windows-1252 (Notepad on Western Windows, older editors).
+    write(dir, "latin1.md", b"# Caf\xe9 cr\xe8me\n\nNa\xefve r\xe9sum\xe9.\n");
+    // Markdown -> PDF: a local image in a subfolder (embedded), one that escapes the folder
+    // and a remote one (both shown as their alt text), Hindi, emoji (system font fallback).
+    let assets = dir.join("assets");
+    fs::create_dir_all(&assets).unwrap();
+    write(&assets, "chart.jpg", &gradient(320, 160, 3).write_to_buffer(".jpg[Q=80]").unwrap());
+    write(
+        dir,
+        "report.md",
+        "# Quarterly report\n\nनमस्ते 😀 — see the chart:\n\n![Sales chart](assets/chart.jpg)\n\n![escape](../images/photo.png) ![remote](https://example.invalid/x.png)\n\n| Q | Sales |\n|---|------:|\n| 1 | 10 |\n\n```\n#import \"@preview/x:1.0.0\"\n```\n"
+            .as_bytes(),
+    );
+    // TXT -> PDF: many lines (several pages), tabs, one 3000-character line without spaces.
+    let mut long = String::from("Long text\n\tindented with a tab\n");
+    for i in 1..=180 {
+        long.push_str(&format!("Line {i}: नमस्ते, the quick brown fox jumps over the lazy dog.\n"));
+    }
+    long.push_str(&"x".repeat(3000));
+    long.push('\n');
+    write(dir, "long.txt", long.as_bytes());
+    // A long Markdown document: 50+ pages, mostly one long table (page breaks inside it).
+    let mut book = String::from("# Inventory\n\n");
+    for chapter in 1..=5 {
+        book.push_str(&format!("## Section {chapter}\n\nSome text with **bold**, `code` and नमस्ते.\n\n| # | Item | Qty | Note |\n|--:|------|----:|------|\n"));
+        for row in 1..=400 {
+            book.push_str(&format!("| {row} | item {chapter}-{row} | {} | note {} |\n", row * 7 % 100, row % 13));
+        }
+        book.push('\n');
+    }
+    write(dir, "long-table.md", book.as_bytes());
+    spreadsheets(dir);
+}
+
+/// CSV variants (encodings, delimiters, IDs that must stay text) and workbooks: multi-sheet
+/// and single-sheet XLSX (rust_xlsxwriter), ODS (hand-built ZIP), and two made once with
+/// Excel and committed in `crates/fixtures/static/`: an XLS (BIFF8) and a password-protected
+/// XLSX (password `spindle`), which no Rust library writes.
+fn spreadsheets(dir: &Path) {
+    // Excel "CSV" on German Windows: Windows-1252, semicolons, decimal commas, sep= line.
+    write(
+        dir,
+        "german.csv",
+        b"sep=;\r\nName;Ort;Preis\r\nM\xfcller;K\xf6ln;1,50\r\nStra\xdfe;D\xfcsseldorf;2,20\r\n",
+    );
+    // Excel "Unicode Text": UTF-16 LE with BOM, tabs.
+    let utf16: Vec<u8> =
+        "\u{feff}नाम\tशहर\r\nसीता\tदिल्ली\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    write(dir, "unicode-tabs.csv", &utf16);
+    // Leading zeros, long IDs, a formula-looking cell: all must stay text.
+    write(dir, "ids.csv", b"zip,phone,card,amount,note\n00742,+4930123456,1234567890123456789,-12.5,=1+1\n");
+
+    use rust_xlsxwriter::{Format as Fmt, Formula, Workbook};
+    let date = Fmt::new().set_num_format("yyyy-mm-dd");
+    let mut book = Workbook::new();
+    let s = book.add_worksheet().set_name("Summary").unwrap();
+    s.write_string(0, 0, "item").unwrap();
+    s.write_string(0, 1, "qty").unwrap();
+    s.write_string(0, 2, "total").unwrap();
+    s.write_string(1, 0, "tea").unwrap();
+    s.write_number(1, 1, 3).unwrap();
+    s.write_formula(1, 2, Formula::new("=B2*1.5").set_result("4.5")).unwrap();
+    s.write_string(2, 0, "00123").unwrap();
+    s.write_number(2, 1, 0.1 + 0.2).unwrap();
+    s.write_boolean(2, 2, true).unwrap();
+    let s = book.add_worksheet().set_name("हिंदी शीट").unwrap();
+    // Starts at C3: the leading empty rows/columns must survive.
+    s.write_string(2, 2, "नमस्ते 😀").unwrap();
+    s.write_number(3, 3, 42).unwrap();
+    let s = book.add_worksheet().set_name("Dates").unwrap();
+    s.write_number_with_format(0, 0, 46371.0, &date).unwrap(); // 2026-12-15
+    let s = book.add_worksheet().set_name("Empty").unwrap();
+    let _ = s;
+    write(dir, "workbook.xlsx", &book.save_to_buffer().unwrap());
+
+    let mut single = Workbook::new();
+    let s = single.add_worksheet();
+    s.write_string(0, 0, "only").unwrap();
+    s.write_number(1, 0, 1).unwrap();
+    write(dir, "single-sheet.xlsx", &single.save_to_buffer().unwrap());
+
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2"><office:body><office:spreadsheet>
+<table:table table:name="Fruit"><table:table-row><table:table-cell office:value-type="string"><text:p>name</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>kg</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell office:value-type="string"><text:p>आम</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="2.5"><text:p>2.5</text:p></table:table-cell></table:table-row></table:table>
+<table:table table:name="Notes"><table:table-row><table:table-cell office:value-type="string"><text:p>ok</text:p></table:table-cell></table:table-row></table:table>
+</office:spreadsheet></office:body></office:document-content>"#;
+    let manifest = r#"<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>"#;
+    let ods = zip(&[
+        stored("mimetype", b"application/vnd.oasis.opendocument.spreadsheet"),
+        stored("content.xml", content.as_bytes()),
+        stored("META-INF/manifest.xml", manifest.as_bytes()),
+    ]);
+    write(dir, "workbook.ods", &ods);
+
+    write(dir, "legacy.xls", include_bytes!("../static/legacy.xls"));
+    write(dir, "protected.xlsx", include_bytes!("../static/protected.xlsx"));
 }
 
 // ------------------------------------------------------------------------------------------
@@ -821,8 +926,14 @@ fn main() {
     spindle_engines::image::init().expect("libvips");
     // SAFETY: global log level.
     unsafe { ffi::av_log_set_level(ffi::AV_LOG_ERROR as i32) };
-    let cats = ["images", "audio", "video", "archives", "docs", "malicious"];
-    for c in cats {
+    let all = ["images", "audio", "video", "archives", "docs", "malicious"];
+    // Optional categories after the folder: rebuild only those (docs need no FFmpeg encoders,
+    // so they can be made on Windows: `make-fixtures tests/fixtures docs`).
+    let only: Vec<String> = std::env::args().skip(2).collect();
+    let cats: Vec<&str> =
+        all.iter().copied().filter(|c| only.is_empty() || only.iter().any(|o| o == c)).collect();
+    let wanted = |c: &str| cats.contains(&c);
+    for &c in &cats {
         let d = root.join(c);
         if d.exists() {
             fs::remove_dir_all(&d).unwrap();
@@ -832,17 +943,29 @@ fn main() {
     let scratch = std::env::temp_dir().join(format!("spindle-fixtures-{}", std::process::id()));
     fs::create_dir_all(&scratch).unwrap();
 
-    images(&root.join("images"));
-    audio(&root.join("audio"));
-    video(&root.join("video"));
-    archives(&root.join("archives"), &scratch);
-    docs(&root.join("docs"));
-    malicious(&root.join("malicious"), &root, &scratch);
+    if wanted("images") {
+        images(&root.join("images"));
+    }
+    if wanted("audio") {
+        audio(&root.join("audio"));
+    }
+    if wanted("video") {
+        video(&root.join("video"));
+    }
+    if wanted("archives") {
+        archives(&root.join("archives"), &scratch);
+    }
+    if wanted("docs") {
+        docs(&root.join("docs"));
+    }
+    if wanted("malicious") {
+        malicious(&root.join("malicious"), &root, &scratch);
+    }
     fs::remove_dir_all(&scratch).ok();
 
     let mut total = 0;
     let mut too_big = Vec::new();
-    for c in cats {
+    for &c in &cats {
         let mut names: Vec<_> = fs::read_dir(root.join(c)).unwrap().map(|e| e.unwrap()).collect();
         names.sort_by_key(|e| e.file_name());
         println!("{c}/");

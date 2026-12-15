@@ -293,8 +293,16 @@ pub fn detect(head: &[u8], file_name: Option<&OsStr>) -> Option<Detected> {
         return Detected::still(Iso);
     }
     if h.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-        // OLE2 compound file: XLS, DOC, PPT, MSI... only XLS is in the matrix.
-        return if ext == Some("xls") { Detected::still(Xls) } else { None };
+        // OLE2 compound file: XLS, DOC, PPT, MSI... only XLS is in the matrix. A
+        // password-protected DOCX/XLSX/PPTX is also OLE2 (an encrypted package inside):
+        // keep its format so the engine can say `password_required`, not "unrecognised".
+        return match ext {
+            Some("xls") => Detected::still(Xls),
+            Some("xlsx") => Detected::still(Xlsx),
+            Some("docx") => Detected::still(Docx),
+            Some("pptx") => Detected::still(Pptx),
+            _ => None,
+        };
     }
     if h.starts_with(b"{\\rtf") {
         return Detected::still(Rtf);
@@ -497,6 +505,13 @@ fn zip_family(h: &[u8], ext: Option<&str>) -> Format {
 
 /// Text formats have no magic: require text-looking content, then trust the extension.
 fn text(h: &[u8], ext: Option<&str>) -> Option<Format> {
+    // CSV/TXT/MD saved by Windows tools are often UTF-16 (BOM) or Windows-1252, not UTF-8:
+    // the extension plus "no NUL bytes" (or a UTF-16 BOM) is enough for those three. The
+    // engines decode them (`engines::text`).
+    let plain = matches!(ext, Some("csv" | "txt" | "text" | "md" | "markdown"));
+    if plain && (h.starts_with(b"\xFF\xFE") || h.starts_with(b"\xFE\xFF")) {
+        return text_format(ext);
+    }
     let body = h.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(h);
     if body.contains(&0) {
         return None;
@@ -505,6 +520,7 @@ fn text(h: &[u8], ext: Option<&str>) -> Option<Format> {
     match std::str::from_utf8(body) {
         Ok(_) => {}
         Err(e) if e.error_len().is_none() => {}
+        Err(_) if plain => return text_format(ext),
         Err(_) => return None,
     }
     let start = body.trim_ascii_start();
@@ -515,11 +531,17 @@ fn text(h: &[u8], ext: Option<&str>) -> Option<Format> {
         return Some(Format::Svg);
     }
     match ext? {
+        "svg" if lower.windows(4).any(|w| w == b"<svg") => Some(Format::Svg),
+        "html" | "htm" => Some(Format::Html),
+        _ => text_format(ext),
+    }
+}
+
+fn text_format(ext: Option<&str>) -> Option<Format> {
+    match ext? {
         "csv" => Some(Format::Csv),
         "md" | "markdown" => Some(Format::Md),
         "txt" | "text" => Some(Format::Txt),
-        "svg" if lower.windows(4).any(|w| w == b"<svg") => Some(Format::Svg),
-        "html" | "htm" => Some(Format::Html),
         _ => None,
     }
 }
@@ -665,6 +687,10 @@ mod tests {
         assert_eq!(det(&xlsx), Some(Xlsx));
         assert_eq!(det_named(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], "a.xls"), Some(Xls));
         assert_eq!(det(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]), None);
+        // Password-protected OOXML is OLE2: keep the format (engine says password_required).
+        assert_eq!(det_named(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], "Budget.XLSX"), Some(Xlsx));
+        assert_eq!(det_named(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], "a.docx"), Some(Docx));
+        assert_eq!(det_named(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], "a.doc"), None);
     }
 
     #[test]
@@ -673,7 +699,13 @@ mod tests {
         assert_eq!(det_named("# Héllo\n".as_bytes(), "README.MD"), Some(Md));
         assert_eq!(det_named(b"\xEF\xBB\xBFplain", "notes.txt"), Some(Txt));
         assert_eq!(det_named(b"bin\0ary", "notes.txt"), None);
-        assert_eq!(det_named(b"\xFF\xFE\xFDbad", "notes.txt"), None);
+        // Windows tools: Windows-1252 and UTF-16 (BOM) text, by extension (engines decode).
+        assert_eq!(det_named(b"Caf\xE9;Stra\xDFe\r\n", "excel.csv"), Some(Csv));
+        assert_eq!(det_named(b"\xFF\xFEa\0,\0b\0", "unicode.csv"), Some(Csv));
+        assert_eq!(det_named(b"\xFE\xFF\0#\0 \0H", "notes.md"), Some(Md));
+        // ...but not for other extensions, and never with NULs and no BOM.
+        assert_eq!(det_named(b"Caf\xE9 au lait", "page.html"), None);
+        assert_eq!(det_named(b"\xE9t\xE9\0", "notes.txt"), None);
         assert_eq!(det(b"\xFF\xFEa\0b\0"), None, "UTF-16 BOM is not MPEG audio");
         assert_eq!(det(b"a,b\n1,2\n"), None);
         // Multi-byte char cut off at the end of the buffer is still text.

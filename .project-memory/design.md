@@ -42,3 +42,5 @@ Source: `docs/Spindle — Design Doc.pdf` (2026-11-20). Only what `CLAUDE.md` do
 - AVI encodes use no B-frames (AVI has no pts; reorder delay became empty audio chunks + longer length with NVENC). (2026-11-24)
 - Open (2026-11-24): NVENC ~0.25 s CUDA start-up per job: CPU may beat GPU for clips of a few seconds; consider a duration threshold. Deferred.
 - GPU pool = 2 (QSV and NVENC both measured; 3rd job adds 2-3%). (2026-11-24)
+
+- libimagequant is GPLv3: use an MIT quantizer for lossy PNG. Fedora's libvips links it (GIF save): AppImage vips must avoid it; Windows vips 8.18.7 uses the BSD-2 v2.4.1 fork (OK).

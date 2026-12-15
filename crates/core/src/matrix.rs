@@ -116,6 +116,18 @@ pub fn can_extract(f: Format) -> bool {
     f.category() == Category::Archive
 }
 
+/// A document pair Spindle converts itself (no Office engine): spreadsheets <-> CSV,
+/// Markdown -> HTML/PDF, TXT -> PDF. These run in the per-core pool; Office pairs in `Docs`.
+pub fn builtin_document(from: Format, to: Format) -> bool {
+    matches!((from, to), (Csv, Xlsx) | (Xlsx | Xls | Ods, Csv) | (Md, Html | Pdf) | (Txt, Pdf))
+}
+
+/// A conversion that may write several files: a workbook -> one CSV per sheet. The helper
+/// reserves a staging folder; one sheet comes out as a single file, several as a folder.
+pub fn writes_folder(from: Format, to: Format) -> bool {
+    matches!((from, to), (Xlsx | Xls | Ods, Csv))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +177,18 @@ mod tests {
         assert_eq!(convert_targets(d(Xls), OFFICE), [Csv, Pdf, Xlsx, Ods]);
         assert_eq!(convert_targets(d(Pptx), OFFICE), [Pdf, Odp]);
         assert!(convert_targets(d(Pdf), OFFICE).is_empty());
+    }
+
+    #[test]
+    fn builtin_documents_and_folder_outputs() {
+        assert!(builtin_document(Csv, Xlsx) && builtin_document(Ods, Csv) && builtin_document(Txt, Pdf));
+        assert!(!builtin_document(Docx, Pdf) && !builtin_document(Xlsx, Pdf) && !builtin_document(Csv, Pdf));
+        assert!(writes_folder(Xlsx, Csv) && writes_folder(Xls, Csv) && writes_folder(Ods, Csv));
+        assert!(!writes_folder(Csv, Xlsx) && !writes_folder(Xlsx, Ods));
+        // Every built-in pair is in the matrix without Office.
+        for (f, t) in [(Csv, Xlsx), (Xlsx, Csv), (Xls, Csv), (Ods, Csv), (Md, Html), (Md, Pdf), (Txt, Pdf)] {
+            assert!(builtin_document(f, t) && can_convert(d(f), t, NO_OFFICE), "{f:?} -> {t:?}");
+        }
     }
 
     #[test]

@@ -226,6 +226,12 @@ fn pool_for(spec: &JobSpec) -> Pool {
                 (_, Some(Format::Gif)) if cat(from) == Some(Category::Video) => Pool::VideoCpu,
                 (Some(Category::Video), Some(t)) if t.category() == Category::Video => Pool::Remux,
                 (Some(Category::Image), Some(t)) if t.category() == Category::Video => Pool::VideoCpu,
+                // Built-in document pairs are light, single-file work; Docs is for Office.
+                (Some(Category::Document), Some(t))
+                    if from.is_some_and(|f| spindle_core::matrix::builtin_document(f, t)) =>
+                {
+                    Pool::PerCore
+                }
                 (Some(Category::Document), _) => Pool::Docs,
                 _ => Pool::PerCore,
             }
@@ -1524,6 +1530,22 @@ fn batch_notices(batch: &Mutex<Batch>, inputs: &[WirePath], msg: &HelperMsg) -> 
     (out, roots)
 }
 
+/// What the worker may read: its inputs; for Markdown -> PDF also the Markdown file's folder
+/// (and below), for the images it links to.
+fn sandbox_reads(spec: &JobSpec) -> Vec<WirePath> {
+    let mut reads = spec.inputs.clone();
+    if spec.op == Op::Convert && spec.target.as_deref().and_then(Format::from_name) == Some(Format::Pdf) {
+        for input in &spec.inputs {
+            if ext_format(&input.0) == Some(Format::Md)
+                && let Some(dir) = input.0.parent().filter(|d| !d.as_os_str().is_empty())
+            {
+                reads.push(WirePath(dir.to_owned()));
+            }
+        }
+    }
+    reads
+}
+
 /// What the worker may touch: read its inputs, write its `.part` and scratch; memory by pool,
 /// CPU time from the wall-clock timeout.
 fn sandbox_spec(
@@ -1540,7 +1562,7 @@ fn sandbox_spec(
         _ => live.worker_memory,
     };
     sandbox::Spec {
-        reads: spec.inputs.clone(),
+        reads: sandbox_reads(spec),
         writes: pending.map(|p| WirePath(p.part().to_owned())).into_iter().collect(),
         scratch: scratch.map(|s| WirePath(s.to_owned())),
         memory_bytes,
@@ -1678,13 +1700,36 @@ mod tests {
     }
 
     #[test]
+    fn markdown_to_pdf_may_read_its_folder() {
+        let job = |input: &str, target: &str| JobSpec {
+            op: Op::Convert,
+            inputs: vec![WirePath(PathBuf::from(input))],
+            target: Some(target.into()),
+            options: Default::default(),
+            tool: None,
+            params: None,
+        };
+        let docs = PathBuf::from("docs");
+        let reads = sandbox_reads(&job("docs/report.md", "pdf"));
+        assert_eq!(reads, vec![WirePath(docs.join("report.md")), WirePath(docs.clone())]);
+        // Everything else reads only its input.
+        assert_eq!(sandbox_reads(&job("docs/report.md", "html")).len(), 1);
+        assert_eq!(sandbox_reads(&job("docs/notes.txt", "pdf")).len(), 1);
+        assert_eq!(sandbox_reads(&job("photos/a.png", "pdf")).len(), 1);
+    }
+
+    #[test]
     fn pools_by_kind() {
         assert_eq!(pool_for(&spec(Op::Convert, &["a.png"], Some("webp"))), Pool::PerCore);
         assert_eq!(pool_for(&spec(Op::Convert, &["a.MKV"], Some("mp4"))), Pool::Remux);
         assert_eq!(pool_for(&spec(Op::Convert, &["a.mp4"], Some("mp3"))), Pool::PerCore);
         assert_eq!(pool_for(&spec(Op::Convert, &["a.mp4"], Some("gif"))), Pool::VideoCpu);
         assert_eq!(pool_for(&spec(Op::Convert, &["a.gif"], Some("mp4"))), Pool::VideoCpu);
-        assert_eq!(pool_for(&spec(Op::Convert, &["a.csv"], Some("xlsx"))), Pool::Docs);
+        // Built-in document pairs are per-core work; Office pairs wait for an Office instance.
+        assert_eq!(pool_for(&spec(Op::Convert, &["a.csv"], Some("xlsx"))), Pool::PerCore);
+        assert_eq!(pool_for(&spec(Op::Convert, &["a.xls"], Some("csv"))), Pool::PerCore);
+        assert_eq!(pool_for(&spec(Op::Convert, &["a.docx"], Some("pdf"))), Pool::Docs);
+        assert_eq!(pool_for(&spec(Op::Convert, &["a.xlsx"], Some("pdf"))), Pool::Docs);
         assert_eq!(pool_for(&spec(Op::Extract, &["a.tar.gz"], None)), Pool::Archive);
         assert_eq!(ext_format(Path::new("/x/b.TAR.ZST")), Some(Format::Zstd));
     }

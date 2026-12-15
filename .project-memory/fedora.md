@@ -28,3 +28,5 @@ RTX 3050 Laptop (NVENC H.264/HEVC, no AV1 encode), driver 620.70, Fedora 44, ker
 - Network-path check without a NAS: mount this laptop over SFTP (`gio mount sftp://localhost/` in a real terminal; `!` can't take the password), path under `/run/user/1000/gvfs/sftp:host=localhost/...`; menu is hidden there by design, so test via CLI.
 - Timing menu clicks: restart Nautilus with `SPINDLE_EXE=<wrapper logging date>` (the extension reads it) and `dbus-monitor --session "interface='org.freedesktop.Notifications',member='Notify'"`.
 - Moving the checkout: fix prefixes in `third_party/ffmpeg/install/lib/pkgconfig/*.pc`, then `cargo clean -p spindle -p spindle-engines` (else no rpath -> system FFmpeg); check with `ldd target/debug/spindle`.
+
+- C libs + Rust's "C" locale: non-ASCII names break libarchive; archive threads use `uselocale(C.UTF-8)` (`crates/engines/src/archive/handle.rs`).

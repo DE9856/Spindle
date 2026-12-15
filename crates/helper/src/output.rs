@@ -6,6 +6,7 @@
 //! place without replacing anything. Dropping an uncommitted [`Pending`] deletes the `.part`,
 //! so a failure leaves nothing behind. Only names are looked at here, never file contents.
 
+use spindle_core::matrix::writes_folder;
 use spindle_core::paths::{PathError, free_path, output_stem, part_path};
 use spindle_core::protocol::{JobSpec, Op, WirePath};
 use spindle_core::{ArchiveKind, Format, PathRules};
@@ -454,7 +455,6 @@ pub fn prepare(
 
 /// [`prepare`] with the output rule's base folder.
 pub fn prepare_in(spec: &JobSpec, out: Out<'_>, rules: PathRules) -> Result<Option<Pending>, OutputError> {
-    let fallback = out.fallback;
     let into = into_dir(spec);
     let first = match spec.inputs.first() {
         Some(p) => p.0.as_path(),
@@ -469,6 +469,13 @@ pub fn prepare_in(spec: &JobSpec, out: Out<'_>, rules: PathRules) -> Result<Opti
             };
             let Some(stem) = output_stem(first) else { return Ok(None) };
             let stem = stem.to_owned();
+            // A workbook -> CSV may write a CSV per sheet: a staging folder named like a
+            // folder conversion's output (`Name (CSV)`); one sheet is hoisted out as a file.
+            if crate::ext_format(first).is_some_and(|from| writes_folder(from, to)) {
+                let mut dir = stem;
+                dir.push(format!(" ({})", to.ext().to_ascii_uppercase()));
+                return finish(Box::new(move |d| Pending::dir(d, &dir, rules)), into, first, out);
+            }
             Box::new(move |d| Pending::file(d, &stem, to.ext(), rules))
         }
         Op::Extract => {
@@ -485,6 +492,18 @@ pub fn prepare_in(spec: &JobSpec, out: Out<'_>, rules: PathRules) -> Result<Opti
         }
         Op::Tool => return Ok(None),
     };
+    finish(make, into, first, out)
+}
+
+/// Place the output: in a folder job's output folder, the output rule's folder, or next to
+/// the source (falling back to Downloads when that's unwritable).
+fn finish(
+    make: Box<MakeOutput>,
+    into: Option<PathBuf>,
+    first: &Path,
+    out: Out<'_>,
+) -> Result<Option<Pending>, OutputError> {
+    let fallback = out.fallback;
     match into {
         // A folder job's output folder: the helper already chose a writable place.
         Some(d) => {

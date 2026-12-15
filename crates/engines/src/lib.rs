@@ -18,8 +18,12 @@ pub mod audio;
 mod ff;
 pub mod gpu;
 pub mod image;
+pub mod markdown;
 pub mod quality;
 mod readahead;
+pub mod sheet;
+pub mod text;
+pub mod typeset;
 pub mod versions;
 pub mod video;
 
@@ -163,7 +167,15 @@ pub fn built(input: Detected, target: Format) -> bool {
         (Video, Image) => target == Format::Gif,
         // Animated GIF/WebP -> video (frames from libvips).
         (Image, Video) => input.animated,
-        // image -> PDF (phase 9), docs (6)
+        // Built-in documents (phase 6): spreadsheets, Markdown -> HTML. PDF comes next.
+        (Document, Document) => matches!(
+            (input.format, target),
+            (Format::Csv, Format::Xlsx)
+                | (Format::Xlsx | Format::Xls | Format::Ods, Format::Csv)
+                | (Format::Md, Format::Html | Format::Pdf)
+                | (Format::Txt, Format::Pdf)
+        ),
+        // image -> PDF (phase 9)
         _ => false,
     }
 }
@@ -193,6 +205,19 @@ pub fn convert(
     if target.category() == Video || (target == Format::Gif && detected.format.category() == Video) {
         return video::convert(input, detected, target, options, output, progress);
     }
+    if detected.format == Format::Csv && target == Format::Xlsx {
+        return sheet::csv_to_xlsx(input, options, output, progress);
+    }
+    if detected.format == Format::Md && target == Format::Html {
+        return markdown::to_html(input, options, output, progress);
+    }
+    if detected.format == Format::Md && target == Format::Pdf {
+        return typeset::markdown_to_pdf(input, options, output, progress);
+    }
+    if detected.format == Format::Txt && target == Format::Pdf {
+        return typeset::text_to_pdf(input, options, output, progress);
+    }
+    // Workbook -> CSV writes one file per sheet: `sheet::sheets_to_csv`, not this.
     let _ = (input, target, options, output, progress);
     Err(match detected.format.category() {
         Image => EngineError::new(ErrorCode::EngineMissing, "image -> video comes with the video engine"),
