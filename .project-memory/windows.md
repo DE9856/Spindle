@@ -2,7 +2,7 @@
 Intel Arc iGPU (QSV h264/hevc/av1), 18 threads, Office COM. Phase 2b done 2026-11-23; Phase 3 steps 1-8 built + verified here 2026-11-24; Phase 4 step 6 (Job Object + low IL) 2026-11-26. Full build + tests pass here and in CI (`windows-full`, required).
 
 ## Next time here (start of session)
-- Rename to Spindle (2026-12-10): before pulling, run the old `khepri.exe menu uninstall` from `.khepri-menu-test\bin` and stop khepri processes; then rebuild the kit with spindle.exe/spindlew.exe and its `run-*.cmd` with SPINDLE_* env vars.
+- Rename to Spindle: done here 2026-12-15 (old menu uninstalled, target dir + kit launchers renamed; kit folder keeps the old name `.khepri-menu-test`).
 - `git pull`. Phase 5 steps 1-7 built + checked here (2026-11-27..30). Test app builds from `.khepri-menu-test\bin` (copy new spindle.exe there: target dir has no DLLs), or dot-source `scripts\win-env.ps1` in the same command.
 - Manual app checks: `~\.khepri-menu-test\run-app.cmd` / `run-cli.cmd` (copy release spindle.exe into `bin` first). They set SPINDLE_SOCKET, SPINDLE_STATE_DIR, SPINDLE_CONFIG_DIR and SPINDLE_DOWNLOADS_DIR (folders under `run\`): release builds isolate config/Downloads only through the last two. The Settings menu toggle still writes the real HKCU menu (by design).
 - Test builds: `cargo test ... --no-run` first (retry on LNK1104), then the tests; never `connect_or_start` in a test after `start_helper` (a lost race starts a helper with the user's real dirs).

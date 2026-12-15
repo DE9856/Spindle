@@ -114,7 +114,7 @@ Screens: Convert (drop zone, per-file target dropdown), Queue (progress/cancel/r
 ## Dev
 - Windows dev: see `.project-memory/windows.md` (MSVC Rust, vcpkg, libvips web build, `SPINDLE_MSVC=1 scripts/build-ffmpeg`).
 - Develop on Fedora. Deps: `dnf install vips-devel libarchive-devel nautilus-python nasm lame-devel opus-devel libvorbis-devel openh264-devel svt-av1-devel libdav1d-devel libvpl-devel libva-devel`, then `scripts/build-ffmpeg` (minimal LGPL FFmpeg, linked via `.cargo/config.toml` + rpath). RPM Fusion `ffmpeg-devel` only for `scripts/make-fixtures`.
-- CI (GitHub Actions): Fedora container (all); `windows-core` (core/platform/helper, no C libs); `windows-full` (vcpkg libarchive/lame/opus/vorbis, pinned libvips web build, FFmpeg via `SPINDLE_MSVC=1 scripts/build-ffmpeg`; green since 2026-11-23; required since 2026-11-24, vcpkg pinned via `VCPKG_COMMIT`). No cross-compiling. Windows: no rpath, DLLs next to `spindle.exe`.
+- CI (GitHub Actions): Fedora container (all); `windows-core` (core/platform/helper, no C libs); `windows-full` (vcpkg libarchive/lame/opus/vorbis, pinned libvips web build, FFmpeg via `SPINDLE_MSVC=1 scripts/build-ffmpeg`; green since 2026-11-23; required since 2026-11-24, vcpkg pinned via `VCPKG_COMMIT`). No cross-compiling. Windows: no rpath, DLLs next to `spindle.exe`; engine + Slint system DLLs are delay-loaded (`crates/spindle/build.rs`, keeps start-up <100 ms; a DLL with data imports can't be added there).
 - Platform: one `Platform` trait, `platform/src/{linux,windows}.rs`; free functions in `platform/src/lib.rs` add env overrides (`SPINDLE_SOCKET/STATE_DIR/CONFIG_DIR/DOWNLOADS_DIR`).
 - Release: MSI + portable zip (Windows); RPM + AppImage (build AppImage on older glibc base).
 

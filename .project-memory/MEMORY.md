@@ -9,15 +9,15 @@ Status: Phases 1-4 done; Phase 5 (Slint app) in progress. Build/test: `cargo tes
 
 ## Current work
 - Goal: Phase 5: Slint desktop app (CLAUDE.md "Desktop app (Slint)").
-- Plan: `PLAN.md`, step 9 of 10 (Fedora part done 2026-12-09; Windows visual check + CI left).
+- Plan: `PLAN.md`, step 10 of 10 (steps 1-9 done both laptops, 2026-12-15).
 - Done: Fedora checklist 4-8 + step 9 on Fedora (polish, tooltips, keyboard, screen tests `crates/app/src/lib.rs` `mod screens`): `history/2026-12-09.md`.
-- In progress: rename Khepri -> Spindle done 2026-12-10 (code, design-doc artifact, folder now `~/Desktop/spindle`), uncommitted; user commits + pushes, then check CI. If GitHub repo renamed: `git remote set-url origin https://github.com/DE9856/Spindle.git` on both laptops.
+- In progress: nothing running. Uncommitted: Windows delay-load (`crates/spindle/build.rs`, start 145 -> ~35 ms), CLAUDE.md Dev line, memory; full suite 252/252 + fmt + clippy green on Windows. User commits + pushes, then check CI.
 - Next:
-  1. Windows laptop: pull, suites (rename first: `windows.md`), step 9 visual check (light/dark, 125-200%, tooltips, Tab focus, About, Settings) + step 7 Settings check.
-  2. Step 10 close-out (both laptops).
-  Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC; Windows 7z 7x slower (`perf.md`); Win menu still installed (old name) from `.khepri-menu-test\bin`. Ask user: delete 4 test rows leaked into the real %LOCALAPPDATA%\Khepri\history.db (old name).
+  1. After push: CI green (windows-full builds the delay-load).
+  2. Rest of step 10 on Fedora: manual checks + perf, CLAUDE.md update (Current -> phase 6), archive PLAN.md.
+  Optional: OneDrive placeholder at low IL (ask user); `phase4` perf on AC; Windows 7z 7x slower (`perf.md`; now also makes 7z Smallest time out on ~270 MB); Ask user: delete 4 test rows leaked into the real %LOCALAPPDATA%\Khepri\history.db (old name).
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-12-10 by Claude (Fedora, rename to Spindle; design-doc artifact renamed too; PDF copy in `docs/` still says Khepri inside).
+- Updated: 2026-12-15 by Claude (Windows: step 10 Windows half done, delay-load fix).
 
 ## Rules & gotchas
 - `CLAUDE.md` Hard rules apply always: no shelling out to CLI tools, no GPL/nonfree deps, parsing only in sandboxed worker, never touch the source file.

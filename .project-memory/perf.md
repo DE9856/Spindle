@@ -112,3 +112,9 @@ Same bench, same values. Worker sandboxed like a helper job (bench now passes a 
 - ZIP Smallest bigger than Balanced: Fedora zlib is zlib-ng 2.3.3 (`zlib-ng-compat`); its level 9 loses to 6 on log text (Python zlib check: 5/6/9 = 2.59/2.47/2.51 MB). Level 5 also smaller than stock zlib's. Decided (user 2026-12-09): Smallest deflate capped at 6 when libarchive reports zlib-ng (`quality::deflate_level`); rerun: Smallest 1.42 s / 20.17 MB.
 - NVENC presets: size fixed by bitrate (as QSV); p7 costs +0.8 s for 10 s of 1080p.
 - 7z 7x faster than on Windows (13 s vs 92 s, same sizes): Fedora libarchive vs vcpkg build; check the Windows build before release.
+
+## Windows start-up (release, 2026-12-15, step 10)
+- Idle helper 18.9 MB working set / 12.1 MB private (target <30 MB met).
+- Every `spindle.exe` start costs ~145 ms (`--help`, `status`, `targets --dump` alike) vs ~25 ms for a bare process: ~115 ms loading ~100 DLLs (vips/glib, FFmpeg, libarchive...), maybe also Defender. Menu click = spindlew + spindle ~250 ms. Menus themselves are static registry entries (no start-up cost to show).
+- Fixed same day: `/DELAYLOAD` for engine DLLs (libarchive, vips/glib/gobject, 7 FFmpeg) + Slint's system DLLs (opengl32, dwrite, uiautomationcore, dwmapi, uxtheme, imm32) in `crates/spindle/build.rs`. Engines only: ~100 ms (idle helper 100 -> 33 modules); + UI DLLs: `--help` / `targets --dump` / warm `status` 30-40 ms (target <100 met). No data imports (link would fail LNK1194).
+- Found while checking: 274 MB log text -> 7z Smallest hits the archive timeout (2 min + 1 min/GB) on Windows; Fast 12 s. Same root cause as the 7x slower Windows 7z above.
