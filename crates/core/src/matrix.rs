@@ -4,11 +4,21 @@
 use crate::format::{Category, Detected, Format};
 use serde::{Deserialize, Serialize};
 
-/// What the machine has, for targets that depend on optional engines.
+/// What the machine has, for targets that depend on optional engines: an Office program
+/// per document group (`office::OfficeInstall::capabilities`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
-    /// MS Office (COM) or LibreOffice detected.
-    pub office: bool,
+    /// DOCX/ODT/RTF: Word or LibreOffice.
+    pub text: bool,
+    /// XLSX/XLS/ODS beyond CSV: Excel or LibreOffice.
+    pub sheet: bool,
+    /// PPTX/ODP: PowerPoint or LibreOffice.
+    pub slides: bool,
+}
+
+impl Capabilities {
+    pub const NONE: Capabilities = Capabilities { text: false, sheet: false, slides: false };
+    pub const ALL: Capabilities = Capabilities { text: true, sheet: true, slides: true };
 }
 
 /// Archive formats Spindle can create. RAR creation is never offered.
@@ -94,12 +104,12 @@ pub fn convert_targets(input: Detected, caps: Capabilities) -> Vec<Format> {
         if matches!(f, Xlsx | Xls | Ods) {
             add(&[Csv]);
         }
-        if caps.office {
-            for group in [OFFICE_TEXT, OFFICE_SHEET, OFFICE_SLIDES] {
-                if group.contains(&f) || (f == Xls && group == OFFICE_SHEET) {
-                    add(&[Pdf]);
-                    add(group);
-                }
+        for (group, present) in
+            [(OFFICE_TEXT, caps.text), (OFFICE_SHEET, caps.sheet), (OFFICE_SLIDES, caps.slides)]
+        {
+            if present && (group.contains(&f) || (f == Xls && group == OFFICE_SHEET)) {
+                add(&[Pdf]);
+                add(group);
             }
         }
     }
@@ -135,8 +145,8 @@ mod tests {
     fn d(format: Format) -> Detected {
         Detected { format, animated: false }
     }
-    const NO_OFFICE: Capabilities = Capabilities { office: false };
-    const OFFICE: Capabilities = Capabilities { office: true };
+    const NO_OFFICE: Capabilities = Capabilities::NONE;
+    const OFFICE: Capabilities = Capabilities::ALL;
 
     #[test]
     fn images() {
@@ -177,6 +187,25 @@ mod tests {
         assert_eq!(convert_targets(d(Xls), OFFICE), [Csv, Pdf, Xlsx, Ods]);
         assert_eq!(convert_targets(d(Pptx), OFFICE), [Pdf, Odp]);
         assert!(convert_targets(d(Pdf), OFFICE).is_empty());
+    }
+
+    #[test]
+    fn office_groups_are_independent() {
+        // Excel only: sheets gain PDF/ODS/XLSX, Word and PowerPoint files stay without targets.
+        let excel = Capabilities { sheet: true, ..Capabilities::NONE };
+        assert_eq!(convert_targets(d(Xlsx), excel), [Csv, Pdf, Ods]);
+        assert_eq!(convert_targets(d(Xls), excel), [Csv, Pdf, Xlsx, Ods]);
+        assert!(convert_targets(d(Docx), excel).is_empty());
+        assert!(convert_targets(d(Pptx), excel).is_empty());
+        let word = Capabilities { text: true, ..Capabilities::NONE };
+        assert_eq!(convert_targets(d(Rtf), word), [Pdf, Docx, Odt]);
+        assert_eq!(convert_targets(d(Ods), word), [Csv], "built-in CSV only");
+        let slides = Capabilities { slides: true, ..Capabilities::NONE };
+        assert_eq!(convert_targets(d(Odp), slides), [Pdf, Pptx]);
+        // Built-in pairs never depend on Office.
+        for caps in [Capabilities::NONE, excel, word, slides, Capabilities::ALL] {
+            assert!(can_convert(d(Csv), Xlsx, caps) && can_convert(d(Md), Pdf, caps));
+        }
     }
 
     #[test]

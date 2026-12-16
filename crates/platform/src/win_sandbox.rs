@@ -338,7 +338,8 @@ pub struct Job {
 }
 
 impl Job {
-    /// A job with `spec`'s memory and CPU-time limits, one process, kill on close.
+    /// A job with `spec`'s memory and CPU-time limits, one process (plus
+    /// `spec.extra_processes`), kill on close.
     pub fn new(spec: &spindle_core::sandbox::Spec) -> io::Result<Job> {
         // SAFETY: anonymous job, default security.
         let job =
@@ -355,7 +356,7 @@ impl Job {
         basic.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
             | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-        basic.ActiveProcessLimit = 1;
+        basic.ActiveProcessLimit = 1 + spec.extra_processes;
         if spec.cpu_secs > 0 {
             basic.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_TIME;
             // 100 ns units; user-mode time of all the process's threads.
@@ -414,6 +415,22 @@ impl Job {
             return Err(e);
         }
         joined
+    }
+
+    /// Put the running process `pid` (one the worker had started indirectly, such as the
+    /// Office COM starts for the Office host) into the job: its limits apply, and it is
+    /// killed when the job closes.
+    pub fn adopt(&self, pid: u32) -> io::Result<()> {
+        // SAFETY: plain open; closed by Handle.
+        let process = Handle::new(
+            unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) },
+            "OpenProcess",
+        )?;
+        // SAFETY: valid handles.
+        if unsafe { AssignProcessToJobObject(self.job.0, process.0) } == 0 {
+            return Err(last_error("AssignProcessToJobObject"));
+        }
+        Ok(())
     }
 
     /// Whether the OS stopped the (exited) worker at a limit: read the job's messages.

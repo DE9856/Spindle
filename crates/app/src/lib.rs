@@ -106,7 +106,6 @@ where
     );
     ui.set_menu_installed(spindle_platform::menu::is_installed());
     ui.set_about_libraries(about_rows(&about::libraries(&libraries())));
-    ui.set_about_office(about_rows(&[about::office()]));
     if let Some(p) = problem {
         ui.set_settings_status(format!("The settings file couldn't be read ({p}); showing defaults.").into());
     }
@@ -416,6 +415,7 @@ fn load_machine_info(ui: &AppWindow, reprobe: bool) {
             Ok(info) => {
                 ui.set_about_gpu(about_rows(&about::gpu(&info)));
                 ui.set_about_sandbox(about_rows(&about::sandbox(&info)));
+                ui.set_about_office(about_rows(&about::office(&info)));
                 ui.set_about_state(2);
             }
             Err(e) => {
@@ -1000,7 +1000,7 @@ mod screens {
     use tokio::io::AsyncBufReadExt;
 
     fn offer(d: Detected) -> Vec<Format> {
-        spindle_core::convert_targets(d, Capabilities { office: false })
+        spindle_core::convert_targets(d, Capabilities::NONE)
     }
 
     struct Rig {

@@ -8,16 +8,16 @@ Spec: `CLAUDE.md` (authoritative day-to-day) + `docs/Spindle — Design Doc.pdf`
 Status: Phases 1-5 done (5: Fedora close-out left); Phase 6 (docs) in progress. Build/test: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`. Git repo (private); before going public see `design.md` Release checklist.
 
 ## Current work
-- Goal: Phase 6: documents (built-in tier, then Office tier). Phase 5 done except its Fedora close-out (now Phase 6 step 0b).
-- Plan: `PLAN.md` (Phase 6), step 4 of 8 next (0a, 1-3 done 2026-12-15 Windows). Phase 5 plan: `history/plan-2026-11-27-phase5.md`.
-- Done: Phase 6 steps 0a, 1-3 (see PLAN.md Progress).
-- In progress: nothing running; user pushing steps 1-3 (2026-12-15 evening). Uncommitted: Cargo.lock, START_TIMEOUT fix, steps 1-3 + fixtures + fonts + .gitattributes, memory; green on Windows. User commits + pushes, then check CI (fedora must go green: cargo deny).
+- Goal: Phase 6: documents (built-in, then Office tier).
+- Plan: `PLAN.md` (Phase 6). Steps 0a, 1-6 done on Windows; left: 0b + 7 (Fedora), 8 (both).
+- Done: full Windows suite green 2026-12-16 (incl. `tests/office`, real MS Office).
+- In progress: nothing running. User committing + pushing steps 4-6 + memory (2026-12-16 evening).
 - Next:
-  1. After push: CI green on all 3 jobs. Then step 4 (built-in tier wiring: menus, malicious fixtures, perf).
-  2. Phase 6 steps 1-6 on Windows; next Fedora visit: step 0b (Phase 5 close-out) + step 7 + Fedora checks.
-  Optional: OneDrive placeholder at low IL; Windows 7z 7x slower (`perf.md`, Smallest times out ~270 MB); ask user: delete 4 test rows in real %LOCALAPPDATA%\Khepri\history.db; binary 65 MB with Typst (trim?).
+  1. Check CI for that push: all 3 jobs (Fedora = first Linux build of the Office code; cargo deny).
+  2. On Fedora: `PLAN.md` "Fedora checklist" (suite, menu tests, step 0b, step 7 LibreOffice).
+  3. Step 8 close-out on both (About check, CLAUDE.md: SPINDLE_OFFICE, office_idle_s, Office host, menu refresh). Optional items: `PLAN.md` Open questions.
 - Blockers / open questions: AVI rotation, NVENC short-clip start-up (`design.md`). Tracked `.pyc`: user runs `git rm -r --cached integrations/nautilus/__pycache__ tests/menu/__pycache__`.
-- Updated: 2026-12-15 by Claude (Windows: Phase 6 steps 0a, 1-3 done).
+- Updated: 2026-12-16 by Claude (handoff, Windows).
 
 ## Rules & gotchas
 - Licensing (libimagequant, Fedora vips): `design.md`. Linux C-lib locale gotcha: `fedora.md`.

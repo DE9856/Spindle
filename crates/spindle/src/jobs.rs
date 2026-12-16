@@ -11,7 +11,11 @@ use spindle_core::safety::Caps;
 use spindle_core::space;
 use spindle_core::{ArchiveKind, Detected, ErrorCode, Format, detect};
 use spindle_engines::{self as engines, EngineError, ExtractOptions, Options, Progress};
-use spindle_platform::{PATH_RULES, capabilities};
+use spindle_platform::PATH_RULES;
+
+/// The worker accepts any pair in the matrix: the helper only queues what this machine can
+/// do (`platform::capabilities`), and a sandboxed worker shouldn't probe for Office itself.
+const ANY_ENGINE: spindle_core::Capabilities = spindle_core::Capabilities::ALL;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -178,7 +182,7 @@ pub fn convert(
     if from == target {
         return Err(Failure::new(ErrorCode::UnsupportedFormat, format!("already {}", target.ext())));
     }
-    if !can_convert(input.detected, target, capabilities()) {
+    if !can_convert(input.detected, target, ANY_ENGINE) {
         return Err(Failure::new(
             ErrorCode::UnsupportedFormat,
             format!("{} -> {}", from.ext(), target.ext()),
@@ -343,7 +347,7 @@ impl Write for Budgeted {
 /// and probes the file, writes nothing.
 pub fn plan(path: &Path, target: Format, env: &JobEnv) -> Result<engines::video::Plan, Failure> {
     let input = open_input(path)?;
-    if !can_convert(input.detected, target, capabilities()) {
+    if !can_convert(input.detected, target, ANY_ENGINE) {
         return Err(Failure::new(
             ErrorCode::UnsupportedFormat,
             format!("{} -> {}", input.detected.format.ext(), target.ext()),

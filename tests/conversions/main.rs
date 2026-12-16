@@ -247,6 +247,35 @@ fn check(c: &Case) -> Result<String, String> {
     Ok(method)
 }
 
+/// Every pair this build offers has at least one fixture that exercises it (cheap: no jobs).
+#[test]
+fn every_built_pair_has_a_fixture() {
+    // No fixture can be made here: HEIC needs an HEVC encoder (x265 is GPL); a real iPhone
+    // file is still to come (`design.md` open items).
+    const KNOWN_GAPS: &[Format] = &[Format::Heic];
+    let cases = cases();
+    let mut uncovered = Vec::new();
+    for f in Format::ALL.iter().filter(|f| !KNOWN_GAPS.contains(f)) {
+        for animated in [false, true] {
+            if animated && !matches!(f, Format::Gif | Format::WebP) {
+                continue;
+            }
+            let d = Detected { format: *f, animated };
+            for t in convert_targets(d, Capabilities::default()) {
+                if spindle_engines::built(d, t) && !cases.iter().any(|c| c.detected == d && c.target == t) {
+                    uncovered.push(format!(
+                        "{}{} -> {}",
+                        f.ext(),
+                        if animated { " (animated)" } else { "" },
+                        t.ext()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(uncovered.is_empty(), "built pairs without a fixture:\n{}", uncovered.join("\n"));
+}
+
 #[test]
 fn every_matrix_pair() {
     let cases = cases();

@@ -23,6 +23,9 @@ pub struct Key {
 /// Where Spindle records the verb keys it created (`HKCU\` + this), for uninstall.
 pub const RECORD_KEY: &str = r"Software\Spindle";
 pub const RECORD_VALUE: &str = "MenuKeys";
+/// The executable and `targets --dump` the keys were made from (`menu::refresh`).
+pub const RECORD_EXE: &str = "MenuExe";
+pub const RECORD_DUMP: &str = "MenuDump";
 
 fn verb(path: String, label: &str) -> Key {
     Key {

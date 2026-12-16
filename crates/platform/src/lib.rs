@@ -23,7 +23,8 @@ mod os;
 pub use notify::{notify, notify_now, open_path, reveal};
 pub use os::Os;
 
-use spindle_core::{Capabilities, PathRules};
+use spindle_core::office::OfficeChoice;
+use spindle_core::{Capabilities, OfficeInstall, PathRules};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -64,6 +65,10 @@ pub trait Platform {
     /// In the worker, before it touches a user file: restrict this process to `spec`
     /// (Linux: Landlock, seccomp, no_new_privs). Irreversible.
     fn sandbox_self(spec: &spindle_core::sandbox::Spec) -> SelfReport;
+    /// Office programs installed (Windows: Word/Excel/PowerPoint COM registrations and
+    /// LibreOffice's registry path; Linux: `soffice` in the distro folders). A few registry
+    /// reads or stats; see [`office`] for the cached, overridable result.
+    fn detect_office() -> spindle_core::OfficeInstall;
 }
 
 /// One entry per sandbox layer: its name and `Ok(state)` if active, `Err(why)` if missing.
@@ -176,6 +181,18 @@ impl Confined {
         Ok(())
     }
 
+    /// Hold the process `pid`, started on the worker's behalf (Office, started by COM rather
+    /// than as a child), to the same limits; it is killed with the worker's job. Windows
+    /// only; elsewhere nothing to do (the Office host is Windows-only).
+    pub fn adopt(&self, pid: u32) -> Result<(), String> {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            return job.adopt(pid).map_err(|e| e.to_string());
+        }
+        let _ = pid;
+        Err("no Job Object to add it to".into())
+    }
+
     /// Checked after the worker exited with `status`.
     pub fn limit_hit(&self, status: &std::process::ExitStatus) -> Option<LimitHit> {
         #[cfg(target_os = "linux")]
@@ -259,9 +276,45 @@ pub fn unlabel_after_worker(path: &Path) -> std::io::Result<()> {
 /// Naming rules of the filesystem on this OS.
 pub const PATH_RULES: PathRules = if cfg!(windows) { PathRules::WINDOWS } else { PathRules::UNIX };
 
-/// Optional engines present on this machine. Office/LibreOffice detection comes in phase 6.
+/// Office programs Spindle may use: [`Platform::detect_office`], narrowed by `SPINDLE_OFFICE`
+/// (`auto` | `msoffice` | `libreoffice` | `none`: tests, and forcing LibreOffice on Windows).
+/// Debug builds with `SPINDLE_STATE_DIR` (test mode) default to `none`, so results don't
+/// depend on what the machine has installed; Office tests set `SPINDLE_OFFICE`.
+/// Detected once per process, so a helper re-checks at start.
+pub fn office() -> &'static OfficeInstall {
+    static OFFICE: std::sync::OnceLock<OfficeInstall> = std::sync::OnceLock::new();
+    OFFICE.get_or_init(|| {
+        let test_mode = cfg!(debug_assertions) && std::env::var_os("SPINDLE_STATE_DIR").is_some();
+        let choice = match std::env::var("SPINDLE_OFFICE") {
+            Ok(v) => OfficeChoice::parse(&v).unwrap_or_default(),
+            Err(_) if test_mode => OfficeChoice::None,
+            Err(_) => OfficeChoice::Auto,
+        };
+        if choice == OfficeChoice::None {
+            return OfficeInstall::default();
+        }
+        Os::detect_office().restricted(choice)
+    })
+}
+
+/// Optional engines present on this machine (what the target matrix may offer).
 pub fn capabilities() -> Capabilities {
-    Capabilities { office: false }
+    office().capabilities()
+}
+
+/// The program a COM `LocalServer32` command line starts, if that file exists:
+/// `"C:\Program Files\...\WINWORD.EXE" /Automation` or the same unquoted (spaces and all).
+pub fn com_server_exists(command: &str) -> bool {
+    com_server_path(command).is_some_and(|p| p.is_file())
+}
+
+fn com_server_path(command: &str) -> Option<PathBuf> {
+    let c = command.trim();
+    if let Some(rest) = c.strip_prefix('"') {
+        return rest.split('"').next().filter(|p| !p.is_empty()).map(PathBuf::from);
+    }
+    let end = c.to_ascii_lowercase().find(".exe")? + 4;
+    Some(PathBuf::from(&c[..end]))
 }
 
 /// Start writing `len` bytes at `offset` of `file` to disk in the background, without
@@ -504,6 +557,61 @@ pub fn request_stop(pid: u32) {
     Os::request_stop(pid)
 }
 
+/// Wait up to `timeout` for the process `pid` to end; true if it did (or was never there).
+/// Blocking: call off the async threads.
+pub fn wait_process(pid: u32, timeout: std::time::Duration) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        // SAFETY: plain open/wait/close of a process handle.
+        unsafe {
+            let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if h.is_null() {
+                return true;
+            }
+            let r = WaitForSingleObject(h, timeout.as_millis().min(u32::MAX as u128 - 1) as u32);
+            CloseHandle(h);
+            r != WAIT_TIMEOUT
+        }
+    }
+    #[cfg(unix)]
+    {
+        let end = std::time::Instant::now() + timeout;
+        // SAFETY: kill(pid, 0) only checks existence.
+        while unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+            if std::time::Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        true
+    }
+}
+
+/// Kill the process `pid` at once (the Office a killed Office host started, when it couldn't
+/// be put in the host's Job Object). Errors are ignored: it may be gone already.
+pub fn kill_process(pid: u32) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+        // SAFETY: plain open/terminate/close of a process handle.
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !h.is_null() {
+                TerminateProcess(h, 1);
+                CloseHandle(h);
+            }
+        }
+    }
+    #[cfg(unix)]
+    // SAFETY: plain kill(2).
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+    }
+}
+
 /// GPUs + driver versions as text (Windows: display adapters' description and driver
 /// version from the registry; Linux: DRM cards' PCI ids and driver, NVIDIA driver version,
 /// kernel release). Only compared for equality.
@@ -526,6 +634,19 @@ pub fn propagate_zone(archive: &Path, root: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn com_server_command_lines() {
+        use std::path::PathBuf;
+        let p = |c: &str| super::com_server_path(c);
+        let word = r"C:\Program Files\Microsoft Office\Root\Office16\WINWORD.EXE";
+        assert_eq!(p(&format!("{word} /Automation")), Some(PathBuf::from(word)), "unquoted, spaces");
+        assert_eq!(p(&format!("\"{word}\" /Automation")), Some(PathBuf::from(word)));
+        assert_eq!(p(r"C:\x\excel.exe"), Some(PathBuf::from(r"C:\x\excel.exe")));
+        assert_eq!(p("rundll32 something"), None);
+        assert_eq!(p("\"\" /x"), None);
+        assert!(!super::com_server_exists(r"C:\Spindle-missing\WINWORD.EXE /Automation"));
+    }
+
     #[test]
     fn app_endpoint_sits_next_to_the_helpers() {
         use std::path::Path;

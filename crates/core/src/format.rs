@@ -162,6 +162,10 @@ pub const MIME_ALIASES: &[(&str, Format)] = &[
     ("application/x-zstd-compressed-tar", Format::Zstd),
     ("application/x-cd-image", Format::Iso),
     ("text/x-markdown", Format::Md),
+    ("text/x-csv", Format::Csv),
+    ("text/x-comma-separated-values", Format::Csv),
+    ("application/csv", Format::Csv),
+    ("application/x-msexcel", Format::Xls),
 ];
 
 impl Format {

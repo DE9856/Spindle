@@ -19,6 +19,7 @@ mod ff;
 pub mod gpu;
 pub mod image;
 pub mod markdown;
+pub mod office;
 pub mod quality;
 mod readahead;
 pub mod sheet;
@@ -167,14 +168,12 @@ pub fn built(input: Detected, target: Format) -> bool {
         (Video, Image) => target == Format::Gif,
         // Animated GIF/WebP -> video (frames from libvips).
         (Image, Video) => input.animated,
-        // Built-in documents (phase 6): spreadsheets, Markdown -> HTML. PDF comes next.
-        (Document, Document) => matches!(
-            (input.format, target),
-            (Format::Csv, Format::Xlsx)
-                | (Format::Xlsx | Format::Xls | Format::Ods, Format::Csv)
-                | (Format::Md, Format::Html | Format::Pdf)
-                | (Format::Txt, Format::Pdf)
-        ),
+        // Built-in documents (phase 6), and Office pairs when this build drives some Office
+        // program (which one a machine uses: `office::built_for`, checked by the caller).
+        (Document, Document) => {
+            spindle_core::matrix::builtin_document(input.format, target)
+                || (spindle_core::DocGroup::of(input.format).is_some() && cfg!(windows))
+        }
         // image -> PDF (phase 9)
         _ => false,
     }

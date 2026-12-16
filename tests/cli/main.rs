@@ -195,6 +195,36 @@ fn info_reports_sandbox_layers_and_jobs_run_without_them() {
     s.wait_idle();
 }
 
+/// Menus (Explorer keys, GNOME cache) come from `targets --dump`: the built-in document
+/// pairs are in it, text types are offered by name only, and `.txt` offers just PDF.
+#[test]
+fn targets_offer_builtin_documents() {
+    let s = Session::new(&[]);
+    let o = s.run(&["targets", "--dump"]);
+    assert!(o.status.success(), "{}", text(&o).1);
+    let dump: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let conv = |mime: &str| dump["convert"][mime].clone();
+    assert_eq!(conv("text/csv"), serde_json::json!(["xlsx"]));
+    assert_eq!(conv("text/markdown"), serde_json::json!(["html", "pdf"]));
+    assert_eq!(conv("text/plain"), serde_json::json!(["pdf"]));
+    for m in [
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "application/vnd.oasis.opendocument.spreadsheet",
+    ] {
+        assert_eq!(conv(m), serde_json::json!(["csv"]), "{m}");
+    }
+    assert_eq!(dump["by_name"]["text/plain"], serde_json::json!(["txt", "text"]));
+    assert_eq!(dump["by_name"]["text/markdown"], serde_json::json!(["md", "markdown"]));
+    assert_eq!(dump["aliases"]["text/x-csv"], "text/csv");
+    assert_eq!(dump["aliases"]["application/x-msexcel"], "application/vnd.ms-excel");
+    // A file is judged by content + name, like the worker does.
+    let csv = s.copy("docs/ids.csv");
+    assert_eq!(text(&s.run(&["targets", &csv])).0.trim(), "xlsx");
+    let o = s.run(&["targets", "--mime", "text/plain"]);
+    assert_eq!(text(&o).0.trim(), "pdf");
+}
+
 #[test]
 fn status_without_helper_and_bad_ids() {
     let s = Session::new(&[]);

@@ -140,6 +140,16 @@ fn menus_by_selection() {
     assert_eq!(labels("folder+file"), ["Compress to"]);
     assert!(m["sftp"].as_array().unwrap().is_empty(), "hidden for non-local files");
     assert_eq!(labels("unknown"), ["Compress to"]);
+    // Built-in documents (phase 6). Office pairs appear only with Office (step 5).
+    assert_eq!(sub("csv", "Convert to"), ["XLSX"]);
+    assert_eq!(sub("csv-alias", "Convert to"), ["XLSX"], "alias + upper-case extension");
+    assert_eq!(sub("md", "Convert to"), ["HTML", "PDF"]);
+    assert_eq!(sub("txt", "Convert to"), ["PDF"], ".txt offers only PDF");
+    assert_eq!(labels("log"), ["Compress to"], "text/plain without .txt isn't offered");
+    for case in ["xlsx", "xls-alias", "ods", "xlsx+ods"] {
+        assert_eq!(sub(case, "Convert to"), ["CSV"], "{case}");
+    }
+    assert_eq!(sub("md+txt", "Convert to"), ["PDF"], "common target");
 }
 
 #[test]

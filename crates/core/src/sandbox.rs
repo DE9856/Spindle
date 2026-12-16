@@ -21,6 +21,9 @@ pub struct Spec {
     /// CPU-time limit (all threads); 0 = none. A backstop: the helper's wall-clock timeout
     /// normally stops a job first.
     pub cpu_secs: u64,
+    /// Processes allowed besides the worker (Windows Job Object). 0 for workers: they may
+    /// start nothing. The Office host's job also holds the Office it starts.
+    pub extra_processes: u32,
 }
 
 /// One sandbox layer as `spindle info` shows it (`spindle --sandbox-check` output).
@@ -78,6 +81,7 @@ mod tests {
             scratch: Some(PathBuf::from("/state/scratch/01J").into()),
             memory_bytes: 2048 * MB,
             cpu_secs: 960,
+            extra_processes: 16,
         };
         let back: Spec = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);

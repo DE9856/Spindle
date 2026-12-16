@@ -120,6 +120,21 @@ pub struct WorkerJob {
     pub job: JobSpec,
 }
 
+/// The Office host's note after starting its app (`spindle --worker --office <app>`), one
+/// line on stdout: `{"office_started":{"pid":..,"owned":..}}`. The helper adds an owned
+/// Office process to the host's Job Object, so it dies with the host (timeout, crash, helper
+/// exit); `owned: false` (the user's own PowerPoint) is never touched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficeStarted {
+    pub pid: Option<u32>,
+    pub owned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficeNote {
+    pub office_started: OfficeStarted,
+}
+
 /// Frontend -> helper.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

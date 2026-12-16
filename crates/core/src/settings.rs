@@ -66,6 +66,8 @@ pub struct Settings {
     pub worker_memory_mb: u64,
     /// Memory limit per video worker (MB; decode + filters + encode), capped at half the RAM.
     pub video_worker_memory_mb: u64,
+    /// Office (Word/Excel/PowerPoint) quits this many seconds after its last document job.
+    pub office_idle_s: u64,
     /// Encoder preset for jobs that don't name one (menus always use this).
     pub quality: Quality,
     pub output: OutputRule,
@@ -83,6 +85,7 @@ impl Default for Settings {
             extraction: Caps::default(),
             worker_memory_mb: 2048,
             video_worker_memory_mb: 4096,
+            office_idle_s: 60,
             quality: Quality::Fast,
             output: OutputRule::NextToSource,
             output_folder: None,
@@ -121,6 +124,7 @@ impl Settings {
         // Below this, ordinary jobs fail; the 100 MP image limit alone needs ~400 MB.
         s.worker_memory_mb = s.worker_memory_mb.max(512);
         s.video_worker_memory_mb = s.video_worker_memory_mb.max(512);
+        s.office_idle_s = s.office_idle_s.clamp(5, 3600);
         Ok(s)
     }
 }
@@ -143,6 +147,8 @@ mod tests {
         assert_eq!(Settings::parse(r#"{"idle_timeout_s": 0}"#).unwrap().idle_timeout_s, 5);
         assert!(Settings::parse(r#"{"idle_timeout_s": "soon"}"#).is_err());
         assert_eq!(Settings::parse(r#"{"worker_memory_mb": 10}"#).unwrap().worker_memory_mb, 512);
+        assert_eq!(s.office_idle_s, 60);
+        assert_eq!(Settings::parse(r#"{"office_idle_s": 0}"#).unwrap().office_idle_s, 5);
         assert_eq!(s.video_worker_memory_mb, 4096);
         assert!(Settings::parse("not json").is_err());
     }

@@ -63,6 +63,19 @@ if mode == "list":
         "folder+file": [File(d + "/A", "inode/directory", directory=True), File(d + "/a.png", "image/png")],
         "sftp": [File(None, "image/png", scheme="sftp")],
         "unknown": [File(d + "/a.xyz", "application/octet-stream")],
+        "csv": [File(d + "/data.csv", "text/csv")],
+        "csv-alias": [File(d + "/data.CSV", "text/x-comma-separated-values")],
+        "md": [File(d + "/README.md", "text/markdown")],
+        "txt": [File(d + "/notes.txt", "text/plain")],
+        "log": [File(d + "/app.log", "text/plain")],
+        "xlsx": [File(d + "/book.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")],
+        "xls-alias": [File(d + "/old.xls", "application/x-msexcel")],
+        "ods": [File(d + "/book.ods", "application/vnd.oasis.opendocument.spreadsheet")],
+        "xlsx+ods": [
+            File(d + "/a.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            File(d + "/b.ods", "application/vnd.oasis.opendocument.spreadsheet"),
+        ],
+        "md+txt": [File(d + "/a.md", "text/markdown"), File(d + "/b.txt", "text/plain")],
     }
     print(json.dumps({k: tree(provider.get_file_items(v)) for k, v in cases.items()}))
 else:

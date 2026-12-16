@@ -591,3 +591,69 @@ fn phase6_quality_presets() {
         }
     }
 }
+
+/// Phase 6 built-in documents (`PLAN.md` step 4): CSV 100k rows -> XLSX, a 10-page
+/// Markdown -> PDF (target < 1 s). One sandboxed worker job each, median of 3.
+#[test]
+#[ignore = "perf: run in release with --ignored"]
+fn phase6_builtin_documents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+
+    // Mixed columns like a real export: id, code with leading zeros, text, amount, date.
+    let csv = d.join("orders.csv");
+    let mut s = String::from("id,code,customer,amount,date\n");
+    for i in 0..100_000u32 {
+        s.push_str(&format!(
+            "{i},{:06},Customer {} Ltd,{}.{:02},2026-{:02}-{:02}\n",
+            i % 9973,
+            i % 5000,
+            i % 10_000,
+            i % 100,
+            i % 12 + 1,
+            i % 28 + 1
+        ));
+    }
+    std::fs::write(&csv, &s).unwrap();
+
+    // About 10 A4 pages: headings, paragraphs, a list, a table, a code block per section.
+    let md = d.join("report.md");
+    let mut m = String::from("# Quarterly report\n\n");
+    for sec in 1..=10 {
+        m.push_str(&format!("## Section {sec}\n\n"));
+        for _ in 0..3 {
+            m.push_str(
+                &"The quick brown fox jumps over the lazy dog, with **bold**, *italic* and `code`. "
+                    .repeat(6),
+            );
+            m.push_str("\n\n");
+        }
+        m.push_str(
+            "- first point\n- second point\n  - nested\n\n| Item | Qty | Note |\n|------|----:|------|\n",
+        );
+        for r in 1..=8 {
+            m.push_str(&format!("| item {r} | {} | ok |\n", r * 3));
+        }
+        m.push_str("\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n");
+    }
+    std::fs::write(&md, &m).unwrap();
+
+    let run = |input: &Path, target: &str| {
+        let runs: Vec<(Duration, u64, String)> =
+            (0..3).map(|_| worker_job(d, "convert", &[input], target, serde_json::json!({}))).collect();
+        let (_, bytes, method) = runs[0].clone();
+        (median(runs.into_iter().map(|r| r.0).collect()), bytes, method)
+    };
+    let (t_csv, b_csv, _) = run(&csv, "xlsx");
+    println!(
+        "CSV 100k rows ({:.1} MB) -> XLSX: {:.0} ms, {:.1} MB",
+        s.len() as f64 / 1e6,
+        ms(t_csv),
+        b_csv as f64 / 1e6
+    );
+    let (t_md, b_md, method) = run(&md, "pdf");
+    println!("10-section MD -> PDF: {:.0} ms, {} KB ({method})   target < 1000 ms", ms(t_md), b_md / 1000);
+    if !cfg!(debug_assertions) {
+        assert!(t_md < Duration::from_secs(1), "{t_md:?}");
+    }
+}

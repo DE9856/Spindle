@@ -33,25 +33,35 @@ def _stamp():
     return [st.st_size, st.st_mtime_ns]
 
 
+def _mtime(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
 class _Targets:
-    """The cached dump, reloaded only when the binary changed."""
+    """The cached dump, reloaded when the binary changed or the helper rewrote the cache
+    (LibreOffice installed or removed: `menu::refresh`)."""
 
     def __init__(self):
         self.stamp = None
+        self.mtime = None
         self.dump = None
 
     def get(self):
         stamp = _stamp()
         if stamp is None:
             return None
-        if self.dump is not None and self.stamp == stamp:
-            return self.dump
         path = _cache_path()
+        mtime = _mtime(path)
+        if self.dump is not None and self.stamp == stamp and self.mtime == mtime:
+            return self.dump
         try:
             with open(path, encoding="utf-8") as f:
                 cached = json.load(f)
             if cached.get("stamp") == stamp:
-                self.stamp, self.dump = stamp, cached["dump"]
+                self.stamp, self.mtime, self.dump = stamp, mtime, cached["dump"]
                 return self.dump
         except (OSError, ValueError, KeyError):
             pass
@@ -75,7 +85,7 @@ class _Targets:
             os.replace(tmp, path)
         except OSError:
             pass
-        self.stamp, self.dump = stamp, dump
+        self.stamp, self.mtime, self.dump = stamp, _mtime(path), dump
         return dump
 
 
@@ -99,6 +109,11 @@ def _run(args):
 
 def _label(ext):
     return ext.upper()
+
+
+def _ext(path):
+    name = os.path.basename(path)
+    return name.rpartition(".")[2].lower() if "." in name else ""
 
 
 def _archive_stem(name):
@@ -137,9 +152,15 @@ def build_items(dump, files, run=_run):
         return top
 
     # Convert to > : targets every selected file can take (order of the first file's list).
+    # Text MIME types count only with the extension detection trusts (`a.log` is text/plain too).
+    by_name = dump.get("by_name", {})
     if not any(dirs):
         lists = []
-        for m in mimes:
+        for m, p in zip(mimes, paths):
+            names = by_name.get(m)
+            if names is not None and _ext(p) not in names:
+                lists.append([])
+                continue
             t = list(dump.get("convert", {}).get(m, []))
             t += [x for x in dump.get("animated", {}).get(m, []) if x not in t]
             lists.append(t)

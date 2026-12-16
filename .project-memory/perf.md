@@ -12,7 +12,7 @@ Benches: `cargo test --release -p spindle --test perf -- --ignored --nocapture p
 | 12 MP JPEG -> WebP < 1 s | 0.60 s | - | met |
 | 100 photos < 20 s on 8 cores | 100 noisy 12 MP JPEG->WebP, sandboxed: 16.1 s release (2026-11-26, battery) | - | met |
 | 1 GB ZIP extract <= 1.5x 7-Zip | 0.24 vs 0.68 s (382 MB) | - | met |
-| DOCX -> PDF | - | - | phase 6 |
+| DOCX -> PDF < 1.5 s warm / < 6 s cold | - | debug: warm 0.4-0.5 s; cold 5.7 s (disk cached), 15.4 s first after a while | warm met; cold met only with Office in the disk cache |
 | Idle helper < 30 MB | RSS 32.5 MB, PSS 16.7 MB (126 libs, Fedora libvips) | - | PSS met; RSS open (minimal libvips in packaging) |
 
 ## Phase 1 review (2026-11-21)
@@ -122,3 +122,11 @@ Same bench, same values. Worker sandboxed like a helper job (bench now passes a 
 ## Phase 6 step 3: Typst PDF (Windows release, 2026-12-15)
 - spindle.exe 23.7 MB -> 65.4 MB (Typst + its data; bundled Noto fonts 2.9 MB). `--help` still ~40 ms (delay-load unaffected).
 - notes.md 1 page 27 ms · long.txt 4 pages 52 ms · report.md (image + emoji: system font scan) 157 ms · long-table.md 58 pages 1.27 s (debug build: 16.8 s). Target 10-page MD < 1 s: met.
+
+## Phase 6 step 6: Office COM (Windows debug build, 2026-12-16, Office 16 C2R)
+- Cold Word = host start + Word start ~4.2 s (DOCX -> ODT); first PDF export adds ~1.3 s (PDF exporter loads once); warm DOCX/ODT/RTF -> PDF 0.4-0.5 s, between formats 0.2-0.35 s.
+- Fully cold (first Office run in a while): DOCX -> PDF 15.4 s, XLSX -> PDF 7.9 s; PPTX -> PDF 1.9 s (PowerPoint was recent).
+- Excel's first PDF of workbook.xlsx is 4.1 MB (Excel embeds fonts); fine, not ours to shrink.
+
+## Phase 6 step 4: built-in documents (Windows release, 2026-12-16, `perf phase6_builtin_documents`)
+- CSV 100k rows (5.0 MB) -> XLSX: 1155 ms, 3.0 MB. 10-section MD -> PDF (Typst, 8 pages): 270 ms (target < 1 s: met). Median of 3, worker at Medium (bench doesn't label its `.part`).

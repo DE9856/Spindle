@@ -52,8 +52,20 @@ impl Run {
 /// sandbox; on Linux the worker's own layers are what is tested here), unless the test turns
 /// the sandbox off.
 fn worker(job: &Value, env: &[(&str, &str)]) -> Run {
+    // Like the helper: a scratch folder (labelled for the worker) as its temp folder, next to
+    // the job's output. Without one the worker stays at Medium on Windows (its temp folder
+    // isn't writable at Low) and the write check would have nothing to test.
+    // (A probe job has no output: a temporary folder then.)
+    let probe_dir = tempfile::tempdir().unwrap();
+    let scratch = match job["options"]["output"].as_str() {
+        Some(out) => Path::new(out).parent().unwrap().join("scratch"),
+        None => probe_dir.path().join("scratch"),
+    };
+    std::fs::create_dir_all(&scratch).unwrap();
+    spindle_platform::label_for_worker(&scratch).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_spindle"));
     cmd.arg("--worker")
+        .envs([("TMPDIR", &scratch), ("TMP", &scratch), ("TEMP", &scratch)])
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -32,12 +32,19 @@ pub fn fingerprint(exe: &Path) -> String {
 pub struct MachineInfo {
     pub gpu: GpuReport,
     pub sandbox: Vec<spindle_core::sandbox::Layer>,
+    /// Office programs used for DOCX/XLSX/PPTX (`platform::office`).
+    #[serde(default)]
+    pub office: spindle_core::OfficeInstall,
 }
 
 /// [`MachineInfo`] for the `spindle` executable `exe` (its GPU cache is `<state>/gpu.json`).
 pub fn machine_info(exe: &Path, reprobe: bool) -> MachineInfo {
     let cache = spindle_platform::state_dir().map(|d| d.join("gpu.json"));
-    MachineInfo { gpu: report(exe, cache.as_deref(), reprobe), sandbox: sandbox_layers(exe) }
+    MachineInfo {
+        gpu: report(exe, cache.as_deref(), reprobe),
+        sandbox: sandbox_layers(exe),
+        office: spindle_platform::office().clone(),
+    }
 }
 
 /// Run `spindle --sandbox-check` in a child and read the layers it reports.

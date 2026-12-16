@@ -39,21 +39,28 @@ enum Want {
     Refused(&'static str),
     /// Extracts; only these entries appear (relative to the output).
     Extracts(&'static [&'static str]),
+    /// Converts (the input is hostile, the output safe); the output contains these strings.
+    Converts(&'static [&'static str]),
 }
 
 /// Work two levels deep so `../../x` would still land inside the temp dir (and be seen).
-fn run(file: &str, op: &[&str]) -> (Outcome, tempfile::TempDir) {
+/// The input is `tests/fixtures/malicious/<file>`, or `bytes` for inputs too big to commit.
+fn run(file: &str, bytes: Option<&[u8]>, op: &[&str]) -> (Outcome, tempfile::TempDir) {
     let tmp = tempfile::tempdir().unwrap();
     let work = tmp.path().join("a/b");
     fs::create_dir_all(&work).unwrap();
-    let src = fixtures().join("malicious").join(file);
-    fs::copy(&src, work.join(file)).unwrap();
+    match bytes {
+        Some(b) => fs::write(work.join(file), b).unwrap(),
+        None => {
+            fs::copy(fixtures().join("malicious").join(file), work.join(file)).unwrap();
+        }
+    }
     // Straight to the worker (the process that parses), so its memory counts as our child's.
     (worker_job(&work, op, file), tmp)
 }
 
-fn check(file: &str, op: &[&str], want: Want) -> Result<(), String> {
-    let (out, tmp) = run(file, op);
+fn check(file: &str, bytes: Option<&[u8]>, op: &[&str], want: Want) -> Result<(), String> {
+    let (out, tmp) = run(file, bytes, op);
     let everything = tree(tmp.path());
     match (want, out) {
         (Want::Refused(code), Outcome::Failed { code: got, detail }) => {
@@ -81,6 +88,18 @@ fn check(file: &str, op: &[&str], want: Want) -> Result<(), String> {
                 if target.is_absolute() || target.components().any(|c| c == std::path::Component::ParentDir) {
                     return Err(format!("dangerous link kept: {} -> {}", p.display(), target.display()));
                 }
+            }
+        }
+        (Want::Converts(needles), Outcome::Done { output, .. }) => {
+            let body = fs::read(&output).map_err(|e| format!("output {}: {e}", output.display()))?;
+            let body = String::from_utf8_lossy(&body);
+            if let Some(n) = needles.iter().find(|n| !body.contains(**n)) {
+                return Err(format!("output lacks {n:?}"));
+            }
+            let outside: Vec<_> =
+                everything.iter().filter(|p| !p.starts_with("a/b/")).filter(|p| !p.ends_with('/')).collect();
+            if !outside.is_empty() {
+                return Err(format!("written outside: {outside:?}"));
             }
         }
         (want, got) => return Err(format!("{got:?}, want {want:?}")),
@@ -146,11 +165,32 @@ fn malicious_inputs_are_handled() {
         ("truncated.zip", extract, corrupt),
         ("truncated.7z", extract, corrupt),
         ("truncated.tar.gz", extract, corrupt),
+        // Documents (phase 6).
+        // The zip crate (under calamine) refuses to inflate past the declared size.
+        ("bomb-understated.xlsx", &["convert", "--to", "csv"], corrupt),
+        ("bomb-declared.xlsx", &["convert", "--to", "csv"], refused),
+        ("cols-over-cap.csv", &["convert", "--to", "xlsx"], refused),
+        ("typst-injection.md", &["convert", "--to", "pdf"], Want::Converts(&["%PDF"])),
+        (
+            "script.md",
+            &["convert", "--to", "html"],
+            Want::Converts(&["Content-Security-Policy", "default-src 'none'"]),
+        ),
+        ("one-line.txt", &["convert", "--to", "pdf"], Want::Converts(&["%PDF"])),
     ];
+    // Too big to commit (2+ MB): one row past Excel's 1,048,576.
+    let rows_over_cap = "1\n".repeat(1_048_577).into_bytes();
+    let generated: Vec<(&str, &[u8], &[&str], Want)> =
+        vec![("rows-over-cap.csv", &rows_over_cap, &["convert", "--to", "xlsx"], refused)];
     assert!(!Path::new("/tmp/spindle-evil.txt").exists(), "leftover from an earlier run");
     let mut failures = Vec::new();
     for (file, op, want) in &cases {
-        if let Err(e) = check(file, op, *want) {
+        if let Err(e) = check(file, None, op, *want) {
+            failures.push(format!("{file}: {e}"));
+        }
+    }
+    for (file, bytes, op, want) in &generated {
+        if let Err(e) = check(file, Some(bytes), op, *want) {
             failures.push(format!("{file}: {e}"));
         }
     }

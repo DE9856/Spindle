@@ -14,6 +14,7 @@ pub mod client;
 pub mod folder;
 pub mod gpu;
 pub mod history;
+mod office;
 pub mod output;
 pub mod server;
 mod shared;
@@ -110,6 +111,12 @@ pub struct Config {
     /// Put OS limits on workers (Linux cgroups + RLIMIT_CPU): set up once in
     /// [`Helper::new`]. Off in [`Config::new`] (tests opt in); the binary turns it on.
     pub confine: bool,
+    /// The Office program this build and machine use for an input format, if any (the binary
+    /// passes detection, `platform::office`, limited to what it drives). Such jobs run in a
+    /// warm Office host (`office.rs`). Default: none (tests opt in).
+    pub office_engine: fn(Format) -> Option<spindle_core::OfficeApp>,
+    /// Settings (`office_idle_s`): an Office host stops this long after its last job.
+    pub office_idle: Duration,
 }
 
 /// Notification output.
@@ -165,7 +172,8 @@ impl Config {
             (Pool::VideoCpu, 1),
             (Pool::VideoGpu, 2),
             (Pool::Archive, 2),
-            (Pool::Docs, 1),
+            // One per Office app (Word, Excel, PowerPoint); each app's host takes one at a time.
+            (Pool::Docs, 3),
         ]);
         Config {
             worker_exe,
@@ -193,6 +201,8 @@ impl Config {
             gpu_cache: None,
             scratch_dir: None,
             confine: false,
+            office_engine: |_| None,
+            office_idle: Duration::from_secs(defaults.office_idle_s),
             worker_memory: sandbox::memory_cap(defaults.worker_memory_mb, spindle_platform::total_memory()),
             video_worker_memory: sandbox::memory_cap(
                 defaults.video_worker_memory_mb,
@@ -383,6 +393,8 @@ struct Inner {
     auto_parallel: usize,
     /// The app window has focus: its jobs' notifications are skipped.
     app_focused: std::sync::atomic::AtomicBool,
+    /// Warm Office hosts, one per app.
+    offices: office::Offices,
 }
 
 /// The settings the helper applies on `reload_settings`, without a restart.
@@ -397,6 +409,8 @@ pub struct Live {
     pub output_base: Option<PathBuf>,
     /// Idle exit; `None` = the server's own (start-up) value.
     pub idle: Option<Duration>,
+    /// An Office host stops this long after its last job.
+    pub office_idle: Duration,
 }
 
 /// Idle exit from the settings (default 5 min); debug builds: `SPINDLE_IDLE_MS` (tests).
@@ -494,6 +508,7 @@ impl Helper {
             video_worker_memory: cfg.video_worker_memory,
             output_base: cfg.output_base.clone(),
             idle: None,
+            office_idle: cfg.office_idle,
         };
         let auto_parallel = auto_parallel();
         let (events, _) = broadcast::channel(4096);
@@ -531,6 +546,7 @@ impl Helper {
                 live: Mutex::new(live),
                 auto_parallel,
                 app_focused: std::sync::atomic::AtomicBool::new(false),
+                offices: office::Offices::default(),
             }),
         }
     }
@@ -556,6 +572,7 @@ impl Helper {
             video_worker_memory: sandbox::memory_cap(s.video_worker_memory_mb, ram),
             output_base: output_base(s, self.inner.cfg.fallback_dir.as_deref()),
             idle: Some(idle_for(s)),
+            office_idle: Duration::from_secs(s.office_idle_s),
         };
         let before = std::mem::replace(&mut *lock(&self.inner.live), next.clone()).max_parallel;
         let global = &self.inner.global;
@@ -1250,6 +1267,13 @@ impl Helper {
         let timeout = self.timeout_for(pool, bytes);
         let sb = sandbox_spec(&spec, pending.as_ref(), scratch.path(), &live, pool, timeout);
         spec.options.insert("sandbox".into(), serde_json::to_value(&sb).unwrap_or_default());
+        // Office documents run in that app's warm host instead of a one-job worker.
+        let office_app = match (spec.op, pool) {
+            (Op::Convert, Pool::Docs) => {
+                spec.inputs.first().and_then(|p| ext_format(&p.0)).and_then(cfg.office_engine)
+            }
+            _ => None,
+        };
         let wj = WorkerJob { job_id: id, job: spec };
         let mut last_crash = String::new();
         if cancel.is_cancelled() {
@@ -1284,7 +1308,11 @@ impl Helper {
                 eta_s: None,
             });
             let name = format!("{id}-{attempt}");
-            match self.run_worker(&wj, &name, &sb, scratch.path(), &cancel, deadline).await {
+            let ran = match office_app {
+                Some(app) => self.run_office(app, &wj, &cancel, deadline).await,
+                None => self.run_worker(&wj, &name, &sb, scratch.path(), &cancel, deadline).await,
+            };
+            match ran {
                 Attempt::Finished(msg) => return self.finish(settle(id, pending, msg, mtime).await),
                 Attempt::Cancelled => {
                     discard(pending).await;
@@ -1567,6 +1595,7 @@ fn sandbox_spec(
         scratch: scratch.map(|s| WirePath(s.to_owned())),
         memory_bytes,
         cpu_secs: sandbox::cpu_cap(timeout.as_secs(), cores),
+        extra_processes: 0,
     }
 }
 

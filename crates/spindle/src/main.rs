@@ -4,6 +4,7 @@
 mod helper;
 mod jobs;
 mod limit;
+mod office_worker;
 mod remote;
 mod report;
 mod worker;
@@ -283,7 +284,7 @@ fn gpu_info(rep: Reporter, reprobe: bool) -> bool {
         println!("{}", serde_json::to_string(&info).expect("serializable"));
         return true;
     }
-    let (r, sandbox) = (info.gpu, info.sandbox);
+    let (r, sandbox, office) = (info.gpu, info.sandbox, info.office);
     println!("GPU encoders");
     if let Some(e) = &r.error {
         println!("  probe failed: {e} (CPU encoders are used)");
@@ -305,6 +306,19 @@ fn gpu_info(rep: Reporter, reprobe: bool) -> bool {
     }
     if sandbox.iter().any(|l| !l.active) {
         println!("  (jobs still run, with the layers that are active)");
+    }
+    println!("Office documents");
+    for (group, label) in
+        spindle_core::DocGroup::ALL.into_iter().zip(["DOCX ODT RTF", "XLSX XLS ODS", "PPTX ODP"])
+    {
+        let engine = office.engine(group).map_or("not detected", |a| a.label());
+        println!("  {label:<13} {engine}");
+    }
+    if let Some(dir) = &office.libreoffice {
+        println!("  LibreOffice   {}", dir.display());
+    }
+    for n in &office.notes {
+        println!("  note: {n}");
     }
     true
 }
@@ -411,6 +425,12 @@ fn dump_targets() -> String {
     }
     let aliases: serde_json::Map<_, _> =
         spindle_core::format::MIME_ALIASES.iter().map(|(a, f)| ((*a).to_owned(), f.mime().into())).collect();
+    // Text formats have no magic: detection trusts only these extensions, but GNOME calls any
+    // text file (`.log`, `.ini`, source) `text/plain`. The menu offers them by name too.
+    let by_name: serde_json::Map<_, _> = [Format::Csv, Format::Md, Format::Txt]
+        .iter()
+        .map(|f| (f.mime().to_owned(), f.extensions().into()))
+        .collect();
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "convert": convert,
@@ -419,6 +439,7 @@ fn dump_targets() -> String {
         "compress": ArchiveKind::ALL.iter().map(|k| k.ext()).collect::<Vec<_>>(),
         "contents": contents,
         "aliases": aliases,
+        "by_name": by_name,
     })
     .to_string()
 }
@@ -537,7 +558,24 @@ fn history(rep: Reporter, limit: usize) -> bool {
 
 /// Targets the menus and `targets` offer: matrix pairs this build has an engine for.
 fn offered(d: Detected) -> Vec<Format> {
-    convert_targets(d, capabilities()).into_iter().filter(|t| spindle_engines::built(d, *t)).collect()
+    convert_targets(d, capabilities()).into_iter().filter(|t| can_offer(d, *t)).collect()
+}
+
+/// A matrix pair this build can do here: an engine for it is built, and for an Office pair,
+/// the program this machine would use is one this build drives (`engines::office::built_for`).
+fn can_offer(d: Detected, t: Format) -> bool {
+    if !spindle_engines::built(d, t) {
+        return false;
+    }
+    if spindle_core::matrix::builtin_document(d.format, t) {
+        return true;
+    }
+    match spindle_core::DocGroup::of(d.format) {
+        Some(_) => {
+            spindle_platform::office().engine_for(d.format).is_some_and(spindle_engines::office::built_for)
+        }
+        None => true,
+    }
 }
 
 fn targets(rep: Reporter, mime: Option<&str>, file: Option<&Path>) -> anyhow::Result<()> {
@@ -581,7 +619,13 @@ fn app(paths: Vec<PathBuf>) -> ExitCode {
 fn main() -> ExitCode {
     // Process roles that aren't CLI commands (CLAUDE.md: single binary, CLI | --helper | --worker).
     match std::env::args_os().nth(1).as_deref().and_then(|a| a.to_str()) {
-        Some("--worker") => return worker::run(),
+        Some("--worker") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            return match args.first().map(String::as_str) {
+                Some("--office") => office_worker::run(args.get(1).map(String::as_str)),
+                _ => worker::run(),
+            };
+        }
         Some("--helper") => return helper::run(),
         Some("--gpu-probe") => return gpu_probe(),
         Some("--sandbox-check") => return sandbox_check(),

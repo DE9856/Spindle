@@ -60,6 +60,10 @@ name = "sandbox"
 path = "../../tests/sandbox/main.rs"
 
 [[test]]
+name = "office"
+path = "../../tests/office/main.rs"
+
+[[test]]
 name = "perf"
 path = "../../tests/perf/main.rs"
 

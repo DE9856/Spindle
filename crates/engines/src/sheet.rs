@@ -275,8 +275,10 @@ pub fn sheets_to_csv(
     }
 }
 
-/// XLSX/ODS are ZIPs: the archive caps apply before anything is decompressed. calamine
-/// keeps sheets in memory, so the worker's memory limit is the second line.
+/// XLSX/ODS are ZIPs: the archive caps apply before anything is decompressed. Understated
+/// headers are caught by the zip crate calamine reads through: it refuses to inflate past an
+/// entry's declared size (corrupt_file; `tests/safety` bomb-understated.xlsx). calamine keeps
+/// sheets in memory, so the worker's memory limit is the last line.
 fn zip_precheck(input: &mut Box<dyn Input>, caps: &Caps) -> Result<(), EngineError> {
     let archive_bytes = input.seek(SeekFrom::End(0)).map_err(io_err)?;
     input.rewind().map_err(io_err)?;

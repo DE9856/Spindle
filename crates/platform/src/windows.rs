@@ -54,13 +54,46 @@ fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMO
 }
 
 impl Platform for Os {
+    /// Word/Excel/PowerPoint: ProgID -> CLSID -> a `LocalServer32` whose program exists (both
+    /// registry views: 32-bit Office registers under WOW6432Node). LibreOffice: its UNO
+    /// `InstallPath` (machine or user install, either view) holding `soffice.exe`.
+    fn detect_office() -> spindle_core::OfficeInstall {
+        use registry::{get, get_classes, get_machine};
+        let com = |progid: &str| {
+            let Some(clsid) = get_classes(&format!(r"{progid}\CLSID"), "") else { return false };
+            [format!(r"CLSID\{clsid}\LocalServer32"), format!(r"WOW6432Node\CLSID\{clsid}\LocalServer32")]
+                .iter()
+                .filter_map(|k| get_classes(k, ""))
+                .any(|cmd| crate::com_server_exists(&cmd))
+        };
+        let uno =
+            [r"SOFTWARE\LibreOffice\UNO\InstallPath", r"SOFTWARE\WOW6432Node\LibreOffice\UNO\InstallPath"];
+        let libreoffice = uno
+            .iter()
+            .flat_map(|k| [get_machine(k, ""), get(k, "")])
+            .flatten()
+            .map(PathBuf::from)
+            .find(|dir| dir.join("soffice.exe").is_file());
+        spindle_core::OfficeInstall {
+            word: com("Word.Application"),
+            excel: com("Excel.Application"),
+            powerpoint: com("PowerPoint.Application"),
+            libreoffice,
+            notes: Vec::new(),
+        }
+    }
+
     /// Low integrity: from here on this process can write only what is labelled Low (the
     /// helper labels the job's `.part`/staging and scratch). If one of them isn't (a volume
     /// or folder where the helper may not set labels), or the job touches a network share
     /// (closed to Low), stay at Medium: the job must still work.
     fn sandbox_self(spec: &spindle_core::sandbox::Spec) -> crate::SelfReport {
         use crate::win_sandbox::{lower_self, not_on_network, writable_at_low};
-        let writes = || spec.writes.iter().chain(spec.scratch.as_ref()).map(|w| w.0.as_path());
+        // Without a scratch folder the job's temp files go to the process's own temp folder
+        // (engines create them: the XLSX writer, 7z): that one must be writable at Low too.
+        let temp = spec.scratch.is_none().then(std::env::temp_dir);
+        let writes =
+            || spec.writes.iter().chain(spec.scratch.as_ref()).map(|w| w.0.as_path()).chain(temp.as_deref());
         let state = if crate::forced_missing("low_integrity") {
             Err(crate::FORCED_MISSING.into())
         } else {
@@ -231,8 +264,9 @@ pub(crate) mod registry {
     use std::io;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
-        RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
+        HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE,
+        REG_SZ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW,
+        RegGetValueW, RegSetValueExW,
     };
 
     fn w(s: &str) -> Vec<u16> {
@@ -302,6 +336,12 @@ pub(crate) mod registry {
         get_in(HKEY_LOCAL_MACHINE, path, name)
     }
 
+    /// A string value of `HKCR\<path>` (machine + user classes merged), if present.
+    pub fn get_classes(path: &str, name: &str) -> Option<String> {
+        get_in(HKEY_CLASSES_ROOT, path, name)
+    }
+
+    /// REG_SZ, or REG_EXPAND_SZ expanded (COM server paths may use `%ProgramFiles%`).
     fn get_in(root: HKEY, path: &str, name: &str) -> Option<String> {
         let (sub, n) = (w(path), w(name));
         let mut bytes = 0u32;
@@ -311,7 +351,7 @@ pub(crate) mod registry {
                 root,
                 sub.as_ptr(),
                 n.as_ptr(),
-                RRF_RT_REG_SZ,
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 &mut bytes,
@@ -327,7 +367,7 @@ pub(crate) mod registry {
                 root,
                 sub.as_ptr(),
                 n.as_ptr(),
-                RRF_RT_REG_SZ,
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
                 std::ptr::null_mut(),
                 buf.as_mut_ptr().cast(),
                 &mut bytes,

@@ -41,6 +41,41 @@ fn meminfo(key: &str) -> Option<u64> {
 }
 
 impl Platform for Os {
+    /// LibreOffice from the distro (`/usr/lib64` Fedora, `/usr/lib` Debian/Arch) or the
+    /// upstream RPM/DEB (`/opt/libreofficeX.Y`). Flatpak and Snap builds can't be driven from
+    /// outside their sandbox: noted, not used. No MS Office here.
+    fn detect_office() -> spindle_core::OfficeInstall {
+        let mut candidates: Vec<PathBuf> = ["/usr/lib64/libreoffice/program", "/usr/lib/libreoffice/program"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        if let Ok(rd) = std::fs::read_dir("/opt") {
+            let mut opt: Vec<PathBuf> = rd
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().starts_with("libreoffice"))
+                .map(|e| e.path().join("program"))
+                .collect();
+            opt.sort();
+            candidates.extend(opt.into_iter().rev()); // newest version first
+        }
+        let libreoffice = candidates.into_iter().find(|d| d.join("soffice").is_file());
+        let mut notes = Vec::new();
+        if libreoffice.is_none() {
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            let flatpak = [
+                PathBuf::from("/var/lib/flatpak/app/org.libreoffice.LibreOffice"),
+                home.join(".local/share/flatpak/app/org.libreoffice.LibreOffice"),
+            ];
+            if flatpak.iter().any(|p| p.exists()) || Path::new("/snap/libreoffice").exists() {
+                notes.push(
+                    "LibreOffice from Flatpak or Snap can't be used; install the distro package (sudo dnf install libreoffice)."
+                        .into(),
+                );
+            }
+        }
+        spindle_core::OfficeInstall { libreoffice, notes, ..Default::default() }
+    }
+
     #[cfg(target_os = "linux")]
     fn sandbox_self(spec: &spindle_core::sandbox::Spec) -> crate::SelfReport {
         crate::confine_self::sandbox_self(spec, crate::forced_missing)

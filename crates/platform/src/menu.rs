@@ -88,7 +88,7 @@ pub fn install(exe: &Path, dump: &str) -> io::Result<Installed> {
     }
     #[cfg(windows)]
     {
-        use crate::explorer::{RECORD_KEY, RECORD_VALUE, layout};
+        use crate::explorer::{RECORD_DUMP, RECORD_EXE, RECORD_KEY, RECORD_VALUE, layout};
         use crate::os::registry;
         let exe_str = exe.to_str().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "spindle's path is not valid Unicode")
@@ -105,8 +105,16 @@ pub fn install(exe: &Path, dump: &str) -> io::Result<Installed> {
         // Formats may have changed since the last install: start from a clean slate.
         remove_recorded()?;
         let (keys, tops) = layout(exe_str, &dump);
-        // Record first, so a failure halfway can still be uninstalled.
-        registry::set(RECORD_KEY, &[(RECORD_VALUE.into(), tops.join("\n"))])?;
+        // Record first, so a failure halfway can still be uninstalled. The exe and dump let
+        // `refresh` see later whether the keys are still current.
+        registry::set(
+            RECORD_KEY,
+            &[
+                (RECORD_VALUE.into(), tops.join("\n")),
+                (RECORD_EXE.into(), exe.to_string_lossy().into_owned()),
+                (RECORD_DUMP.into(), dump.to_string()),
+            ],
+        )?;
         for k in &keys {
             registry::set(&format!(r"Software\Classes\{}", k.path), &k.values)?;
         }
@@ -123,6 +131,55 @@ pub fn install(exe: &Path, dump: &str) -> io::Result<Installed> {
     {
         let _ = (exe, dump);
         Err(io::Error::new(io::ErrorKind::Unsupported, "no file-manager menu on this OS"))
+    }
+}
+
+/// Rewrite the installed menu if what it offers changed since it was installed (Office
+/// installed or removed, a new version): the helper calls this at start. Only a menu
+/// installed for `exe` is touched, never in test mode (`SPINDLE_STATE_DIR`: test helpers must
+/// not rewrite the user's real menu). Returns whether it rewrote anything.
+pub fn refresh(exe: &Path, dump: &str) -> io::Result<bool> {
+    if std::env::var_os("SPINDLE_STATE_DIR").is_some() || !is_installed() {
+        return Ok(false);
+    }
+    let current: serde_json::Value = serde_json::from_str(dump).map_err(io::Error::other)?;
+    #[cfg(target_os = "linux")]
+    {
+        let exe_str = exe.to_str().unwrap_or_default();
+        let literal = serde_json::to_string(exe_str).map_err(io::Error::other)?;
+        let ext = std::fs::read_to_string(extension_path()?)?;
+        if !ext.contains(&literal) {
+            return Ok(false);
+        }
+        let cache = cache_path()?;
+        let cached: Option<serde_json::Value> =
+            std::fs::read(&cache).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        if cached.as_ref().and_then(|c| c.get("dump")) == Some(&current) {
+            return Ok(false);
+        }
+        // Same stamp: the extension notices the file changed and reloads it.
+        let warm = serde_json::json!({ "stamp": stamp(exe)?, "dump": current });
+        write_atomic(&cache, warm.to_string().as_bytes())?;
+        Ok(true)
+    }
+    #[cfg(windows)]
+    {
+        use crate::explorer::{RECORD_DUMP, RECORD_EXE, RECORD_KEY};
+        use crate::os::registry;
+        if registry::get(RECORD_KEY, RECORD_EXE).as_deref() != exe.to_str() {
+            return Ok(false);
+        }
+        let recorded: Option<serde_json::Value> =
+            registry::get(RECORD_KEY, RECORD_DUMP).and_then(|d| serde_json::from_str(&d).ok());
+        if recorded.as_ref() == Some(&current) {
+            return Ok(false);
+        }
+        install(exe, dump).map(|_| true)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = (exe, current);
+        Ok(false)
     }
 }
 

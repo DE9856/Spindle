@@ -421,7 +421,7 @@ mod tests {
 
     /// Every matrix pair, as if every engine were built.
     fn all(d: Detected) -> Vec<Format> {
-        spindle_core::convert_targets(d, Capabilities { office: false })
+        spindle_core::convert_targets(d, Capabilities::NONE)
     }
 
     fn list_with(paths: &[&Path]) -> List {

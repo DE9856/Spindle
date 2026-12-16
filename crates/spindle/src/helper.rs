@@ -55,6 +55,15 @@ pub fn run() -> ExitCode {
     if let Some(p) = problem {
         eprintln!("spindle helper: settings ignored ({p})");
     }
+    // The installed menu follows what this machine can do now (Office installed or removed,
+    // a new version). Off the start-up path: registry/cache writes only when it changed.
+    std::thread::spawn(|| {
+        let refreshed = spindle_platform::menu::menu_exe()
+            .and_then(|exe| spindle_platform::menu::refresh(&exe, &crate::dump_targets()));
+        if let Err(e) = refreshed {
+            eprintln!("spindle helper: menu refresh: {e}");
+        }
+    });
     let result = rt.block_on(async {
         let mut cfg = Config::new(exe);
         if settings.max_parallel_jobs > 0 {
@@ -72,7 +81,10 @@ pub fn run() -> ExitCode {
             cfg.fake_free_space = std::env::var("SPINDLE_FAKE_FREE_SPACE").ok().and_then(|v| v.parse().ok());
         }
         cfg.notify = notify_config();
-        cfg.offer = spindle_engines::built;
+        cfg.offer = crate::can_offer;
+        cfg.office_engine =
+            |f| spindle_platform::office().engine_for(f).filter(|a| spindle_engines::office::built_for(*a));
+        cfg.office_idle = std::time::Duration::from_secs(settings.office_idle_s);
         // Debug builds: tests can turn GPU encoders off (`SPINDLE_NO_GPU=1`).
         cfg.gpu = !(cfg!(debug_assertions) && std::env::var_os("SPINDLE_NO_GPU").is_some());
         cfg.gpu_cache = spindle_platform::state_dir().map(|d| d.join("gpu.json"));

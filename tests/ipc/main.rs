@@ -550,7 +550,7 @@ async fn app_convert_screen_requests_end_to_end() {
     use spindle_core::{Capabilities, Detected, Format};
 
     fn every_pair(d: Detected) -> Vec<Format> {
-        spindle_core::convert_targets(d, Capabilities { office: false })
+        spindle_core::convert_targets(d, Capabilities::NONE)
     }
 
     let tmp = tempfile::tempdir().unwrap();

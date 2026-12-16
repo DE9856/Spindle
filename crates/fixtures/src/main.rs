@@ -652,12 +652,32 @@ fn docs(dir: &Path) {
     for chapter in 1..=5 {
         book.push_str(&format!("## Section {chapter}\n\nSome text with **bold**, `code` and नमस्ते.\n\n| # | Item | Qty | Note |\n|--:|------|----:|------|\n"));
         for row in 1..=400 {
-            book.push_str(&format!("| {row} | item {chapter}-{row} | {} | note {} |\n", row * 7 % 100, row % 13));
+            book.push_str(&format!(
+                "| {row} | item {chapter}-{row} | {} | note {} |\n",
+                row * 7 % 100,
+                row % 13
+            ));
         }
         book.push('\n');
     }
     write(dir, "long-table.md", book.as_bytes());
     spreadsheets(dir);
+    office(dir);
+}
+
+/// Office documents made once with Word and PowerPoint (`scripts/make-office-fixtures.ps1`,
+/// committed in `crates/fixtures/static/`; protected ones use the password `spindle`), and a
+/// truncated DOCX. Converted only where Office is installed (`tests/office`).
+fn office(dir: &Path) {
+    let report: &[u8] = include_bytes!("../static/report.docx");
+    write(dir, "report.docx", report);
+    write(dir, "report.odt", include_bytes!("../static/report.odt"));
+    write(dir, "letter.rtf", include_bytes!("../static/letter.rtf"));
+    write(dir, "deck.pptx", include_bytes!("../static/deck.pptx"));
+    write(dir, "deck.odp", include_bytes!("../static/deck.odp"));
+    write(dir, "protected.docx", include_bytes!("../static/protected.docx"));
+    write(dir, "protected.pptx", include_bytes!("../static/protected.pptx"));
+    write(dir, "corrupt.docx", &report[..report.len() / 2]);
 }
 
 /// CSV variants (encodings, delimiters, IDs that must stay text) and workbooks: multi-sheet
@@ -833,6 +853,87 @@ fn stored<'a>(name: &'a str, data: &'a [u8]) -> ZipEntry<'a> {
     ZipEntry { name, method: 0, data, crc: crc32(data), uncompressed: data.len() as u32, local_offset: None }
 }
 
+/// Minimal XLSX parts (calamine reads these); `sheet` is the deflated worksheet entry.
+fn xlsx_with_sheet(sheet: ZipEntry) -> Vec<u8> {
+    const TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
+    const RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    const BOOK: &str = r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    const BOOK_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
+    zip(&[
+        stored("[Content_Types].xml", TYPES.as_bytes()),
+        stored("_rels/.rels", RELS.as_bytes()),
+        stored("xl/workbook.xml", BOOK.as_bytes()),
+        stored("xl/_rels/workbook.xml.rels", BOOK_RELS.as_bytes()),
+        sheet,
+    ])
+}
+
+/// Phase 6 documents: workbook bombs, CSV past Excel's column limit, Typst/HTML injection in
+/// Markdown, a 1 MB one-line TXT. (CSV past the row limit is 2+ MB: `tests/safety` writes it.)
+fn malicious_docs(dir: &Path) {
+    const SHEET_HEAD: &str = r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#;
+    const SHEET_TAIL: &str = "</sheetData></worksheet>";
+    // Understated sizes: the sheet header says 600 bytes, it inflates to 200 MB of rows.
+    let mut xml = Vec::with_capacity(200_100_000);
+    xml.extend_from_slice(SHEET_HEAD.as_bytes());
+    while xml.len() < 200_000_000 {
+        xml.extend_from_slice(b"<row><c><v>1</v></c></row>");
+    }
+    xml.extend_from_slice(SHEET_TAIL.as_bytes());
+    let mut d = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    d.write_all(&xml).unwrap();
+    let deflated = d.finish().unwrap();
+    let mut crc = flate2::Crc::new();
+    crc.update(&xml);
+    let sheet = |uncompressed| ZipEntry {
+        name: "xl/worksheets/sheet1.xml",
+        method: 8,
+        data: &deflated,
+        crc: crc.sum(),
+        uncompressed,
+        local_offset: None,
+    };
+    write(dir, "bomb-understated.xlsx", &xlsx_with_sheet(sheet(600)));
+    // Overstated: 8 sheets' headers claim 4 GB each (32 GB > the 20 GB cap); refused unread.
+    let small = b"<worksheet/>";
+    let names: Vec<String> = (0..8).map(|i| format!("xl/worksheets/big{i}.xml")).collect();
+    let mut entries = vec![stored("[Content_Types].xml", b"<Types/>")];
+    entries.extend(names.iter().map(|n| ZipEntry {
+        name: n,
+        method: 0,
+        data: small,
+        crc: crc32(small),
+        uncompressed: 4_000_000_000,
+        local_offset: None,
+    }));
+    write(dir, "bomb-declared.xlsx", &zip(&entries));
+
+    // One row with 16,385 columns (Excel's limit is 16,384).
+    write(dir, "cols-over-cap.csv", format!("{}a\n", "a,".repeat(16_384)).as_bytes());
+
+    // Typst code in Markdown must render as text; nothing outside the file may be read.
+    write(
+        dir,
+        "typst-injection.md",
+        concat!(
+            "# #read(\"/etc/passwd\")\n\n",
+            "#import \"secret.typ\": *\n\n#include \"../../outside.typ\"\n\n",
+            "#eval(\"1 + 1\") and #sys.inputs and $x^2$ and `#read(\"x\")` and \\#set page(width: 1pt)\n\n",
+            "#set text(size: 0pt)\n\n| #image(\"/etc/hostname\") | ] ) } \" |\n|---|---|\n| a | b |\n\n",
+            "![x](/etc/passwd) ![y](../../outside.png) ![z](https://example.invalid/a.png)\n",
+        )
+        .as_bytes(),
+    );
+    // Script in Markdown: kept as raw HTML, the page's CSP must stop it.
+    write(
+        dir,
+        "script.md",
+        b"# Hi\n\n<script>document.title='pwned'</script>\n<img src=x onerror=\"alert(1)\">\n<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid\">\n<base href=\"https://example.invalid/\">\n<iframe src=\"https://example.invalid\"></iframe>\n",
+    );
+    // 1 MB without a line break, half of it one 500 KB word: wrapped, not one endless line.
+    write(dir, "one-line.txt", format!("{}{}", "word ".repeat(100_000), "x".repeat(500_000)).as_bytes());
+}
+
 /// A valid 1x1 PNG whose header claims `w` x `h`.
 fn png_claiming(w: u32, h: u32) -> Vec<u8> {
     let mut p = gradient(1, 1, 3).write_to_buffer(".png").unwrap();
@@ -902,6 +1003,8 @@ fn malicious(dir: &Path, fixtures: &Path, scratch: &Path) {
     // 100k x 100k PNG (header only).
     write(dir, "huge-dimensions.png", &png_claiming(100_000, 100_000));
 
+    malicious_docs(dir);
+
     // Truncated copies of valid fixtures.
     for (from, name) in [
         ("images/photo.jpg", "truncated.jpg"),
@@ -928,8 +1031,13 @@ fn main() {
     unsafe { ffi::av_log_set_level(ffi::AV_LOG_ERROR as i32) };
     let all = ["images", "audio", "video", "archives", "docs", "malicious"];
     // Optional categories after the folder: rebuild only those (docs need no FFmpeg encoders,
-    // so they can be made on Windows: `make-fixtures tests/fixtures docs`).
+    // so they can be made on Windows: `make-fixtures tests/fixtures docs`). `malicious-docs`
+    // rewrites only the document files in `malicious/` (part of `malicious`; no FFmpeg).
     let only: Vec<String> = std::env::args().skip(2).collect();
+    if only.iter().any(|o| o == "malicious-docs") {
+        malicious_docs(&root.join("malicious"));
+        return;
+    }
     let cats: Vec<&str> =
         all.iter().copied().filter(|c| only.is_empty() || only.iter().any(|o| o == c)).collect();
     let wanted = |c: &str| cats.contains(&c);
